@@ -1,0 +1,18 @@
+model_requested: gpt-6-astra
+reasoning_effort: high
+actual_model: not printed in CLI output
+exit_code: 0
+session_id: 913ada37-9cf2-4d52-9a74-18f1f9d15f08
+resume: copilot --resume=913ada37-9cf2-4d52-9a74-18f1f9d15f08
+session_name: ms-opinion-design-review-r3
+timestamp: 2026-11-06 12:30:09 CST (Asia/Shanghai)
+review_raw_bytes: 20669
+review_clean_bytes: 20153
+duration_cli: 7m 53s
+duration_wall_seconds: 475
+credits: 132.85
+tokens_in: 104.2k (73.0k cached, 31.2k written)
+tokens_out: 17.3k (11.2k reasoning)
+changes: +0 -0
+workdir: /workspace/copilot-review-ms-sentiment/round3/workdir
+commit_reviewed: 636d2dcf33563bace2ba9a0ff52eb367ee9549ad
