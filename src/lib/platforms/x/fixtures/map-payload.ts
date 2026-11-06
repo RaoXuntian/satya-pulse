@@ -79,11 +79,16 @@ function maxSnowflake(ids: readonly string[]): string | null {
 }
 
 function parseUtcInstant(value: unknown): Instant | null {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value)) {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/.exec(value);
+  if (match === null) {
     return null;
   }
   const parsed = Date.parse(value);
-  if (Number.isNaN(parsed)) {
+  const normalized = `${match[1]}.${(match[2] ?? "").padEnd(3, "0")}Z`;
+  if (!Number.isFinite(parsed) || new Date(parsed).toISOString() !== normalized) {
     return null;
   }
   return value;
@@ -390,13 +395,15 @@ function retryAfter(header: string | null, now: Instant | null): string | null {
     if (now === null || parseUtcInstant(now) === null) {
       return null;
     }
-    return new Date(Date.parse(now) + Number(trimmed) * 1000).toISOString();
+    const retryAt = new Date(Date.parse(now) + Number(trimmed) * 1000);
+    return Number.isFinite(retryAt.getTime()) ? retryAt.toISOString() : null;
   }
   const parsed = Date.parse(trimmed);
-  if (Number.isNaN(parsed)) {
+  if (!Number.isFinite(parsed)) {
     return null;
   }
-  return new Date(parsed).toISOString();
+  const retryAt = new Date(parsed);
+  return Number.isFinite(retryAt.getTime()) ? retryAt.toISOString() : null;
 }
 
 function classifyStatus(
@@ -541,7 +548,7 @@ export function mapCandidateLookup(
   const excludedPureRepostIds: ExternalId[] = [];
   for (const item of data) {
     const decoded = decodeItem(item, users, "lookup");
-    if (decoded === "invalid") {
+    if (decoded === "invalid" || !requestedIds.includes(decoded.orderingId)) {
       return fail("invalid_payload", response.httpStatus);
     }
     if (decoded.pureRepost) {
@@ -581,6 +588,12 @@ export function mapCandidateLookup(
       return fail("invalid_payload", response.httpStatus);
     }
     seen.add(id);
+  }
+  for (const id of requestedIds) {
+    if (!seen.has(id)) {
+      unresolvedIds.push(id);
+      seen.add(id);
+    }
   }
   return { ok: true, value: { posts, unresolvedIds, excludedPureRepostIds } };
 }

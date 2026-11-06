@@ -201,6 +201,18 @@ test("lookup separates withheld, deleted, id-only, not-found, and pure reposts",
   assert.deepEqual(missing.value.posts, []);
   assert.deepEqual(missing.value.unresolvedIds, ["803"]);
 
+  const partial = fixtures.mapCandidateLookup(fixtures.idOnlyLookup, ["802", "803"], fixtures.mappingNow);
+  assert.equal(partial.ok, true);
+  assert.deepEqual(partial.value.posts.map((post) => post.externalId), ["802"]);
+  assert.deepEqual(partial.value.unresolvedIds, ["803"]);
+
+  const unrequested = fixtures.mapCandidateLookup(fixtures.idOnlyLookup, ["999"], fixtures.mappingNow);
+  assert.equal(unrequested.ok, false);
+  assert.equal(unrequested.error.code, "invalid_payload");
+  const unrequestedRepost = fixtures.mapCandidateLookup(fixtures.lookupRepost, ["999"], fixtures.mappingNow);
+  assert.equal(unrequestedRepost.ok, false);
+  assert.equal(unrequestedRepost.error.code, "invalid_payload");
+
   const repost = fixtures.mapCandidateLookup(fixtures.lookupRepost, ["804"], fixtures.mappingNow);
   assert.equal(repost.ok, true);
   assert.deepEqual(repost.value.posts, []);
@@ -211,6 +223,20 @@ test("http failures stay distinct and do not become content deletion", () => {
   const denied = fixtures.mapCandidatePage(fixtures.permissionDenied, "snowflake", fixtures.mappingNow);
   const unauthorized = fixtures.mapCandidatePage(fixtures.unauthorized, "snowflake", fixtures.mappingNow);
   const limited = fixtures.mapCandidatePage(fixtures.rateLimited, "snowflake", fixtures.mappingNow);
+  const oversizedRetryAfter = {
+    ...fixtures.rateLimited,
+    retryAfterHeader: "999999999999999999999",
+  };
+  const limitedWithOversizedRetryAfter = fixtures.mapCandidatePage(
+    oversizedRetryAfter,
+    "snowflake",
+    fixtures.mappingNow,
+  );
+  const lookupWithOversizedRetryAfter = fixtures.mapCandidateLookup(
+    oversizedRetryAfter,
+    ["800"],
+    fixtures.mappingNow,
+  );
   const server = fixtures.mapCandidatePage(fixtures.upstream500, "snowflake", fixtures.mappingNow);
   const unavailable = fixtures.mapCandidatePage(fixtures.upstream503, "snowflake", fixtures.mappingNow);
   const expired = fixtures.mapCandidatePage(fixtures.expiredPageToken, "snowflake", fixtures.mappingNow);
@@ -224,6 +250,10 @@ test("http failures stay distinct and do not become content deletion", () => {
   assert.equal(unauthorized.error.httpStatus, 401);
   assert.equal(limited.error.code, "rate_limited");
   assert.equal(limited.error.retryAfter, "2026-01-01T00:02:00.000Z");
+  assert.equal(limitedWithOversizedRetryAfter.error.code, "rate_limited");
+  assert.equal(limitedWithOversizedRetryAfter.error.retryAfter, null);
+  assert.equal(lookupWithOversizedRetryAfter.error.code, "rate_limited");
+  assert.equal(lookupWithOversizedRetryAfter.error.retryAfter, null);
   assert.equal(server.error.code, "transient_upstream");
   assert.equal(server.error.httpStatus, 500);
   assert.equal(unavailable.error.code, "transient_upstream");
@@ -234,10 +264,13 @@ test("http failures stay distinct and do not become content deletion", () => {
 });
 
 test("malformed payloads and an empty page do not invent posts", () => {
+  const impossibleDate = structuredClone(fixtures.timelinePage);
+  impossibleDate.body.data[0].created_at = "2026-02-30T00:00:00.000Z";
   for (const response of [
     fixtures.malformedIdentifier,
     fixtures.malformedMetric,
     fixtures.malformedTimestamp,
+    impossibleDate,
   ]) {
     const result = fixtures.mapCandidatePage(response, "snowflake", fixtures.mappingNow);
     assert.equal(result.ok, false);
