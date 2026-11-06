@@ -217,6 +217,42 @@ test("lookup separates withheld, deleted, id-only, not-found, and pure reposts",
   assert.equal(repost.ok, true);
   assert.deepEqual(repost.value.posts, []);
   assert.deepEqual(repost.value.excludedPureRepostIds, ["804"]);
+
+  const ambiguousNotFound = fixtures.mapCandidateLookup(
+    {
+      ...fixtures.notFoundLookup,
+      body: {
+        errors: [{
+          title: "Not Found Error",
+          detail: "The post could not be found; it may have been deleted.",
+          resource_id: "803",
+          resource_type: "tweet",
+        }],
+      },
+    },
+    ["803"],
+    fixtures.mappingNow,
+  );
+  assert.equal(ambiguousNotFound.ok, true);
+  assert.deepEqual(ambiguousNotFound.value.posts, []);
+  assert.deepEqual(ambiguousNotFound.value.unresolvedIds, ["803"]);
+
+  const userAvailabilityError = fixtures.mapCandidateLookup(
+    {
+      ...fixtures.notFoundLookup,
+      body: {
+        errors: [{
+          title: "User suspended",
+          resource_id: "800",
+          resource_type: "user",
+        }],
+      },
+    },
+    ["800"],
+    fixtures.mappingNow,
+  );
+  assert.equal(userAvailabilityError.ok, false);
+  assert.equal(userAvailabilityError.error.code, "invalid_payload");
 });
 
 test("http failures stay distinct and do not become content deletion", () => {
@@ -266,11 +302,23 @@ test("http failures stay distinct and do not become content deletion", () => {
 test("malformed payloads and an empty page do not invent posts", () => {
   const impossibleDate = structuredClone(fixtures.timelinePage);
   impossibleDate.body.data[0].created_at = "2026-02-30T00:00:00.000Z";
+  const malformedRepostAuthor = structuredClone(fixtures.timelinePage);
+  malformedRepostAuthor.body.data[1].author_id = "not-a-canonical-id";
+  const malformedRepostConversation = structuredClone(fixtures.timelinePage);
+  malformedRepostConversation.body.data[1].conversation_id = "not-a-canonical-id";
+  const missingRepostTimestamp = structuredClone(fixtures.timelinePage);
+  delete missingRepostTimestamp.body.data[1].created_at;
+  const malformedPageErrors = structuredClone(fixtures.emptySuccessPage);
+  malformedPageErrors.body.errors = { title: "Error" };
   for (const response of [
     fixtures.malformedIdentifier,
     fixtures.malformedMetric,
     fixtures.malformedTimestamp,
     impossibleDate,
+    malformedRepostAuthor,
+    malformedRepostConversation,
+    missingRepostTimestamp,
+    malformedPageErrors,
   ]) {
     const result = fixtures.mapCandidatePage(response, "snowflake", fixtures.mappingNow);
     assert.equal(result.ok, false);

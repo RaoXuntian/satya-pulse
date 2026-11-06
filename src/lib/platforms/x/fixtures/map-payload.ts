@@ -257,7 +257,45 @@ function decodeItem(
   if (metrics === "invalid") {
     return "invalid";
   }
+  let authorExternalId: ExternalId | null = null;
+  let authorHandle: string | null = null;
+  let authorName: string | null = null;
+  if (item.author_id !== undefined) {
+    authorExternalId = canonicalId(item.author_id);
+    if (authorExternalId === null) {
+      return "invalid";
+    }
+    const user = users.get(authorExternalId);
+    if (user !== undefined) {
+      if (user.username !== undefined && typeof user.username !== "string") {
+        return "invalid";
+      }
+      if (user.name !== undefined && typeof user.name !== "string") {
+        return "invalid";
+      }
+      authorHandle = blankToNull(user.username);
+      authorName = blankToNull(user.name);
+    }
+  }
+  let lang: string | null = null;
+  if (item.lang !== undefined) {
+    lang = blankToNull(item.lang);
+    if (item.lang !== null && typeof item.lang !== "string") {
+      return "invalid";
+    }
+  }
+  let conversationId: ExternalId | null = null;
+  if (item.conversation_id !== undefined) {
+    conversationId = canonicalId(item.conversation_id);
+    if (conversationId === null) {
+      return "invalid";
+    }
+  }
+
   if (pureRepost) {
+    if (mode === "page" && createdAt === null) {
+      return "invalid";
+    }
     return { orderingId, postedAt: createdAt, pureRepost: true, post: null };
   }
 
@@ -299,41 +337,6 @@ function decodeItem(
   }
   if (bodyless && mode === "page" && availability !== "unknown" && createdAt === null && item.created_at === undefined) {
     return "invalid";
-  }
-
-  let authorExternalId: ExternalId | null = null;
-  let authorHandle: string | null = null;
-  let authorName: string | null = null;
-  if (item.author_id !== undefined) {
-    authorExternalId = canonicalId(item.author_id);
-    if (authorExternalId === null) {
-      return "invalid";
-    }
-    const user = users.get(authorExternalId);
-    if (user !== undefined) {
-      if (user.username !== undefined && typeof user.username !== "string") {
-        return "invalid";
-      }
-      if (user.name !== undefined && typeof user.name !== "string") {
-        return "invalid";
-      }
-      authorHandle = blankToNull(user.username);
-      authorName = blankToNull(user.name);
-    }
-  }
-  let lang: string | null = null;
-  if (item.lang !== undefined) {
-    lang = blankToNull(item.lang);
-    if (item.lang !== null && typeof item.lang !== "string") {
-      return "invalid";
-    }
-  }
-  let conversationId: ExternalId | null = null;
-  if (item.conversation_id !== undefined) {
-    conversationId = canonicalId(item.conversation_id);
-    if (conversationId === null) {
-      return "invalid";
-    }
   }
 
   return {
@@ -451,7 +454,7 @@ export function mapCandidatePage(
   if (status !== null) {
     return status;
   }
-  if (!isRecord(response.body) || Array.isArray(response.body.errors)) {
+  if (!isRecord(response.body) || "errors" in response.body) {
     return fail("invalid_payload", response.httpStatus);
   }
   const users = usersById(response.body);
@@ -489,15 +492,21 @@ export function mapCandidatePage(
 function resourceErrorKind(error: Record<string, unknown>): "deleted" | "unavailable" | "unresolved" | "invalid" {
   const title = typeof error.title === "string" ? error.title : "";
   const detail = typeof error.detail === "string" ? error.detail : "";
+  if (
+    error.resource_type !== undefined &&
+    (typeof error.resource_type !== "string" || error.resource_type.toLowerCase() !== "tweet")
+  ) {
+    return "invalid";
+  }
+  if (title === "Not Found Error") {
+    return "unresolved";
+  }
   const blob = `${title}\n${detail}`.toLowerCase();
   if (blob.includes("deleted")) {
     return "deleted";
   }
   if (blob.includes("withheld") || blob.includes("suspended") || blob.includes("unavailable")) {
     return "unavailable";
-  }
-  if (title === "Not Found Error") {
-    return "unresolved";
   }
   return "invalid";
 }
