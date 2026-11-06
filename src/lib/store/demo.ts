@@ -132,6 +132,32 @@ function bodyHash(post: NormalizedPost): string | null {
   return createHash("sha256").update(post.text, "utf8").digest("hex");
 }
 
+function freezePost(post: NormalizedPost): NormalizedPost {
+  return Object.freeze({
+    ...post,
+    references: Object.freeze(post.references.map((reference) => Object.freeze({ ...reference }))),
+    metrics: Object.freeze({ ...post.metrics }),
+  });
+}
+
+function freezeCheckpoint(
+  checkpoint: PageMutationPlan["nextCheckpoint"],
+): PageMutationPlan["nextCheckpoint"] {
+  return Object.freeze({
+    ...checkpoint,
+    completedThrough: Object.freeze({ ...checkpoint.completedThrough }),
+    openWindow: checkpoint.openWindow
+      ? Object.freeze({
+          ...checkpoint.openWindow,
+          lowerBound: Object.freeze({ ...checkpoint.openWindow.lowerBound }),
+          candidateHighWater: checkpoint.openWindow.candidateHighWater
+            ? Object.freeze({ ...checkpoint.openWindow.candidateHighWater })
+            : null,
+        })
+      : null,
+  });
+}
+
 function mergedPost(previous: StoredPost | undefined, incoming: NormalizedPost): StoredPost {
   if (
     previous?.value.authorExternalId !== null &&
@@ -142,7 +168,7 @@ function mergedPost(previous: StoredPost | undefined, incoming: NormalizedPost):
     throw new Error("identity_conflict");
   }
   const prior = previous?.value;
-  const value: NormalizedPost = {
+  const value = freezePost({
     ...incoming,
     authorExternalId: prior?.authorExternalId ?? incoming.authorExternalId,
     authorHandle:
@@ -163,7 +189,7 @@ function mergedPost(previous: StoredPost | undefined, incoming: NormalizedPost):
       replyCount: incoming.metrics.replyCount ?? prior?.metrics.replyCount ?? null,
       quoteCount: incoming.metrics.quoteCount ?? prior?.metrics.quoteCount ?? null,
     },
-  };
+  });
   return {
     id: previous?.id ?? randomUUID(),
     value,
@@ -205,7 +231,7 @@ function makeTransaction(state: DemoState): DemoTransaction {
     addTarget(target) {
       ensureActive();
       if (state.targets.has(target.id)) throw new Error("duplicate_target");
-      state.targets.set(target.id, target);
+      state.targets.set(target.id, Object.freeze({ ...target }));
     },
     upsertPost(post) {
       ensureActive();
@@ -252,7 +278,7 @@ function makeTransaction(state: DemoState): DemoTransaction {
       const destination = state.posts.get(edge.toExternalId);
       state.edges.set(key, {
         key,
-        value: edge,
+        value: Object.freeze({ ...edge }),
         fromPostId: existing?.fromPostId ?? source?.id ?? null,
         toPostId: existing?.toPostId ?? destination?.id ?? null,
       });
@@ -269,7 +295,7 @@ function makeTransaction(state: DemoState): DemoTransaction {
         });
       }
       targetIdentity(state, scope.targetId);
-      state.scopes.set(scopeKey(scope), scope);
+      state.scopes.set(scopeKey(scope), Object.freeze({ ...scope }));
     },
     hasCheckpoint(targetId, stream) {
       ensureActive();
@@ -281,7 +307,7 @@ function makeTransaction(state: DemoState): DemoTransaction {
     },
     setCheckpoint(targetId, stream, checkpoint) {
       ensureActive();
-      state.checkpoints.set(JSON.stringify([targetId, stream]), checkpoint);
+      state.checkpoints.set(JSON.stringify([targetId, stream]), freezeCheckpoint(checkpoint));
     },
     removePendingScope(scope) {
       ensureActive();

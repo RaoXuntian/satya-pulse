@@ -104,6 +104,9 @@ test("exact UTF-8 body hashes preserve case, whitespace, and present empty text"
   assert.equal(store.textHash("2"), sha256Text("", "available"));
   assert.notEqual(store.textHash("1"), sha256Text("hello\n", "available"));
   assert.equal(store.textHash("3"), null);
+  assert.throws(() => {
+    store.posts[0].text = "mutated";
+  }, TypeError);
 });
 
 test("global edge uniqueness and target/root scopes remain isolated and idempotent", async () => {
