@@ -52,6 +52,14 @@ export const authorIdentityVectors: readonly AuthorIdentityVector[] = [
     expected: "unknown",
   },
   {
+    name: "both IDs absent with blank handles remain unknown",
+    evidence: {
+      target: { externalId: null, handle: " " },
+      post: { authorExternalId: null, authorHandle: "\t" },
+    },
+    expected: "unknown",
+  },
+  {
     name: "both author identity fields absent remain unknown",
     evidence: {
       target: { externalId: "100", handle: "target" },
@@ -120,6 +128,17 @@ export const membershipVectors: readonly MembershipVector[] = [
       hasTargetLink: true,
       hasTargetMentionLink: true,
       scopedEdges: [],
+    },
+    inFeedbackC: false,
+    inUnknownIdentityU: true,
+  },
+  {
+    name: "unknown author with an in-focal quote belongs to U only",
+    evidence: {
+      identity: "unknown",
+      hasTargetLink: false,
+      hasTargetMentionLink: false,
+      scopedEdges: [{ type: "quoted", attribution: "in_focal" }],
     },
     inFeedbackC: false,
     inUnknownIdentityU: true,
