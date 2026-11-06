@@ -341,6 +341,14 @@ export class DemoStore {
     expectedCheckpoint = plan.expectedCheckpoint,
   ): Promise<"committed" | "stale"> {
     return this.transaction((transaction) => {
+      if (
+        expectedCheckpoint.targetId !== plan.expectedCheckpoint.targetId ||
+        expectedCheckpoint.stream !== plan.expectedCheckpoint.stream ||
+        expectedCheckpoint.windowId !== plan.expectedCheckpoint.windowId ||
+        expectedCheckpoint.recoveryGeneration !== plan.expectedCheckpoint.recoveryGeneration
+      ) {
+        return "stale";
+      }
       const current = transaction.getCheckpoint(
         expectedCheckpoint.targetId,
         expectedCheckpoint.stream,

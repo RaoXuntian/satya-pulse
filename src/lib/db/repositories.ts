@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import type {
   EdgeTargetScope,
   NormalizedPost,
@@ -68,6 +68,18 @@ export class PostgresRepositories {
     expectedCheckpoint = plan.expectedCheckpoint,
   ): Promise<"committed" | "stale"> {
     return inTransaction(this.pool, async (client) => {
+      if (
+        expectedCheckpoint.targetId !== plan.expectedCheckpoint.targetId ||
+        expectedCheckpoint.stream !== plan.expectedCheckpoint.stream ||
+        expectedCheckpoint.windowId !== plan.expectedCheckpoint.windowId ||
+        expectedCheckpoint.recoveryGeneration !== plan.expectedCheckpoint.recoveryGeneration
+      ) {
+        return "stale";
+      }
+      await client.query(
+        `SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`,
+        [expectedCheckpoint.targetId, expectedCheckpoint.stream],
+      );
       const current = await client.query<CheckpointRow>(
         `SELECT window_id, recovery_generation
            FROM sync_checkpoints
@@ -87,6 +99,7 @@ export class PostgresRepositories {
       for (const post of plan.posts) {
         const row = await upsertPost(client, post);
         postIds.set(post.externalId, row.id);
+        await reconcilePostLinks(client, row);
       }
       for (const link of plan.targetLinks) {
         const postId = await findPostId(client, link.postExternalId, postIds);
@@ -168,6 +181,7 @@ export class PostgresRepositories {
     if (externalId !== parent.externalId) throw new Error("Parent external ID mismatch");
     await inTransaction(this.pool, async (client) => {
       const parentRow = await upsertPost(client, parent);
+      await reconcilePostLinks(client, parentRow);
       await client.query(
         `UPDATE post_edges SET to_post_id = $1
           WHERE platform = 'x' AND to_external_id = $2 AND to_post_id IS NULL`,
@@ -179,42 +193,7 @@ export class PostgresRepositories {
   async enrichPost(post: NormalizedPost): Promise<void> {
     await inTransaction(this.pool, async (client) => {
       const saved = await upsertPost(client, post);
-      const links = await client.query<{
-        watch_target_id: string;
-        relations: string[];
-      }>(
-        `SELECT watch_target_id, relations FROM post_target_links WHERE post_id = $1`,
-        [saved.id],
-      );
-      for (const link of links.rows) {
-        const target = await client.query<TargetRow>(
-          `SELECT external_user_id, handle FROM watch_targets WHERE id = $1`,
-          [link.watch_target_id],
-        );
-        if (!target.rows[0]) continue;
-        const identity = classifyAuthorIdentity(
-          { authorExternalId: saved.author_external_id, authorHandle: saved.author_handle },
-          {
-            externalId: target.rows[0].external_user_id,
-            handle: target.rows[0].handle,
-          },
-        );
-        const relations = new Set(link.relations);
-        if (identity === "target") relations.add("authored");
-        else relations.delete("authored");
-        if (relations.size === 0) {
-          await client.query(
-            `DELETE FROM post_target_links WHERE post_id = $1 AND watch_target_id = $2`,
-            [saved.id, link.watch_target_id],
-          );
-        } else {
-          await client.query(
-            `UPDATE post_target_links SET relations = $3, updated_at = now()
-              WHERE post_id = $1 AND watch_target_id = $2`,
-            [saved.id, link.watch_target_id, [...relations]],
-          );
-        }
-      }
+      await reconcilePostLinks(client, saved);
     });
   }
 }
@@ -222,11 +201,11 @@ export class PostgresRepositories {
 async function upsertPost(client: SqlClient, post: NormalizedPost): Promise<PostRow> {
   const result = await client.query<PostRow>(
     `INSERT INTO posts
-       (id, platform, external_id, author_external_id, author_handle, author_name,
+       (platform, external_id, author_external_id, author_handle, author_name,
         text_body, text_hash, lang, url, posted_at, conversation_id, availability,
         like_count, repost_count, reply_count, quote_count)
-     VALUES ($1, 'x', $2, $3, NULLIF(btrim($4), ''), NULLIF(btrim($5), ''),
-             $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+     VALUES ('x', $1, $2, NULLIF(btrim($3), ''), NULLIF(btrim($4), ''),
+             $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
      ON CONFLICT (platform, external_id) DO UPDATE SET
        author_external_id = COALESCE(posts.author_external_id, EXCLUDED.author_external_id),
        author_handle = COALESCE(posts.author_handle, EXCLUDED.author_handle),
@@ -253,7 +232,6 @@ async function upsertPost(client: SqlClient, post: NormalizedPost): Promise<Post
        updated_at = now()
      RETURNING id, author_external_id, author_handle`,
     [
-      randomUUID(),
       post.externalId,
       post.authorExternalId,
       post.authorHandle,
@@ -273,7 +251,49 @@ async function upsertPost(client: SqlClient, post: NormalizedPost): Promise<Post
   );
   const row = result.rows[0];
   if (!row) throw new Error("Post upsert returned no row");
+  if (
+    post.authorExternalId !== null &&
+    row.author_external_id !== null &&
+    post.authorExternalId !== row.author_external_id
+  ) {
+    throw new Error("identity_conflict");
+  }
   return row;
+}
+
+async function reconcilePostLinks(client: SqlClient, post: PostRow): Promise<void> {
+  const links = await client.query<{ watch_target_id: string; relations: string[] }>(
+    `SELECT watch_target_id, relations FROM post_target_links WHERE post_id = $1`,
+    [post.id],
+  );
+  for (const link of links.rows) {
+    const target = await client.query<TargetRow>(
+      `SELECT external_user_id, handle FROM watch_targets WHERE id = $1`,
+      [link.watch_target_id],
+    );
+    if (!target.rows[0]) continue;
+    const identity = classifyAuthorIdentity(
+      { authorExternalId: post.author_external_id, authorHandle: post.author_handle },
+      { externalId: target.rows[0].external_user_id, handle: target.rows[0].handle },
+    );
+    const relations = new Set<"authored" | "mention">(
+      link.relations.filter((relation) => relation === "mention"),
+    );
+    if (identity === "target") relations.add("authored");
+    if (relations.size === 0) {
+      await client.query(
+        `DELETE FROM post_target_links WHERE post_id = $1 AND watch_target_id = $2`,
+        [post.id, link.watch_target_id],
+      );
+    } else if (relations.size !== link.relations.length ||
+      [...relations].some((relation) => !link.relations.includes(relation))) {
+      await client.query(
+        `UPDATE post_target_links SET relations = $3, updated_at = now()
+          WHERE post_id = $1 AND watch_target_id = $2`,
+        [post.id, link.watch_target_id, [...relations]],
+      );
+    }
+  }
 }
 
 async function findPostId(
@@ -315,7 +335,9 @@ async function mergeTargetLink(
       handle: target.rows[0].handle,
     },
   );
-  const relations = new Set(link.relations.filter((relation) => relation === "mention"));
+  const relations = new Set<"authored" | "mention">(
+    link.relations.filter((relation) => relation === "mention"),
+  );
   if (identity === "target") relations.add("authored");
   const existing = await client.query<{ relations: string[] }>(
     `SELECT relations FROM post_target_links WHERE post_id = $1 AND watch_target_id = $2`,
@@ -353,13 +375,13 @@ async function upsertEdge(
     (await findOptionalPostId(client, edge.toExternalId));
   const result = await client.query<EdgeRow>(
     `INSERT INTO post_edges
-       (id, platform, from_external_id, to_external_id, edge_type, from_post_id, to_post_id)
-     VALUES ($1, 'x', $2, $3, $4, $5, $6)
+       (platform, from_external_id, to_external_id, edge_type, from_post_id, to_post_id)
+     VALUES ('x', $1, $2, $3, $4, $5)
      ON CONFLICT (platform, from_external_id, to_external_id, edge_type) DO UPDATE SET
        from_post_id = COALESCE(post_edges.from_post_id, EXCLUDED.from_post_id),
        to_post_id = COALESCE(post_edges.to_post_id, EXCLUDED.to_post_id)
      RETURNING id`,
-    [randomUUID(), edge.fromExternalId, edge.toExternalId, edge.type, fromPostId, toPostId],
+    [edge.fromExternalId, edge.toExternalId, edge.type, fromPostId, toPostId],
   );
   if (!result.rows[0]) throw new Error("Edge upsert returned no row");
   return result.rows[0].id;

@@ -1,5 +1,5 @@
 CREATE TABLE IF NOT EXISTS watch_targets (
-  id uuid PRIMARY KEY,
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   platform text NOT NULL CHECK (platform = 'x'),
   handle text NOT NULL CHECK (length(btrim(handle)) > 0),
   external_user_id text CHECK (external_user_id IS NULL OR external_user_id ~ '^(0|[1-9][0-9]*)$'),
@@ -16,7 +16,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS watch_targets_platform_external_id_unique
   WHERE external_user_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS posts (
-  id uuid PRIMARY KEY,
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   platform text NOT NULL CHECK (platform = 'x'),
   external_id text NOT NULL CHECK (external_id ~ '^(0|[1-9][0-9]*)$'),
   author_external_id text CHECK (author_external_id IS NULL OR author_external_id ~ '^(0|[1-9][0-9]*)$'),
@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS posts (
   collected_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (platform, external_id),
+  CHECK (text_hash IS NULL OR text_hash ~ '^[0-9a-f]{64}$'),
   CHECK (
     (text_body IS NULL AND text_hash IS NULL)
     OR (availability = 'available' AND text_body IS NOT NULL AND text_hash IS NOT NULL)
@@ -63,7 +64,7 @@ CREATE INDEX IF NOT EXISTS post_target_links_target_post_idx
   ON post_target_links (watch_target_id, post_id);
 
 CREATE TABLE IF NOT EXISTS post_edges (
-  id uuid PRIMARY KEY,
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   platform text NOT NULL CHECK (platform = 'x'),
   from_external_id text NOT NULL CHECK (from_external_id ~ '^(0|[1-9][0-9]*)$'),
   to_external_id text NOT NULL CHECK (to_external_id ~ '^(0|[1-9][0-9]*)$'),
@@ -97,7 +98,7 @@ CREATE INDEX IF NOT EXISTS edge_target_scopes_edge_idx
   ON edge_target_scopes (edge_id, watch_target_id);
 
 CREATE TABLE IF NOT EXISTS analyses (
-  id uuid PRIMARY KEY,
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   post_id uuid NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
   analyzer_version text NOT NULL,
   text_hash char(64) NOT NULL,
@@ -150,7 +151,7 @@ CREATE INDEX IF NOT EXISTS revisit_roots_due_idx
   ON revisit_roots (watch_target_id, status, due_at, last_attempt_seq);
 
 CREATE TABLE IF NOT EXISTS sync_jobs (
-  id uuid PRIMARY KEY,
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   mode text NOT NULL CHECK (mode IN ('demo', 'live')),
   status text NOT NULL CHECK (status IN ('running', 'succeeded', 'partial', 'failed', 'interrupted')),
   manual_trigger boolean NOT NULL,
@@ -195,7 +196,7 @@ CREATE TABLE IF NOT EXISTS analysis_cursor (
 );
 
 CREATE TABLE IF NOT EXISTS analysis_attempts (
-  id uuid PRIMARY KEY,
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   post_id uuid NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
   input_hash char(64) NOT NULL,
   analyzer_version text NOT NULL,

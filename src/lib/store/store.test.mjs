@@ -135,14 +135,15 @@ test("global edge uniqueness and target/root scopes remain isolated and idempote
     ],
   });
   assert.equal(await store.commitPage(first), "committed");
-  assert.equal(
-    await store.commitPage(first, {
+  const replay = {
+    ...first,
+    expectedCheckpoint: {
       ...first.expectedCheckpoint,
       windowId: "window-1",
       recoveryGeneration: 0,
-    }),
-    "committed",
-  );
+    },
+  };
+  assert.equal(await store.commitPage(replay), "committed");
   assert.deepEqual(store.counts(), { posts: 1, links: 0, edges: 1, scopes: 2 });
   assert.deepEqual(
     store.snapshot().scopes.map(({ targetId, rootExternalId }) => [targetId, rootExternalId]),
