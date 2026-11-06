@@ -206,6 +206,18 @@ test("lookup separates withheld, deleted, id-only, not-found, and pure reposts",
   assert.deepEqual(partial.value.posts.map((post) => post.externalId), ["802"]);
   assert.deepEqual(partial.value.unresolvedIds, ["803"]);
 
+  const empty = fixtures.mapCandidateLookup(fixtures.emptySuccessPage, ["805"], fixtures.mappingNow);
+  assert.equal(empty.ok, true);
+  assert.deepEqual(empty.value.unresolvedIds, ["805"]);
+
+  const malformed = fixtures.mapCandidateLookup(
+    { ...fixtures.idOnlyLookup, body: {} },
+    ["805"],
+    fixtures.mappingNow,
+  );
+  assert.equal(malformed.ok, false);
+  assert.equal(malformed.error.code, "invalid_payload");
+
   const unrequested = fixtures.mapCandidateLookup(fixtures.idOnlyLookup, ["999"], fixtures.mappingNow);
   assert.equal(unrequested.ok, false);
   assert.equal(unrequested.error.code, "invalid_payload");

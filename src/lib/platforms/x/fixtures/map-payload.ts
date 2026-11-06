@@ -531,11 +531,16 @@ export function mapCandidateLookup(
   if (!isRecord(response.body)) {
     return fail("invalid_payload", response.httpStatus);
   }
+  const hasData = "data" in response.body;
+  const hasErrors = "errors" in response.body;
+  if (!hasData && !hasErrors) {
+    return fail("invalid_payload", response.httpStatus);
+  }
   const users = usersById(response.body);
   if (users === "invalid") {
     return fail("invalid_payload", response.httpStatus);
   }
-  const data = response.body.data === undefined ? [] : response.body.data;
+  const data = hasData ? response.body.data : [];
   if (!Array.isArray(data)) {
     return fail("invalid_payload", response.httpStatus);
   }
@@ -555,7 +560,7 @@ export function mapCandidateLookup(
     }
   }
   const unresolvedIds: ExternalId[] = [];
-  const errors = response.body.errors === undefined ? [] : response.body.errors;
+  const errors = hasErrors ? response.body.errors : [];
   if (!Array.isArray(errors)) {
     return fail("invalid_payload", response.httpStatus);
   }
