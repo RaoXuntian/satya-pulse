@@ -1,6 +1,8 @@
 # R1 / R2 逐项处理（设计 r3）
 
-本文对照 `docs/copilot-plan-review-r1.md` 与 `docs/copilot-plan-review-r2.md`，说明 `docs/design-r3.md` 怎么处理每一项。权威规则在 design-r3，不在本文。
+> **历史说明，不再是权威处置。** R3 审查指出本文对增量、回访、任务恢复、分析补偿的“设计已闭合”过强，并把回归标准说成了质量问题已经整体解决。那些句子不要再引用。当前处置见 `docs/design-r4-disposition.md`，规则见 `docs/design-r4.md`。
+
+本文对照 `docs/copilot-plan-review-r1.md` 与 `docs/copilot-plan-review-r2.md`，说明 `docs/design-r3.md` 当时怎么处理每一项。
 
 状态词：
 

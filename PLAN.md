@@ -25,9 +25,9 @@ isProject: false
 
 > **状态（2026-11-06）：设计未批准，禁止实现。**
 >
-> 工程契约以 [`docs/design-r3.md`](docs/design-r3.md) 为准。与本文件冲突时，以 design-r3 为准。已被取代的句子见该文件第 15 节。
-> 逐项处理见 [`docs/design-r3-disposition.md`](docs/design-r3-disposition.md)。待确认项见 [`docs/open-decisions.md`](docs/open-decisions.md)。
-> 下文保留 R2 审查时所依据的计划原文，便于对照。本状态不是实现授权。Demo 原型也不例外。
+> 工程契约以 [`docs/design-r4.md`](docs/design-r4.md) 为准。r3 保留为审查基线。与本文件或 r3 冲突时，以 r4 为准。
+> 对 R3 审查的处理见 [`docs/design-r4-disposition.md`](docs/design-r4-disposition.md)。待确认项见 [`docs/open-decisions.md`](docs/open-decisions.md)。
+> 下文保留 R2 审查时所依据的计划原文。本状态不是实现授权。Demo 原型也不例外。P0 未通过。
 
 # Microsoft Opinion Monitor (Satya-first) — Revised Plan
 
