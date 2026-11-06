@@ -360,21 +360,25 @@ function decodeItem(
   };
 }
 
-function nextTokenOf(body: Record<string, unknown>): string | null | "invalid" {
+type NextTokenResult =
+  | { readonly ok: true; readonly token: string | null }
+  | { readonly ok: false };
+
+function nextTokenOf(body: Record<string, unknown>): NextTokenResult {
   const meta = body.meta;
   if (meta === undefined) {
-    return null;
+    return { ok: true, token: null };
   }
   if (!isRecord(meta)) {
-    return "invalid";
+    return { ok: false };
   }
   if (meta.next_token === undefined || meta.next_token === null) {
-    return null;
+    return { ok: true, token: null };
   }
   if (typeof meta.next_token !== "string" || meta.next_token.trim() === "") {
-    return "invalid";
+    return { ok: false };
   }
-  return meta.next_token;
+  return { ok: true, token: meta.next_token };
 }
 
 function paginationTokenRejected(body: unknown): boolean {
@@ -401,12 +405,19 @@ function retryAfter(header: string | null, now: Instant | null): string | null {
     const retryAt = new Date(Date.parse(now) + Number(trimmed) * 1000);
     return Number.isFinite(retryAt.getTime()) ? retryAt.toISOString() : null;
   }
+  const httpDate =
+    /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+  if (!httpDate.test(trimmed)) {
+    return null;
+  }
   const parsed = Date.parse(trimmed);
   if (!Number.isFinite(parsed)) {
     return null;
   }
   const retryAt = new Date(parsed);
-  return Number.isFinite(retryAt.getTime()) ? retryAt.toISOString() : null;
+  return Number.isFinite(retryAt.getTime()) && retryAt.toUTCString() === trimmed
+    ? retryAt.toISOString()
+    : null;
 }
 
 function classifyStatus(
@@ -470,7 +481,7 @@ export function mapCandidatePage(
     decoded.push(result);
   }
   const token = nextTokenOf(response.body);
-  if (token === "invalid") {
+  if (!token.ok) {
     return fail("invalid_payload", response.httpStatus);
   }
   const orderingIds = decoded.map((item) => item.orderingId);
@@ -483,13 +494,13 @@ export function mapCandidatePage(
     ok: true,
     value: {
       posts: decoded.flatMap((item) => (item.post === null ? [] : [item.post])),
-      nextToken: token,
+      nextToken: token.token,
       candidateBoundary,
     },
   };
 }
 
-function resourceErrorKind(error: Record<string, unknown>): "deleted" | "unavailable" | "unresolved" | "invalid" {
+function resourceErrorKind(error: Record<string, unknown>): "unavailable" | "unresolved" | "invalid" {
   const title = typeof error.title === "string" ? error.title : "";
   const detail = typeof error.detail === "string" ? error.detail : "";
   if (
@@ -502,9 +513,6 @@ function resourceErrorKind(error: Record<string, unknown>): "deleted" | "unavail
     return "unresolved";
   }
   const blob = `${title}\n${detail}`.toLowerCase();
-  if (blob.includes("deleted")) {
-    return "deleted";
-  }
   if (blob.includes("withheld") || blob.includes("suspended") || blob.includes("unavailable")) {
     return "unavailable";
   }

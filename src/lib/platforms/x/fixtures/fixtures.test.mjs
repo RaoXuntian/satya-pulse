@@ -253,6 +253,24 @@ test("lookup separates withheld, deleted, id-only, not-found, and pure reposts",
   );
   assert.equal(userAvailabilityError.ok, false);
   assert.equal(userAvailabilityError.error.code, "invalid_payload");
+
+  const ambiguousDeletionError = fixtures.mapCandidateLookup(
+    {
+      ...fixtures.notFoundLookup,
+      body: {
+        errors: [{
+          title: "Resource Error",
+          detail: "The post may have been deleted",
+          resource_id: "803",
+          resource_type: "tweet",
+        }],
+      },
+    },
+    ["803"],
+    fixtures.mappingNow,
+  );
+  assert.equal(ambiguousDeletionError.ok, false);
+  assert.equal(ambiguousDeletionError.error.code, "invalid_payload");
 });
 
 test("http failures stay distinct and do not become content deletion", () => {
@@ -263,8 +281,26 @@ test("http failures stay distinct and do not become content deletion", () => {
     ...fixtures.rateLimited,
     retryAfterHeader: "999999999999999999999",
   };
+  const malformedDateRetryAfter = {
+    ...fixtures.rateLimited,
+    retryAfterHeader: "2027-01-01",
+  };
+  const httpDateRetryAfter = {
+    ...fixtures.rateLimited,
+    retryAfterHeader: "Thu, 01 Jan 2026 00:02:00 GMT",
+  };
   const limitedWithOversizedRetryAfter = fixtures.mapCandidatePage(
     oversizedRetryAfter,
+    "snowflake",
+    fixtures.mappingNow,
+  );
+  const limitedWithMalformedDateRetryAfter = fixtures.mapCandidatePage(
+    malformedDateRetryAfter,
+    "snowflake",
+    fixtures.mappingNow,
+  );
+  const limitedWithHttpDateRetryAfter = fixtures.mapCandidatePage(
+    httpDateRetryAfter,
     "snowflake",
     fixtures.mappingNow,
   );
@@ -288,6 +324,9 @@ test("http failures stay distinct and do not become content deletion", () => {
   assert.equal(limited.error.retryAfter, "2026-01-01T00:02:00.000Z");
   assert.equal(limitedWithOversizedRetryAfter.error.code, "rate_limited");
   assert.equal(limitedWithOversizedRetryAfter.error.retryAfter, null);
+  assert.equal(limitedWithMalformedDateRetryAfter.error.code, "rate_limited");
+  assert.equal(limitedWithMalformedDateRetryAfter.error.retryAfter, null);
+  assert.equal(limitedWithHttpDateRetryAfter.error.retryAfter, "2026-01-01T00:02:00.000Z");
   assert.equal(lookupWithOversizedRetryAfter.error.code, "rate_limited");
   assert.equal(lookupWithOversizedRetryAfter.error.retryAfter, null);
   assert.equal(server.error.code, "transient_upstream");
@@ -310,6 +349,8 @@ test("malformed payloads and an empty page do not invent posts", () => {
   delete missingRepostTimestamp.body.data[1].created_at;
   const malformedPageErrors = structuredClone(fixtures.emptySuccessPage);
   malformedPageErrors.body.errors = { title: "Error" };
+  const opaqueInvalidToken = structuredClone(fixtures.emptySuccessPage);
+  opaqueInvalidToken.body.meta.next_token = "invalid";
   for (const response of [
     fixtures.malformedIdentifier,
     fixtures.malformedMetric,
@@ -328,6 +369,9 @@ test("malformed payloads and an empty page do not invent posts", () => {
   assert.deepEqual(empty.posts, []);
   assert.equal(empty.nextToken, null);
   assert.deepEqual(empty.candidateBoundary, { kind: "snowflake", value: null });
+  const opaqueTokenPage = page(opaqueInvalidToken, "snowflake");
+  assert.deepEqual(opaqueTokenPage.posts, []);
+  assert.equal(opaqueTokenPage.nextToken, "invalid");
 });
 
 test("one global edge can carry two target scopes", () => {
