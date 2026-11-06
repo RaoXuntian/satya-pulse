@@ -1,0 +1,394 @@
+import { createHash, randomUUID } from "node:crypto";
+import type {
+  EdgeTargetScope,
+  NormalizedPost,
+  PageMutationPlan,
+  PostEdge,
+  PostTargetLink,
+} from "../contracts";
+import { classifyAuthorIdentity } from "../contracts";
+
+export interface SqlResult<Row> {
+  readonly rows: readonly Row[];
+}
+
+export interface SqlClient {
+  query<Row = Record<string, unknown>>(
+    text: string,
+    values?: readonly unknown[],
+  ): Promise<SqlResult<Row>>;
+  release(): void;
+}
+
+export interface SqlPool {
+  connect(): Promise<SqlClient>;
+}
+
+export function sha256Text(text: string | null, availability: NormalizedPost["availability"]): string | null {
+  if (availability !== "available" || text === null) return null;
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+export async function inTransaction<T>(
+  pool: SqlPool,
+  operation: (client: SqlClient) => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
+  let began = false;
+  try {
+    await client.query("BEGIN");
+    began = true;
+    const result = await operation(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    if (began) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // Preserve the transaction's original error.
+      }
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+type PostRow = { id: string; author_external_id: string | null; author_handle: string | null };
+type TargetRow = { external_user_id: string | null; handle: string };
+type EdgeRow = { id: string };
+type CheckpointRow = { window_id: string | null; recovery_generation: number | null };
+
+export class PostgresRepositories {
+  constructor(private readonly pool: SqlPool) {}
+
+  async commitPage(
+    plan: PageMutationPlan,
+    expectedCheckpoint = plan.expectedCheckpoint,
+  ): Promise<"committed" | "stale"> {
+    return inTransaction(this.pool, async (client) => {
+      const current = await client.query<CheckpointRow>(
+        `SELECT window_id, recovery_generation
+           FROM sync_checkpoints
+          WHERE watch_target_id = $1 AND stream_key = $2
+          FOR UPDATE`,
+        [expectedCheckpoint.targetId, expectedCheckpoint.stream],
+      );
+      const checkpoint = current.rows[0];
+      if (
+        (checkpoint?.window_id ?? null) !== expectedCheckpoint.windowId ||
+        (checkpoint?.recovery_generation ?? null) !== expectedCheckpoint.recoveryGeneration
+      ) {
+        return "stale";
+      }
+
+      const postIds = new Map<string, string>();
+      for (const post of plan.posts) {
+        const row = await upsertPost(client, post);
+        postIds.set(post.externalId, row.id);
+      }
+      for (const link of plan.targetLinks) {
+        const postId = await findPostId(client, link.postExternalId, postIds);
+        await mergeTargetLink(client, postId, link);
+      }
+      for (const edge of plan.edges) {
+        await upsertEdge(client, edge, postIds);
+      }
+      for (const scope of plan.scopes) {
+        await upsertScope(client, scope);
+      }
+      for (const removal of plan.pendingScopeRemovals) {
+        await client.query(
+          `DELETE FROM edge_target_scopes s
+            USING post_edges e
+           WHERE s.edge_id = e.id AND s.watch_target_id = $1
+             AND s.root_external_id = $2 AND e.from_external_id = $3
+             AND e.to_external_id = $4 AND e.edge_type = $5
+             AND s.attribution = $6`,
+          [
+            removal.targetId,
+            removal.rootExternalId,
+            removal.fromExternalId,
+            removal.toExternalId,
+            removal.type,
+            removal.attribution,
+          ],
+        );
+      }
+      for (const enrollment of plan.rootEnrollments) {
+        await client.query(
+          `INSERT INTO revisit_roots
+             (watch_target_id, root_external_id, enrolled_at, expires_at, due_at, status)
+           VALUES ($1, $2, now(), now() + interval '14 days', now() + interval '12 hours', 'active')
+           ON CONFLICT (watch_target_id, root_external_id) DO NOTHING`,
+          [enrollment.targetId, enrollment.rootExternalId],
+        );
+      }
+      for (const lookup of plan.ancestorLookups) {
+        await client.query(
+          `INSERT INTO ancestor_lookups
+             (watch_target_id, root_external_id, missing_external_id, state)
+           VALUES ($1, $2, $3, 'open')
+           ON CONFLICT (watch_target_id, root_external_id, missing_external_id) DO NOTHING`,
+          [lookup.targetId, lookup.rootExternalId, lookup.missingExternalId],
+        );
+      }
+      await client.query(
+        `INSERT INTO sync_checkpoints
+           (watch_target_id, stream_key, cursor_kind, completed_through, open_window,
+            window_id, recovery_generation, stream_status, reason)
+         VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, $9)
+         ON CONFLICT (watch_target_id, stream_key) DO UPDATE SET
+           cursor_kind = EXCLUDED.cursor_kind,
+           completed_through = EXCLUDED.completed_through,
+           open_window = EXCLUDED.open_window,
+           window_id = EXCLUDED.window_id,
+           recovery_generation = EXCLUDED.recovery_generation,
+           stream_status = EXCLUDED.stream_status,
+           reason = EXCLUDED.reason,
+           updated_at = now()`,
+        [
+          plan.expectedCheckpoint.targetId,
+          plan.expectedCheckpoint.stream,
+          plan.nextCheckpoint.cursorKind,
+          JSON.stringify(plan.nextCheckpoint.completedThrough),
+          JSON.stringify(plan.nextCheckpoint.openWindow),
+          plan.nextCheckpoint.openWindow?.windowId ?? null,
+          plan.nextCheckpoint.openWindow?.recoveryGeneration ?? null,
+          plan.nextCheckpoint.status,
+          plan.nextCheckpoint.reason,
+        ],
+      );
+      return "committed";
+    });
+  }
+
+  async resolveMissingParent(externalId: string, parent: NormalizedPost): Promise<void> {
+    if (externalId !== parent.externalId) throw new Error("Parent external ID mismatch");
+    await inTransaction(this.pool, async (client) => {
+      const parentRow = await upsertPost(client, parent);
+      await client.query(
+        `UPDATE post_edges SET to_post_id = $1
+          WHERE platform = 'x' AND to_external_id = $2 AND to_post_id IS NULL`,
+        [parentRow.id, externalId],
+      );
+    });
+  }
+
+  async enrichPost(post: NormalizedPost): Promise<void> {
+    await inTransaction(this.pool, async (client) => {
+      const saved = await upsertPost(client, post);
+      const links = await client.query<{
+        watch_target_id: string;
+        relations: string[];
+      }>(
+        `SELECT watch_target_id, relations FROM post_target_links WHERE post_id = $1`,
+        [saved.id],
+      );
+      for (const link of links.rows) {
+        const target = await client.query<TargetRow>(
+          `SELECT external_user_id, handle FROM watch_targets WHERE id = $1`,
+          [link.watch_target_id],
+        );
+        if (!target.rows[0]) continue;
+        const identity = classifyAuthorIdentity(
+          { authorExternalId: saved.author_external_id, authorHandle: saved.author_handle },
+          {
+            externalId: target.rows[0].external_user_id,
+            handle: target.rows[0].handle,
+          },
+        );
+        const relations = new Set(link.relations);
+        if (identity === "target") relations.add("authored");
+        else relations.delete("authored");
+        if (relations.size === 0) {
+          await client.query(
+            `DELETE FROM post_target_links WHERE post_id = $1 AND watch_target_id = $2`,
+            [saved.id, link.watch_target_id],
+          );
+        } else {
+          await client.query(
+            `UPDATE post_target_links SET relations = $3, updated_at = now()
+              WHERE post_id = $1 AND watch_target_id = $2`,
+            [saved.id, link.watch_target_id, [...relations]],
+          );
+        }
+      }
+    });
+  }
+}
+
+async function upsertPost(client: SqlClient, post: NormalizedPost): Promise<PostRow> {
+  const result = await client.query<PostRow>(
+    `INSERT INTO posts
+       (id, platform, external_id, author_external_id, author_handle, author_name,
+        text_body, text_hash, lang, url, posted_at, conversation_id, availability,
+        like_count, repost_count, reply_count, quote_count)
+     VALUES ($1, 'x', $2, $3, NULLIF(btrim($4), ''), NULLIF(btrim($5), ''),
+             $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+     ON CONFLICT (platform, external_id) DO UPDATE SET
+       author_external_id = COALESCE(posts.author_external_id, EXCLUDED.author_external_id),
+       author_handle = COALESCE(posts.author_handle, EXCLUDED.author_handle),
+       author_name = COALESCE(posts.author_name, EXCLUDED.author_name),
+       text_body = CASE
+         WHEN EXCLUDED.availability = 'available' AND EXCLUDED.text_body IS NULL
+           THEN posts.text_body
+         ELSE EXCLUDED.text_body
+       END,
+       text_hash = CASE
+         WHEN EXCLUDED.availability = 'available' AND EXCLUDED.text_body IS NULL
+           THEN posts.text_hash
+         ELSE EXCLUDED.text_hash
+       END,
+       lang = COALESCE(EXCLUDED.lang, posts.lang),
+       url = COALESCE(EXCLUDED.url, posts.url),
+       posted_at = COALESCE(EXCLUDED.posted_at, posts.posted_at),
+       conversation_id = COALESCE(EXCLUDED.conversation_id, posts.conversation_id),
+       availability = EXCLUDED.availability,
+       like_count = COALESCE(EXCLUDED.like_count, posts.like_count),
+       repost_count = COALESCE(EXCLUDED.repost_count, posts.repost_count),
+       reply_count = COALESCE(EXCLUDED.reply_count, posts.reply_count),
+       quote_count = COALESCE(EXCLUDED.quote_count, posts.quote_count),
+       updated_at = now()
+     RETURNING id, author_external_id, author_handle`,
+    [
+      randomUUID(),
+      post.externalId,
+      post.authorExternalId,
+      post.authorHandle,
+      post.authorName,
+      post.text,
+      sha256Text(post.text, post.availability),
+      post.lang,
+      post.url,
+      post.postedAt,
+      post.conversationId,
+      post.availability,
+      post.metrics.likeCount,
+      post.metrics.repostCount,
+      post.metrics.replyCount,
+      post.metrics.quoteCount,
+    ],
+  );
+  const row = result.rows[0];
+  if (!row) throw new Error("Post upsert returned no row");
+  return row;
+}
+
+async function findPostId(
+  client: SqlClient,
+  externalId: string,
+  known: ReadonlyMap<string, string>,
+): Promise<string> {
+  const knownId = known.get(externalId);
+  if (knownId) return knownId;
+  const result = await client.query<{ id: string }>(
+    `SELECT id FROM posts WHERE platform = 'x' AND external_id = $1`,
+    [externalId],
+  );
+  if (!result.rows[0]) throw new Error(`Missing post for target link: ${externalId}`);
+  return result.rows[0].id;
+}
+
+async function mergeTargetLink(
+  client: SqlClient,
+  postId: string,
+  link: PostTargetLink,
+): Promise<void> {
+  const post = await client.query<PostRow>(
+    `SELECT id, author_external_id, author_handle FROM posts WHERE id = $1`,
+    [postId],
+  );
+  const target = await client.query<TargetRow>(
+    `SELECT external_user_id, handle FROM watch_targets WHERE id = $1`,
+    [link.targetId],
+  );
+  if (!post.rows[0] || !target.rows[0]) throw new Error("Missing post or target for link");
+  const identity = classifyAuthorIdentity(
+    {
+      authorExternalId: post.rows[0].author_external_id,
+      authorHandle: post.rows[0].author_handle,
+    },
+    {
+      externalId: target.rows[0].external_user_id,
+      handle: target.rows[0].handle,
+    },
+  );
+  const relations = new Set(link.relations.filter((relation) => relation === "mention"));
+  if (identity === "target") relations.add("authored");
+  const existing = await client.query<{ relations: string[] }>(
+    `SELECT relations FROM post_target_links WHERE post_id = $1 AND watch_target_id = $2`,
+    [postId, link.targetId],
+  );
+  for (const relation of existing.rows[0]?.relations ?? []) {
+    if (relation === "mention") relations.add("mention");
+  }
+  if (relations.size === 0) {
+    await client.query(
+      `DELETE FROM post_target_links WHERE post_id = $1 AND watch_target_id = $2`,
+      [postId, link.targetId],
+    );
+    return;
+  }
+  await client.query(
+    `INSERT INTO post_target_links (post_id, watch_target_id, relations, discovered_via)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (post_id, watch_target_id) DO UPDATE SET
+       relations = EXCLUDED.relations,
+       discovered_via = EXCLUDED.discovered_via,
+       updated_at = now()`,
+    [postId, link.targetId, [...relations], link.discoveredVia],
+  );
+}
+
+async function upsertEdge(
+  client: SqlClient,
+  edge: PostEdge,
+  knownPosts: ReadonlyMap<string, string>,
+): Promise<string> {
+  const fromPostId = knownPosts.get(edge.fromExternalId) ??
+    (await findOptionalPostId(client, edge.fromExternalId));
+  const toPostId = knownPosts.get(edge.toExternalId) ??
+    (await findOptionalPostId(client, edge.toExternalId));
+  const result = await client.query<EdgeRow>(
+    `INSERT INTO post_edges
+       (id, platform, from_external_id, to_external_id, edge_type, from_post_id, to_post_id)
+     VALUES ($1, 'x', $2, $3, $4, $5, $6)
+     ON CONFLICT (platform, from_external_id, to_external_id, edge_type) DO UPDATE SET
+       from_post_id = COALESCE(post_edges.from_post_id, EXCLUDED.from_post_id),
+       to_post_id = COALESCE(post_edges.to_post_id, EXCLUDED.to_post_id)
+     RETURNING id`,
+    [randomUUID(), edge.fromExternalId, edge.toExternalId, edge.type, fromPostId, toPostId],
+  );
+  if (!result.rows[0]) throw new Error("Edge upsert returned no row");
+  return result.rows[0].id;
+}
+
+async function findOptionalPostId(client: SqlClient, externalId: string): Promise<string | null> {
+  const result = await client.query<{ id: string }>(
+    `SELECT id FROM posts WHERE platform = 'x' AND external_id = $1`,
+    [externalId],
+  );
+  return result.rows[0]?.id ?? null;
+}
+
+async function upsertScope(client: SqlClient, scope: EdgeTargetScope): Promise<void> {
+  const edgeId = await upsertEdge(
+    client,
+    {
+      fromExternalId: scope.fromExternalId,
+      toExternalId: scope.toExternalId,
+      type: scope.type,
+    },
+    new Map(),
+  );
+  await client.query(
+    `INSERT INTO edge_target_scopes
+       (edge_id, watch_target_id, root_external_id, attribution, depth)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (edge_id, watch_target_id, root_external_id) DO UPDATE SET
+       attribution = EXCLUDED.attribution, depth = EXCLUDED.depth, updated_at = now()`,
+    [edgeId, scope.targetId, scope.rootExternalId, scope.attribution, scope.depth],
+  );
+}

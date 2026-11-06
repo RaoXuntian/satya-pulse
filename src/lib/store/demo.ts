@@ -1,0 +1,421 @@
+import { randomUUID, createHash } from "node:crypto";
+import {
+  classifyAuthorIdentity,
+  type EdgeTargetScope,
+  type NormalizedPost,
+  type PageMutationPlan,
+  type PostEdge,
+  type PostTargetLink,
+} from "../contracts";
+
+export interface DemoTarget {
+  readonly id: string;
+  readonly externalId: string | null;
+  readonly handle: string;
+}
+
+interface StoredPost {
+  readonly id: string;
+  readonly value: NormalizedPost;
+  readonly textHash: string | null;
+}
+
+interface StoredLink {
+  readonly postExternalId: string;
+  readonly targetId: string;
+  readonly relations: Set<"authored" | "mention">;
+  discoveredVia: PostTargetLink["discoveredVia"];
+}
+
+interface StoredEdge {
+  readonly key: string;
+  readonly value: PostEdge;
+  readonly fromPostId: string | null;
+  toPostId: string | null;
+}
+
+interface DemoState {
+  targets: Map<string, DemoTarget>;
+  posts: Map<string, StoredPost>;
+  links: Map<string, StoredLink>;
+  edges: Map<string, StoredEdge>;
+  scopes: Map<string, EdgeTargetScope>;
+  roots: Set<string>;
+  lookups: Set<string>;
+  checkpoints: Map<string, PageMutationPlan["nextCheckpoint"]>;
+}
+
+export interface DemoTransaction {
+  addTarget(target: DemoTarget): void;
+  upsertPost(post: NormalizedPost): string;
+  upsertTargetLink(link: PostTargetLink): void;
+  upsertEdge(edge: PostEdge): void;
+  upsertScope(scope: EdgeTargetScope): void;
+  hasCheckpoint(targetId: string, stream: string): boolean;
+  getCheckpoint(
+    targetId: string,
+    stream: string,
+  ): PageMutationPlan["nextCheckpoint"] | undefined;
+  setCheckpoint(targetId: string, stream: string, checkpoint: PageMutationPlan["nextCheckpoint"]): void;
+  removePendingScope(
+    scope: Pick<
+      EdgeTargetScope,
+      "fromExternalId" | "toExternalId" | "type" | "targetId" | "rootExternalId" | "attribution"
+    >,
+  ): void;
+  enrollRoot(targetId: string, rootExternalId: string): void;
+  addLookup(targetId: string, rootExternalId: string, missingExternalId: string): void;
+}
+
+export interface DemoStoreSnapshot {
+  readonly posts: readonly NormalizedPost[];
+  readonly links: readonly {
+    readonly postExternalId: string;
+    readonly targetId: string;
+    readonly relations: readonly ("authored" | "mention")[];
+  }[];
+  readonly edges: readonly {
+    readonly edge: PostEdge;
+    readonly fromPostId: string | null;
+    readonly toPostId: string | null;
+  }[];
+  readonly scopes: readonly EdgeTargetScope[];
+}
+
+function emptyState(): DemoState {
+  return {
+    targets: new Map(),
+    posts: new Map(),
+    links: new Map(),
+    edges: new Map(),
+    scopes: new Map(),
+    roots: new Set(),
+    lookups: new Set(),
+    checkpoints: new Map(),
+  };
+}
+
+function cloneState(state: DemoState): DemoState {
+  return {
+    targets: new Map(state.targets),
+    posts: new Map(state.posts),
+    links: new Map(
+      [...state.links].map(([key, link]) => [key, { ...link, relations: new Set(link.relations) }]),
+    ),
+    edges: new Map([...state.edges].map(([key, edge]) => [key, { ...edge }])),
+    scopes: new Map(state.scopes),
+    roots: new Set(state.roots),
+    lookups: new Set(state.lookups),
+    checkpoints: new Map(state.checkpoints),
+  };
+}
+
+function edgeKey(edge: Pick<PostEdge, "fromExternalId" | "toExternalId" | "type">): string {
+  return JSON.stringify([edge.fromExternalId, edge.toExternalId, edge.type]);
+}
+
+function linkKey(targetId: string, postExternalId: string): string {
+  return JSON.stringify([targetId, postExternalId]);
+}
+
+function scopeKey(
+  scope: Pick<
+    EdgeTargetScope,
+    "fromExternalId" | "toExternalId" | "type" | "targetId" | "rootExternalId"
+  >,
+): string {
+  return JSON.stringify([edgeKey(scope), scope.targetId, scope.rootExternalId]);
+}
+
+function bodyHash(post: NormalizedPost): string | null {
+  if (post.availability !== "available" || post.text === null) return null;
+  return createHash("sha256").update(post.text, "utf8").digest("hex");
+}
+
+function mergedPost(previous: StoredPost | undefined, incoming: NormalizedPost): StoredPost {
+  if (
+    previous?.value.authorExternalId !== null &&
+    previous?.value.authorExternalId !== undefined &&
+    incoming.authorExternalId !== null &&
+    previous.value.authorExternalId !== incoming.authorExternalId
+  ) {
+    throw new Error("identity_conflict");
+  }
+  const prior = previous?.value;
+  const value: NormalizedPost = {
+    ...incoming,
+    authorExternalId: prior?.authorExternalId ?? incoming.authorExternalId,
+    authorHandle:
+      prior?.authorHandle?.trim() ? prior.authorHandle : incoming.authorHandle?.trim() ? incoming.authorHandle : null,
+    authorName:
+      prior?.authorName?.trim() ? prior.authorName : incoming.authorName?.trim() ? incoming.authorName : null,
+    text:
+      incoming.availability === "available" && incoming.text === null
+        ? prior?.text ?? null
+        : incoming.text,
+    lang: incoming.lang ?? prior?.lang ?? null,
+    url: incoming.url ?? prior?.url ?? null,
+    postedAt: incoming.postedAt ?? prior?.postedAt ?? null,
+    conversationId: incoming.conversationId ?? prior?.conversationId ?? null,
+    metrics: {
+      likeCount: incoming.metrics.likeCount ?? prior?.metrics.likeCount ?? null,
+      repostCount: incoming.metrics.repostCount ?? prior?.metrics.repostCount ?? null,
+      replyCount: incoming.metrics.replyCount ?? prior?.metrics.replyCount ?? null,
+      quoteCount: incoming.metrics.quoteCount ?? prior?.metrics.quoteCount ?? null,
+    },
+  };
+  return {
+    id: previous?.id ?? randomUUID(),
+    value,
+    textHash: bodyHash(value),
+  };
+}
+
+function targetIdentity(state: DemoState, targetId: string) {
+  const target = state.targets.get(targetId);
+  if (!target) throw new Error(`Unknown target: ${targetId}`);
+  return target;
+}
+
+function reconcileAuthored(state: DemoState, externalId: string): void {
+  const post = state.posts.get(externalId);
+  if (!post) return;
+  for (const [key, link] of state.links) {
+    if (link.postExternalId !== externalId) continue;
+    const target = targetIdentity(state, link.targetId);
+    const identity = classifyAuthorIdentity(
+      {
+        authorExternalId: post.value.authorExternalId,
+        authorHandle: post.value.authorHandle,
+      },
+      { externalId: target.externalId, handle: target.handle },
+    );
+    if (identity === "target") link.relations.add("authored");
+    else link.relations.delete("authored");
+    if (link.relations.size === 0) state.links.delete(key);
+  }
+}
+
+function makeTransaction(state: DemoState): DemoTransaction {
+  let active = true;
+  const ensureActive = () => {
+    if (!active) throw new Error("Transaction is closed");
+  };
+  const transaction: DemoTransaction = {
+    addTarget(target) {
+      ensureActive();
+      if (state.targets.has(target.id)) throw new Error("duplicate_target");
+      state.targets.set(target.id, target);
+    },
+    upsertPost(post) {
+      ensureActive();
+      const saved = mergedPost(state.posts.get(post.externalId), post);
+      state.posts.set(post.externalId, saved);
+      reconcileAuthored(state, post.externalId);
+      for (const edge of state.edges.values()) {
+        if (edge.value.fromExternalId === post.externalId && edge.fromPostId === null) {
+          state.edges.set(edge.key, { ...edge, fromPostId: saved.id });
+        }
+        if (edge.value.toExternalId === post.externalId && edge.toPostId === null) {
+          state.edges.set(edge.key, { ...edge, toPostId: saved.id });
+        }
+      }
+      return saved.id;
+    },
+    upsertTargetLink(link) {
+      ensureActive();
+      if (!state.posts.has(link.postExternalId)) throw new Error("Missing linked post");
+      targetIdentity(state, link.targetId);
+      const key = linkKey(link.targetId, link.postExternalId);
+      const existing = state.links.get(key);
+      const relations = existing?.relations ?? new Set<"authored" | "mention">();
+      for (const relation of link.relations) {
+        if (relation === "mention") relations.add(relation);
+      }
+      if (existing) {
+        existing.discoveredVia = link.discoveredVia;
+      } else {
+        state.links.set(key, {
+          postExternalId: link.postExternalId,
+          targetId: link.targetId,
+          relations,
+          discoveredVia: link.discoveredVia,
+        });
+      }
+      reconcileAuthored(state, link.postExternalId);
+    },
+    upsertEdge(edge) {
+      ensureActive();
+      const key = edgeKey(edge);
+      const existing = state.edges.get(key);
+      const source = state.posts.get(edge.fromExternalId);
+      const destination = state.posts.get(edge.toExternalId);
+      state.edges.set(key, {
+        key,
+        value: edge,
+        fromPostId: existing?.fromPostId ?? source?.id ?? null,
+        toPostId: existing?.toPostId ?? destination?.id ?? null,
+      });
+    },
+    upsertScope(scope) {
+      ensureActive();
+      const key = edgeKey(scope);
+      const edge = state.edges.get(key);
+      if (!edge) {
+        transaction.upsertEdge({
+          fromExternalId: scope.fromExternalId,
+          toExternalId: scope.toExternalId,
+          type: scope.type,
+        });
+      }
+      targetIdentity(state, scope.targetId);
+      state.scopes.set(scopeKey(scope), scope);
+    },
+    hasCheckpoint(targetId, stream) {
+      ensureActive();
+      return state.checkpoints.has(JSON.stringify([targetId, stream]));
+    },
+    getCheckpoint(targetId, stream) {
+      ensureActive();
+      return state.checkpoints.get(JSON.stringify([targetId, stream]));
+    },
+    setCheckpoint(targetId, stream, checkpoint) {
+      ensureActive();
+      state.checkpoints.set(JSON.stringify([targetId, stream]), checkpoint);
+    },
+    removePendingScope(scope) {
+      ensureActive();
+      const key = scopeKey(scope);
+      if (state.scopes.get(key)?.attribution === scope.attribution) {
+        state.scopes.delete(key);
+      }
+    },
+    enrollRoot(targetId, rootExternalId) {
+      ensureActive();
+      state.roots.add(JSON.stringify([targetId, rootExternalId]));
+    },
+    addLookup(targetId, rootExternalId, missingExternalId) {
+      ensureActive();
+      state.lookups.add(JSON.stringify([targetId, rootExternalId, missingExternalId]));
+    },
+  };
+  return transaction;
+}
+
+export class DemoStore {
+  private state = emptyState();
+  private queue: Promise<void> = Promise.resolve();
+
+  get posts(): readonly NormalizedPost[] {
+    return Object.freeze([...this.state.posts.values()].map(({ value }) => value));
+  }
+
+  textHash(externalId: string): string | null {
+    return this.state.posts.get(externalId)?.textHash ?? null;
+  }
+
+  async addTarget(target: DemoTarget): Promise<void> {
+    await this.transaction((transaction) => transaction.addTarget(target));
+  }
+
+  async transaction<T>(operation: (transaction: DemoTransaction) => Promise<T> | T): Promise<T> {
+    const prior = this.queue;
+    let release!: () => void;
+    this.queue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prior;
+    const draft = cloneState(this.state);
+    const transaction = makeTransaction(draft);
+    try {
+      const result = await operation(transaction);
+      this.state = draft;
+      return result;
+    } finally {
+      release();
+    }
+  }
+
+  async commitPage(
+    plan: PageMutationPlan,
+    expectedCheckpoint = plan.expectedCheckpoint,
+  ): Promise<"committed" | "stale"> {
+    return this.transaction((transaction) => {
+      const current = transaction.getCheckpoint(
+        expectedCheckpoint.targetId,
+        expectedCheckpoint.stream,
+      );
+      if (
+        (current?.openWindow?.windowId ?? null) !== expectedCheckpoint.windowId ||
+        (current?.openWindow?.recoveryGeneration ?? null) !== expectedCheckpoint.recoveryGeneration
+      ) {
+        return "stale";
+      }
+      for (const post of plan.posts) transaction.upsertPost(post);
+      for (const link of plan.targetLinks) transaction.upsertTargetLink(link);
+      for (const edge of plan.edges) transaction.upsertEdge(edge);
+      for (const scope of plan.scopes) transaction.upsertScope(scope);
+      for (const removal of plan.pendingScopeRemovals) {
+        transaction.removePendingScope(removal);
+      }
+      for (const enrollment of plan.rootEnrollments) {
+        transaction.enrollRoot(enrollment.targetId, enrollment.rootExternalId);
+      }
+      for (const lookup of plan.ancestorLookups) {
+        transaction.addLookup(lookup.targetId, lookup.rootExternalId, lookup.missingExternalId);
+      }
+      transaction.setCheckpoint(
+        expectedCheckpoint.targetId,
+        expectedCheckpoint.stream,
+        plan.nextCheckpoint,
+      );
+      return "committed";
+    });
+  }
+
+  async enrichPost(post: NormalizedPost): Promise<void> {
+    await this.transaction((transaction) => transaction.upsertPost(post));
+  }
+
+  async resolveMissingParent(parent: NormalizedPost): Promise<void> {
+    await this.transaction((transaction) => transaction.upsertPost(parent));
+  }
+
+  snapshot(): DemoStoreSnapshot {
+    return Object.freeze({
+      posts: this.posts,
+      links: Object.freeze(
+        [...this.state.links.values()].map((link) =>
+          Object.freeze({
+            postExternalId: link.postExternalId,
+            targetId: link.targetId,
+            relations: Object.freeze([...link.relations]),
+          }),
+        ),
+      ),
+      edges: Object.freeze(
+        [...this.state.edges.values()].map((edge) =>
+          Object.freeze({
+            edge: edge.value,
+            fromPostId: edge.fromPostId,
+            toPostId: edge.toPostId,
+          }),
+        ),
+      ),
+      scopes: Object.freeze([...this.state.scopes.values()]),
+    });
+  }
+
+  counts(): Readonly<{ posts: number; links: number; edges: number; scopes: number }> {
+    return Object.freeze({
+      posts: this.state.posts.size,
+      links: this.state.links.size,
+      edges: this.state.edges.size,
+      scopes: this.state.scopes.size,
+    });
+  }
+}
+
+export function createDemoStore(): DemoStore {
+  return new DemoStore();
+}
