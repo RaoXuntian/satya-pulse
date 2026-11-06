@@ -38,11 +38,22 @@ export interface CheckpointExpectation {
   readonly recoveryGeneration: number | null;
 }
 
+export interface PendingScopeRemoval {
+  readonly targetId: string;
+  readonly rootExternalId: ExternalId;
+  readonly fromExternalId: ExternalId;
+  readonly toExternalId: ExternalId;
+  readonly type: EdgeTargetScope["type"];
+  readonly attribution: "pending_ancestor";
+  readonly reason: "out_of_focal";
+}
+
 export interface PageMutationPlan {
   readonly posts: readonly NormalizedPost[];
   readonly targetLinks: readonly PostTargetLink[];
   readonly edges: readonly PostEdge[];
   readonly scopes: readonly EdgeTargetScope[];
+  readonly pendingScopeRemovals: readonly PendingScopeRemoval[];
   readonly rootEnrollments: readonly {
     readonly targetId: string;
     readonly rootExternalId: ExternalId;

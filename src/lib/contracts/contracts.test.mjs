@@ -37,6 +37,8 @@ const contracts = require(path.join(buildRoot, "index.js"));
 const {
   authorIdentityVectors,
   membershipVectors,
+  outOfFocalPendingScopeRemoval,
+  pendingScopeRemovalScopes,
 } = require(path.join(buildRoot, "test-vectors/index.js"));
 
 after(() => rmSync(buildRoot, { recursive: true, force: true }));
@@ -217,5 +219,30 @@ test("runtime config validation rejects values outside supported modes", () => {
         validConfig({ mode: "staging" }),
       ),
     (error) => error.code === "invalid_config" && error.field === "mode",
+  );
+});
+
+test("out_of_focal removes only the matching pending scope and preserves other roots", () => {
+  const removal = outOfFocalPendingScopeRemoval;
+  const remainingScopes = pendingScopeRemovalScopes.filter(
+    (scope) =>
+      !(
+        scope.attribution === removal.attribution &&
+        scope.targetId === removal.targetId &&
+        scope.rootExternalId === removal.rootExternalId &&
+        scope.fromExternalId === removal.fromExternalId &&
+        scope.toExternalId === removal.toExternalId &&
+        scope.type === removal.type
+      ),
+  );
+
+  assert.equal(remainingScopes.length, 2);
+  assert.equal(
+    remainingScopes.some((scope) => scope.rootExternalId === "root-2"),
+    true,
+  );
+  assert.equal(
+    remainingScopes.some((scope) => scope.fromExternalId === "reply-2"),
+    true,
   );
 });
