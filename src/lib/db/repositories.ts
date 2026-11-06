@@ -99,6 +99,9 @@ export class PostgresRepositories {
       ) {
         return "stale";
       }
+      if (plan.posts.length > 0 || plan.edges.length > 0 || plan.scopes.length > 0) {
+        await lockEndpointRepairs(client);
+      }
       await lockExternalIds(client, [
         ...plan.posts.map((post) => post.externalId),
         ...plan.targetLinks.map((link) => link.postExternalId),
@@ -201,6 +204,7 @@ export class PostgresRepositories {
   async resolveMissingParent(externalId: string, parent: NormalizedPost): Promise<void> {
     if (externalId !== parent.externalId) throw new Error("Parent external ID mismatch");
     await inTransaction(this.pool, async (client) => {
+      await lockEndpointRepairs(client);
       const parentRow = await upsertPost(client, parent);
       await reconcilePostLinks(client, parentRow);
     });
@@ -208,6 +212,7 @@ export class PostgresRepositories {
 
   async enrichPost(post: NormalizedPost): Promise<void> {
     await inTransaction(this.pool, async (client) => {
+      await lockEndpointRepairs(client);
       const saved = await upsertPost(client, post);
       await reconcilePostLinks(client, saved);
     });
@@ -221,7 +226,7 @@ async function upsertPost(client: SqlClient, post: NormalizedPost): Promise<Post
        (platform, external_id, author_external_id, author_handle, author_name,
         text_body, text_hash, lang, url, posted_at, conversation_id, availability,
         like_count, repost_count, reply_count, quote_count)
-     VALUES ('x', $1, $2, NULLIF(btrim($3), ''), NULLIF(btrim($4), ''),
+     VALUES ('x', $1, $2, $3, NULLIF(btrim($4), ''),
              $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
      ON CONFLICT (platform, external_id) DO UPDATE SET
        author_external_id = COALESCE(posts.author_external_id, EXCLUDED.author_external_id),
@@ -261,7 +266,7 @@ async function upsertPost(client: SqlClient, post: NormalizedPost): Promise<Post
     [
       post.externalId,
       post.authorExternalId,
-      post.authorHandle,
+      post.authorHandle?.trim() || null,
       post.authorName,
       post.text,
       sha256Text(post.text, post.availability),
@@ -451,6 +456,7 @@ async function mergeTargetLink(
        updated_at = now()`,
     [postId, link.targetId, [...relations], link.discoveredVia],
   );
+  await reconcilePostLinks(client, post.rows[0]);
 }
 
 async function upsertEdge(
@@ -484,6 +490,12 @@ async function lockExternalIds(client: SqlClient, externalIds: readonly string[]
       [externalId],
     );
   }
+}
+
+async function lockEndpointRepairs(client: SqlClient): Promise<void> {
+  await client.query(
+    `SELECT pg_advisory_xact_lock(0, hashtext('satya-pulse:endpoint-repair'))`,
+  );
 }
 
 async function findOptionalPostId(client: SqlClient, externalId: string): Promise<string | null> {

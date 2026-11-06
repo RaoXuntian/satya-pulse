@@ -301,11 +301,12 @@ function makeTransaction(state: DemoState): ActiveDemoTransaction {
       state.posts.set(post.externalId, saved);
       reconcileAuthored(state, post.externalId);
       for (const edge of state.edges.values()) {
-        if (edge.value.fromExternalId === post.externalId && edge.fromPostId === null) {
-          state.edges.set(edge.key, { ...edge, fromPostId: saved.id });
-        }
-        if (edge.value.toExternalId === post.externalId && edge.toPostId === null) {
-          state.edges.set(edge.key, { ...edge, toPostId: saved.id });
+        const fromPostId =
+          edge.value.fromExternalId === post.externalId ? edge.fromPostId ?? saved.id : edge.fromPostId;
+        const toPostId =
+          edge.value.toExternalId === post.externalId ? edge.toPostId ?? saved.id : edge.toPostId;
+        if (fromPostId !== edge.fromPostId || toPostId !== edge.toPostId) {
+          state.edges.set(edge.key, { ...edge, fromPostId, toPostId });
         }
       }
       return saved.id;

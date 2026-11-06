@@ -246,6 +246,8 @@ test("enrichment prefers a usable normalized incoming handle", async () => {
   });
   await store.enrichPost(post({ externalId: "1", authorHandle: "  ALPHA  " }));
   assert.equal(store.posts[0].authorHandle, "ALPHA");
+  await store.enrichPost(post({ externalId: "1", authorHandle: "\t\n" }));
+  assert.equal(store.posts[0].authorHandle, "ALPHA");
   assert.deepEqual(store.snapshot().links, [
     { postExternalId: "1", targetId: "target-a", relations: ["mention", "authored"] },
   ]);
@@ -357,6 +359,25 @@ test("resolving a missing parent fills the same global edge", async () => {
   assert.notEqual(resolved.edges[0].toPostId, null);
 });
 
+test("resolving a self-referencing edge preserves both endpoint IDs", async () => {
+  const store = createDemoStore();
+  await store.transaction((transaction) => {
+    transaction.upsertEdge({
+      fromExternalId: "1",
+      toExternalId: "1",
+      type: "replied_to",
+    });
+  });
+  assert.deepEqual(
+    [store.snapshot().edges[0].fromPostId, store.snapshot().edges[0].toPostId],
+    [null, null],
+  );
+  await store.resolveMissingParent(post({ externalId: "1" }));
+  const edge = store.snapshot().edges[0];
+  assert.ok(edge.fromPostId);
+  assert.equal(edge.fromPostId, edge.toPostId);
+});
+
 test("SQL repository transactions rollback and always release a failed connection", async () => {
   const events = [];
   const pool = {
@@ -390,66 +411,68 @@ function deferred() {
   return { promise, resolve };
 }
 
-test("concurrent parent enrichment and edge insertion cannot strand a null endpoint", async () => {
-  const parentUpdateReached = deferred();
+test("page commits and enrichment serialize repairs across an incident-edge chain", async () => {
+  const parentRepairReached = deferred();
   const releaseParent = deferred();
-  const edgeWaitingForParent = deferred();
-  const lockOwners = new Map();
-  const lockWaiters = new Map();
-  const posts = new Map();
-  const edges = new Map();
+  const pageWaitingForRepair = deferred();
+  let endpointRepairOwner = null;
+  const endpointRepairWaiters = [];
   let connectionIndex = 0;
-
-  const acquire = async (externalId, connectionId, heldLocks) => {
-    const owner = lockOwners.get(externalId);
-    if (owner === undefined) {
-      lockOwners.set(externalId, connectionId);
-      heldLocks.push(externalId);
+  let activeEndpointUpdates = 0;
+  let maximumConcurrentEndpointUpdates = 0;
+  const acquireEndpointRepair = async (connectionId) => {
+    if (endpointRepairOwner === null) {
+      endpointRepairOwner = connectionId;
       return;
     }
-    if (owner === connectionId) return;
-    if (externalId === "2" && connectionId === 1) edgeWaitingForParent.resolve();
-    await new Promise((resolve) => {
-      const waiters = lockWaiters.get(externalId) ?? [];
-      waiters.push({ connectionId, heldLocks, resolve });
-      lockWaiters.set(externalId, waiters);
-    });
+    if (connectionId === 1) pageWaitingForRepair.resolve();
+    await new Promise((resolve) => endpointRepairWaiters.push({ connectionId, resolve }));
+    endpointRepairOwner = connectionId;
   };
-  const releaseLocks = (connectionId, heldLocks) => {
-    for (const externalId of heldLocks) {
-      const waiters = lockWaiters.get(externalId) ?? [];
-      const next = waiters.shift();
-      if (next) {
-        lockOwners.set(externalId, next.connectionId);
-        next.heldLocks.push(externalId);
-        next.resolve();
-      } else {
-        lockOwners.delete(externalId);
-      }
-      lockWaiters.set(externalId, waiters);
-    }
+  const releaseEndpointRepair = (connectionId) => {
+    if (endpointRepairOwner !== connectionId) return;
+    const next = endpointRepairWaiters.shift();
+    endpointRepairOwner = next?.connectionId ?? null;
+    next?.resolve();
   };
+  const posts = new Map();
+  const edges = new Map([
+    [JSON.stringify(["30", "20", "replied_to"]), {
+      id: "edge-30-20",
+      fromExternalId: "30",
+      toExternalId: "20",
+      fromPostId: null,
+      toPostId: null,
+    }],
+    [JSON.stringify(["20", "10", "replied_to"]), {
+      id: "edge-20-10",
+      fromExternalId: "20",
+      toExternalId: "10",
+      fromPostId: null,
+      toPostId: null,
+    }],
+  ]);
   const pool = {
     async connect() {
       const connectionId = connectionIndex++;
       const txPosts = new Map();
       const txEdges = new Map();
-      const heldLocks = [];
       return {
         async query(text, values = []) {
           if (text === "BEGIN") return { rows: [] };
           if (text === "COMMIT") {
             for (const [externalId, postId] of txPosts) posts.set(externalId, postId);
             for (const [key, edge] of txEdges) edges.set(key, edge);
-            releaseLocks(connectionId, heldLocks);
+            releaseEndpointRepair(connectionId);
             return { rows: [] };
           }
-          if (text.includes("hashtextextended")) {
-            await acquire(values[0], connectionId, heldLocks);
+          if (text.includes("satya-pulse:endpoint-repair")) {
+            await acquireEndpointRepair(connectionId);
             return { rows: [] };
           }
-          if (text.includes("hashtext")) return { rows: [] };
-          if (text.includes("SELECT window_id")) return { rows: [] };
+          if (text.includes("pg_advisory_xact_lock") || text.includes("SELECT window_id")) {
+            return { rows: [] };
+          }
           if (text.includes("INSERT INTO posts")) {
             const externalId = values[0];
             const postId = `post-${externalId}`;
@@ -459,18 +482,24 @@ test("concurrent parent enrichment and edge insertion cannot strand a null endpo
                 id: postId,
                 external_id: externalId,
                 author_external_id: values[1],
-                author_handle: values[2]?.trim() || null,
+                author_handle: values[2],
               }],
             };
           }
-          if (text.includes("UPDATE post_edges SET to_post_id")) {
-            if (connectionId === 0) {
-              parentUpdateReached.resolve();
+          if (text.includes("UPDATE post_edges SET")) {
+            activeEndpointUpdates += 1;
+            maximumConcurrentEndpointUpdates = Math.max(
+              maximumConcurrentEndpointUpdates,
+              activeEndpointUpdates,
+            );
+            if (connectionId === 0 && !parentRepairReached.done) {
+              parentRepairReached.done = true;
+              parentRepairReached.resolve();
               await releaseParent.promise;
             }
+            activeEndpointUpdates -= 1;
             return { rows: [] };
           }
-          if (text.includes("UPDATE post_edges SET from_post_id")) return { rows: [] };
           if (text.includes("SELECT id FROM posts")) {
             const externalId = values[0];
             const postId = txPosts.get(externalId) ?? posts.get(externalId);
@@ -490,24 +519,29 @@ test("concurrent parent enrichment and edge insertion cannot strand a null endpo
           }
           return { rows: [] };
         },
-        release() {
-          return undefined;
-        },
+        release() {},
       };
     },
   };
   const repositories = new PostgresRepositories(pool);
-  const parent = repositories.enrichPost(post({ externalId: "2", text: "parent" }));
-  await parentUpdateReached.promise;
-  const edgePlan = plan({
-    posts: [],
-    edges: [{ fromExternalId: "1", toExternalId: "2", type: "replied_to" }],
-  });
-  const edge = repositories.commitPage(edgePlan);
-  await edgeWaitingForParent.promise;
+  const parent = repositories.enrichPost(post({ externalId: "20", text: "parent" }));
+  await parentRepairReached.promise;
+  const page = repositories.commitPage(plan({
+    posts: [post({ externalId: "30" }), post({ externalId: "10" })],
+    edges: [
+      { fromExternalId: "30", toExternalId: "20", type: "replied_to" },
+      { fromExternalId: "20", toExternalId: "10", type: "replied_to" },
+    ],
+  }));
+  await pageWaitingForRepair.promise;
+  assert.equal(activeEndpointUpdates, 1);
   releaseParent.resolve();
-  await Promise.all([parent, edge]);
-  assert.equal(edges.values().next().value.toPostId, "post-2");
+  await Promise.all([parent, page]);
+  assert.equal(maximumConcurrentEndpointUpdates, 1);
+  assert.deepEqual(
+    [...edges.values()].map(({ fromPostId, toPostId }) => [fromPostId, toPostId]),
+    [["post-30", "post-20"], ["post-20", "post-10"]],
+  );
 });
 
 test("database constraints reject valid uncertain analyses and roots start due", async () => {
@@ -562,9 +596,12 @@ test("Postgres upserts lock normalized post IDs and merge identity and availabil
   };
   const repositories = new PostgresRepositories(pool);
   await repositories.enrichPost(post({ externalId: "1", authorHandle: "  Alpha  " }));
+  await repositories.enrichPost(post({ externalId: "1", authorHandle: "\t\n" }));
   const lockIndex = statements.findIndex(({ text }) => text.includes("hashtextextended"));
   const upsertIndex = statements.findIndex(({ text }) => text.includes("INSERT INTO posts"));
   assert.ok(lockIndex >= 0 && lockIndex < upsertIndex);
+  const whitespaceUpdate = statements.filter(({ text }) => text.includes("INSERT INTO posts"))[1];
+  assert.equal(whitespaceUpdate.values[2], null);
   const upsert = statements[upsertIndex].text;
   assert.match(upsert, /author_handle = COALESCE\(EXCLUDED\.author_handle, posts\.author_handle\)/);
   assert.match(upsert, /WHEN EXCLUDED\.availability = 'unknown' THEN posts\.text_body/);
@@ -615,4 +652,64 @@ test("Postgres lookup updates preserve established non-lookup provenance", async
   }));
   const upsert = statements.find(({ text }) => text.includes("INSERT INTO post_target_links"));
   assert.match(upsert.text, /WHEN post_target_links\.discovered_via <> 'lookup'\s+AND EXCLUDED\.discovered_via = 'lookup'/);
+});
+
+test("Postgres reconciles a fresh lookup-only authored link before commit", async () => {
+  const statements = [];
+  let linkInserted = false;
+  const pool = {
+    async connect() {
+      return {
+        async query(text) {
+          statements.push(text);
+          if (text.includes("INSERT INTO posts")) {
+            return {
+              rows: [{
+                id: "post-1",
+                external_id: "1",
+                author_external_id: "500",
+                author_handle: null,
+              }],
+            };
+          }
+          if (text.includes("FROM posts WHERE id")) {
+            return { rows: [{ id: "post-1", external_id: "1", author_external_id: "500", author_handle: null }] };
+          }
+          if (text.includes("FROM watch_targets")) {
+            return { rows: [{ external_user_id: "500", handle: "alpha" }] };
+          }
+          if (text.includes("SELECT relations FROM post_target_links")) return { rows: [] };
+          if (text.includes("SELECT associations.watch_target_id")) {
+            return {
+              rows: linkInserted
+                ? [{
+                    watch_target_id: "target-a",
+                    relations: ["authored"],
+                    discovered_via: "lookup",
+                    has_scope: false,
+                  }]
+                : [],
+            };
+          }
+          if (text.includes("INSERT INTO post_target_links")) linkInserted = true;
+          return { rows: [] };
+        },
+        release() {},
+      };
+    },
+  };
+  const repositories = new PostgresRepositories(pool);
+  await repositories.commitPage(plan({
+    posts: [post({ externalId: "1", authorExternalId: "500" })],
+    targetLinks: [{
+      postExternalId: "1",
+      targetId: "target-a",
+      relations: ["authored"],
+      discoveredVia: "lookup",
+    }],
+  }));
+  const insertIndex = statements.findIndex((text) => text.includes("INSERT INTO post_target_links"));
+  const deleteIndex = statements.findIndex((text) => text.includes("DELETE FROM post_target_links"));
+  assert.ok(insertIndex >= 0);
+  assert.ok(deleteIndex > insertIndex);
 });
