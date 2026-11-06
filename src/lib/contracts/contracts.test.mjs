@@ -24,7 +24,7 @@ execFileSync(
     "--module",
     "commonjs",
     "--moduleResolution",
-    "bundler",
+    "node",
     "--rootDir",
     path.join(contractsRoot, "src/lib/contracts"),
     "--outDir",
