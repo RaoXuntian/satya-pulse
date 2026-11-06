@@ -99,6 +99,16 @@ export class PostgresRepositories {
       ) {
         return "stale";
       }
+      await lockExternalIds(client, [
+        ...plan.posts.map((post) => post.externalId),
+        ...plan.targetLinks.map((link) => link.postExternalId),
+        ...plan.edges.flatMap((edge) => [edge.fromExternalId, edge.toExternalId]),
+        ...plan.scopes.flatMap((scope) => [scope.fromExternalId, scope.toExternalId]),
+        ...plan.pendingScopeRemovals.flatMap((scope) => [
+          scope.fromExternalId,
+          scope.toExternalId,
+        ]),
+      ]);
 
       const postIds = new Map<string, string>();
       for (const post of plan.posts) {
@@ -144,7 +154,7 @@ export class PostgresRepositories {
         await client.query(
           `INSERT INTO revisit_roots
              (watch_target_id, root_external_id, enrolled_at, expires_at, due_at, status)
-           VALUES ($1, $2, now(), now() + interval '14 days', now() + interval '12 hours', 'active')
+           VALUES ($1, $2, now(), now() + interval '14 days', now(), 'active')
            ON CONFLICT (watch_target_id, root_external_id) DO NOTHING`,
           [enrollment.targetId, enrollment.rootExternalId],
         );
@@ -205,6 +215,7 @@ export class PostgresRepositories {
 }
 
 async function upsertPost(client: SqlClient, post: NormalizedPost): Promise<PostRow> {
+  await lockExternalIds(client, [post.externalId]);
   const result = await client.query<PostRow>(
     `INSERT INTO posts
        (platform, external_id, author_external_id, author_handle, author_name,
@@ -214,23 +225,33 @@ async function upsertPost(client: SqlClient, post: NormalizedPost): Promise<Post
              $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
      ON CONFLICT (platform, external_id) DO UPDATE SET
        author_external_id = COALESCE(posts.author_external_id, EXCLUDED.author_external_id),
-       author_handle = COALESCE(posts.author_handle, EXCLUDED.author_handle),
+       author_handle = COALESCE(EXCLUDED.author_handle, posts.author_handle),
        author_name = COALESCE(posts.author_name, EXCLUDED.author_name),
        text_body = CASE
-         WHEN EXCLUDED.availability = 'available' AND EXCLUDED.text_body IS NULL
-           THEN posts.text_body
-         ELSE EXCLUDED.text_body
+         WHEN EXCLUDED.availability = 'available'
+              AND posts.availability NOT IN ('unavailable', 'deleted')
+           THEN COALESCE(EXCLUDED.text_body, posts.text_body)
+         WHEN EXCLUDED.availability = 'unknown' THEN posts.text_body
+         ELSE NULL
        END,
        text_hash = CASE
-         WHEN EXCLUDED.availability = 'available' AND EXCLUDED.text_body IS NULL
-           THEN posts.text_hash
-         ELSE EXCLUDED.text_hash
+         WHEN EXCLUDED.availability = 'available'
+              AND posts.availability NOT IN ('unavailable', 'deleted')
+           THEN COALESCE(EXCLUDED.text_hash, posts.text_hash)
+         WHEN EXCLUDED.availability = 'unknown' THEN posts.text_hash
+         ELSE NULL
        END,
        lang = COALESCE(EXCLUDED.lang, posts.lang),
        url = COALESCE(EXCLUDED.url, posts.url),
        posted_at = COALESCE(EXCLUDED.posted_at, posts.posted_at),
        conversation_id = COALESCE(EXCLUDED.conversation_id, posts.conversation_id),
-       availability = EXCLUDED.availability,
+       availability = CASE
+         WHEN EXCLUDED.availability = 'unknown' THEN posts.availability
+         WHEN EXCLUDED.availability = 'available'
+              AND posts.availability IN ('unavailable', 'deleted')
+           THEN posts.availability
+         ELSE EXCLUDED.availability
+       END,
        like_count = COALESCE(EXCLUDED.like_count, posts.like_count),
        repost_count = COALESCE(EXCLUDED.repost_count, posts.repost_count),
        reply_count = COALESCE(EXCLUDED.reply_count, posts.reply_count),
@@ -421,7 +442,12 @@ async function mergeTargetLink(
      VALUES ($1, $2, $3, $4)
      ON CONFLICT (post_id, watch_target_id) DO UPDATE SET
        relations = EXCLUDED.relations,
-       discovered_via = EXCLUDED.discovered_via,
+       discovered_via = CASE
+         WHEN post_target_links.discovered_via <> 'lookup'
+              AND EXCLUDED.discovered_via = 'lookup'
+           THEN post_target_links.discovered_via
+         ELSE EXCLUDED.discovered_via
+       END,
        updated_at = now()`,
     [postId, link.targetId, [...relations], link.discoveredVia],
   );
@@ -432,6 +458,7 @@ async function upsertEdge(
   edge: PostEdge,
   knownPosts: ReadonlyMap<string, string>,
 ): Promise<string> {
+  await lockExternalIds(client, [edge.fromExternalId, edge.toExternalId]);
   const fromPostId = knownPosts.get(edge.fromExternalId) ??
     (await findOptionalPostId(client, edge.fromExternalId));
   const toPostId = knownPosts.get(edge.toExternalId) ??
@@ -448,6 +475,15 @@ async function upsertEdge(
   );
   if (!result.rows[0]) throw new Error("Edge upsert returned no row");
   return result.rows[0].id;
+}
+
+async function lockExternalIds(client: SqlClient, externalIds: readonly string[]): Promise<void> {
+  for (const externalId of [...new Set(externalIds)].sort()) {
+    await client.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+      [externalId],
+    );
+  }
 }
 
 async function findOptionalPostId(client: SqlClient, externalId: string): Promise<string | null> {

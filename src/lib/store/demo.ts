@@ -173,17 +173,30 @@ function mergedPost(previous: StoredPost | undefined, incoming: NormalizedPost):
     throw new Error("identity_conflict");
   }
   const prior = previous?.value;
+  const priorUnavailable =
+    prior?.availability === "unavailable" || prior?.availability === "deleted";
+  const availability =
+    incoming.availability === "unknown"
+      ? prior?.availability ?? "unknown"
+      : priorUnavailable && incoming.availability === "available"
+        ? prior.availability
+        : incoming.availability;
+  const text =
+    availability !== "available"
+      ? null
+      : incoming.availability === "available" && incoming.text !== null
+        ? incoming.text
+        : prior?.availability === "available"
+          ? prior.text
+          : null;
   const value = freezePost({
     ...incoming,
     authorExternalId: prior?.authorExternalId ?? incoming.authorExternalId,
-    authorHandle:
-      prior?.authorHandle?.trim() ? prior.authorHandle : incoming.authorHandle?.trim() ? incoming.authorHandle : null,
+    authorHandle: incoming.authorHandle?.trim() || prior?.authorHandle?.trim() || null,
     authorName:
       prior?.authorName?.trim() ? prior.authorName : incoming.authorName?.trim() ? incoming.authorName : null,
-    text:
-      incoming.availability === "available" && incoming.text === null
-        ? prior?.text ?? null
-        : incoming.text,
+    availability,
+    text,
     lang: incoming.lang ?? prior?.lang ?? null,
     url: incoming.url ?? prior?.url ?? null,
     postedAt: incoming.postedAt ?? prior?.postedAt ?? null,
@@ -206,6 +219,10 @@ function targetIdentity(state: DemoState, targetId: string) {
   const target = state.targets.get(targetId);
   if (!target) throw new Error(`Unknown target: ${targetId}`);
   return target;
+}
+
+function normalizedHandle(handle: string): string {
+  return handle.trim().toLowerCase();
 }
 
 function reconcileAuthored(state: DemoState, externalId: string): void {
@@ -267,6 +284,15 @@ function makeTransaction(state: DemoState): ActiveDemoTransaction {
     addTarget(target) {
       ensureActive();
       if (state.targets.has(target.id)) throw new Error("duplicate_target");
+      if (!target.handle.trim()) throw new Error("duplicate_target_identity");
+      for (const existing of state.targets.values()) {
+        if (
+          normalizedHandle(existing.handle) === normalizedHandle(target.handle) ||
+          (target.externalId !== null && existing.externalId === target.externalId)
+        ) {
+          throw new Error("duplicate_target_identity");
+        }
+      }
       state.targets.set(target.id, Object.freeze({ ...target }));
     },
     upsertPost(post) {
@@ -295,7 +321,9 @@ function makeTransaction(state: DemoState): ActiveDemoTransaction {
         if (relation === "mention") relations.add(relation);
       }
       if (existing) {
-        existing.discoveredVia = link.discoveredVia;
+        if (!(existing.discoveredVia !== "lookup" && link.discoveredVia === "lookup")) {
+          existing.discoveredVia = link.discoveredVia;
+        }
       } else {
         state.links.set(key, {
           postExternalId: link.postExternalId,

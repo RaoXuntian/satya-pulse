@@ -108,7 +108,8 @@ CREATE TABLE IF NOT EXISTS analyses (
   language text,
   validity text NOT NULL CHECK (validity IN ('ok', 'low_confidence', 'unsupported_lang', 'empty')),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (post_id, analyzer_version)
+  UNIQUE (post_id, analyzer_version),
+  CHECK (validity <> 'ok' OR sentiment IN ('positive', 'neutral', 'negative'))
 );
 CREATE INDEX IF NOT EXISTS analyses_current_lookup_idx
   ON analyses (post_id, analyzer_version, text_hash);
