@@ -55,7 +55,12 @@ export async function inTransaction<T>(
   }
 }
 
-type PostRow = { id: string; author_external_id: string | null; author_handle: string | null };
+type PostRow = {
+  id: string;
+  external_id: string;
+  author_external_id: string | null;
+  author_handle: string | null;
+};
 type TargetRow = { external_user_id: string | null; handle: string };
 type EdgeRow = { id: string };
 type CheckpointRow = { window_id: string | null; recovery_generation: number | null };
@@ -128,6 +133,12 @@ export class PostgresRepositories {
             removal.attribution,
           ],
         );
+        const source = await client.query<PostRow>(
+          `SELECT id, external_id, author_external_id, author_handle
+             FROM posts WHERE platform = 'x' AND external_id = $1`,
+          [removal.fromExternalId],
+        );
+        if (source.rows[0]) await reconcilePostLinks(client, source.rows[0]);
       }
       for (const enrollment of plan.rootEnrollments) {
         await client.query(
@@ -182,11 +193,6 @@ export class PostgresRepositories {
     await inTransaction(this.pool, async (client) => {
       const parentRow = await upsertPost(client, parent);
       await reconcilePostLinks(client, parentRow);
-      await client.query(
-        `UPDATE post_edges SET to_post_id = $1
-          WHERE platform = 'x' AND to_external_id = $2 AND to_post_id IS NULL`,
-        [parentRow.id, externalId],
-      );
     });
   }
 
@@ -230,7 +236,7 @@ async function upsertPost(client: SqlClient, post: NormalizedPost): Promise<Post
        reply_count = COALESCE(EXCLUDED.reply_count, posts.reply_count),
        quote_count = COALESCE(EXCLUDED.quote_count, posts.quote_count),
        updated_at = now()
-     RETURNING id, author_external_id, author_handle`,
+     RETURNING id, external_id, author_external_id, author_handle`,
     [
       post.externalId,
       post.authorExternalId,
@@ -258,12 +264,43 @@ async function upsertPost(client: SqlClient, post: NormalizedPost): Promise<Post
   ) {
     throw new Error("identity_conflict");
   }
+  await client.query(
+    `UPDATE post_edges SET from_post_id = $1
+      WHERE platform = 'x' AND from_external_id = $2 AND from_post_id IS NULL`,
+    [row.id, post.externalId],
+  );
+  await client.query(
+    `UPDATE post_edges SET to_post_id = $1
+      WHERE platform = 'x' AND to_external_id = $2 AND to_post_id IS NULL`,
+    [row.id, post.externalId],
+  );
   return row;
 }
 
 async function reconcilePostLinks(client: SqlClient, post: PostRow): Promise<void> {
-  const links = await client.query<{ watch_target_id: string; relations: string[] }>(
-    `SELECT watch_target_id, relations FROM post_target_links WHERE post_id = $1`,
+  const links = await client.query<{
+    watch_target_id: string;
+    relations: string[] | null;
+    discovered_via: string | null;
+    has_scope: boolean;
+  }>(
+    `SELECT associations.watch_target_id, link.relations, link.discovered_via,
+            EXISTS (
+              SELECT 1 FROM edge_target_scopes scope
+              JOIN post_edges edge ON edge.id = scope.edge_id
+              WHERE edge.from_post_id = $1
+                AND scope.watch_target_id = associations.watch_target_id
+            ) AS has_scope
+       FROM (
+         SELECT watch_target_id FROM post_target_links WHERE post_id = $1
+         UNION
+         SELECT scope.watch_target_id
+           FROM edge_target_scopes scope
+           JOIN post_edges edge ON edge.id = scope.edge_id
+          WHERE edge.from_post_id = $1
+       ) associations
+       LEFT JOIN post_target_links link
+         ON link.post_id = $1 AND link.watch_target_id = associations.watch_target_id`,
     [post.id],
   );
   for (const link of links.rows) {
@@ -276,8 +313,19 @@ async function reconcilePostLinks(client: SqlClient, post: PostRow): Promise<voi
       { authorExternalId: post.author_external_id, authorHandle: post.author_handle },
       { externalId: target.rows[0].external_user_id, handle: target.rows[0].handle },
     );
+    if (
+      link.discovered_via === "lookup" &&
+      !link.has_scope &&
+      !(link.relations ?? []).includes("mention")
+    ) {
+      await client.query(
+        `DELETE FROM post_target_links WHERE post_id = $1 AND watch_target_id = $2`,
+        [post.id, link.watch_target_id],
+      );
+      continue;
+    }
     const relations = new Set<"authored" | "mention">(
-      link.relations.filter((relation) => relation === "mention"),
+      (link.relations ?? []).filter((relation) => relation === "mention"),
     );
     if (identity === "target") relations.add("authored");
     if (relations.size === 0) {
@@ -285,8 +333,23 @@ async function reconcilePostLinks(client: SqlClient, post: PostRow): Promise<voi
         `DELETE FROM post_target_links WHERE post_id = $1 AND watch_target_id = $2`,
         [post.id, link.watch_target_id],
       );
-    } else if (relations.size !== link.relations.length ||
-      [...relations].some((relation) => !link.relations.includes(relation))) {
+    } else if (link.relations === null) {
+      await client.query(
+        `INSERT INTO post_target_links (post_id, watch_target_id, relations, discovered_via)
+         VALUES ($1, $2, $3, 'lookup')
+         ON CONFLICT (post_id, watch_target_id) DO UPDATE SET
+           relations = ARRAY(
+             SELECT DISTINCT relation
+               FROM unnest(post_target_links.relations || EXCLUDED.relations) relation
+              ORDER BY relation
+           ),
+           updated_at = now()`,
+        [post.id, link.watch_target_id, [...relations]],
+      );
+    } else if (
+      relations.size !== link.relations.length ||
+      [...relations].some((relation) => !link.relations!.includes(relation))
+    ) {
       await client.query(
         `UPDATE post_target_links SET relations = $3, updated_at = now()
           WHERE post_id = $1 AND watch_target_id = $2`,
@@ -317,7 +380,7 @@ async function mergeTargetLink(
   link: PostTargetLink,
 ): Promise<void> {
   const post = await client.query<PostRow>(
-    `SELECT id, author_external_id, author_handle FROM posts WHERE id = $1`,
+    `SELECT id, external_id, author_external_id, author_handle FROM posts WHERE id = $1`,
     [postId],
   );
   const target = await client.query<TargetRow>(
@@ -413,4 +476,10 @@ async function upsertScope(client: SqlClient, scope: EdgeTargetScope): Promise<v
        attribution = EXCLUDED.attribution, depth = EXCLUDED.depth, updated_at = now()`,
     [edgeId, scope.targetId, scope.rootExternalId, scope.attribution, scope.depth],
   );
+  const source = await client.query<PostRow>(
+    `SELECT id, external_id, author_external_id, author_handle
+       FROM posts WHERE platform = 'x' AND external_id = $1`,
+    [scope.fromExternalId],
+  );
+  if (source.rows[0]) await reconcilePostLinks(client, source.rows[0]);
 }

@@ -171,6 +171,18 @@ test("transaction failure rolls back every staged mutation", async () => {
   assert.deepEqual(store.counts(), { posts: 0, links: 0, edges: 0, scopes: 0 });
 });
 
+test("transaction handles close after commit and Demo foreign keys roll back invalid pages", async () => {
+  const store = createDemoStore();
+  const transaction = await store.transaction((active) => {
+    active.upsertPost(post({ externalId: "1" }));
+    return active;
+  });
+  assert.throws(() => transaction.upsertPost(post({ externalId: "2" })), /closed/);
+  assert.equal(store.posts.length, 1);
+  await assert.rejects(store.commitPage(plan()), /Unknown target/);
+  assert.equal(store.posts.length, 1);
+});
+
 test("sparse re-fetch preserves identity and enrichment reconciles authored only", async () => {
   const store = createDemoStore();
   await store.addTarget({ id: "target-a", externalId: "500", handle: "alpha" });
@@ -218,6 +230,38 @@ test("sparse re-fetch preserves identity and enrichment reconciles authored only
     [["target-a", ["mention"]], ["target-b", ["mention"]]],
   );
   assert.equal(store.snapshot().scopes.length, 1);
+});
+
+test("scope-only target-authored posts gain and lose derived authored links", async () => {
+  const store = createDemoStore();
+  await store.addTarget({ id: "target-a", externalId: "500", handle: "alpha" });
+  const scope = {
+    fromExternalId: "1",
+    toExternalId: "2",
+    type: "replied_to",
+    targetId: "target-a",
+    rootExternalId: "9",
+    attribution: "pending_ancestor",
+    depth: null,
+  };
+  await store.transaction((transaction) => {
+    transaction.upsertPost(post({ externalId: "1", authorExternalId: "500" }));
+    transaction.upsertScope(scope);
+  });
+  assert.deepEqual(store.snapshot().links, [
+    { postExternalId: "1", targetId: "target-a", relations: ["authored"] },
+  ]);
+  await store.transaction((transaction) => {
+    transaction.removePendingScope({
+      fromExternalId: "1",
+      toExternalId: "2",
+      type: "replied_to",
+      targetId: "target-a",
+      rootExternalId: "9",
+      attribution: "pending_ancestor",
+    });
+  });
+  assert.deepEqual(store.snapshot().links, []);
 });
 
 test("resolving a missing parent fills the same global edge", async () => {

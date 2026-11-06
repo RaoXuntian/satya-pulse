@@ -52,6 +52,7 @@ export interface DemoTransaction {
   upsertEdge(edge: PostEdge): void;
   upsertScope(scope: EdgeTargetScope): void;
   hasCheckpoint(targetId: string, stream: string): boolean;
+  requireTarget(targetId: string): void;
   getCheckpoint(
     targetId: string,
     stream: string,
@@ -65,6 +66,10 @@ export interface DemoTransaction {
   ): void;
   enrollRoot(targetId: string, rootExternalId: string): void;
   addLookup(targetId: string, rootExternalId: string, missingExternalId: string): void;
+}
+
+interface ActiveDemoTransaction extends DemoTransaction {
+  close(): void;
 }
 
 export interface DemoStoreSnapshot {
@@ -206,9 +211,29 @@ function targetIdentity(state: DemoState, targetId: string) {
 function reconcileAuthored(state: DemoState, externalId: string): void {
   const post = state.posts.get(externalId);
   if (!post) return;
-  for (const [key, link] of state.links) {
-    if (link.postExternalId !== externalId) continue;
-    const target = targetIdentity(state, link.targetId);
+  const scopedTargets = new Set(
+    [...state.scopes.values()]
+      .filter((scope) => scope.fromExternalId === externalId)
+      .map((scope) => scope.targetId),
+  );
+  const targets = new Set([
+    ...[...state.links.values()]
+      .filter((link) => link.postExternalId === externalId)
+      .map((link) => link.targetId),
+    ...scopedTargets,
+  ]);
+  for (const targetId of targets) {
+    const key = linkKey(targetId, externalId);
+    const link = state.links.get(key);
+    if (
+      link?.discoveredVia === "lookup" &&
+      !link.relations.has("mention") &&
+      !scopedTargets.has(targetId)
+    ) {
+      state.links.delete(key);
+      continue;
+    }
+    const target = targetIdentity(state, targetId);
     const identity = classifyAuthorIdentity(
       {
         authorExternalId: post.value.authorExternalId,
@@ -216,18 +241,29 @@ function reconcileAuthored(state: DemoState, externalId: string): void {
       },
       { externalId: target.externalId, handle: target.handle },
     );
-    if (identity === "target") link.relations.add("authored");
-    else link.relations.delete("authored");
-    if (link.relations.size === 0) state.links.delete(key);
+    if (identity === "target") {
+      if (link) link.relations.add("authored");
+      else {
+        state.links.set(key, {
+          postExternalId: externalId,
+          targetId,
+          relations: new Set(["authored"]),
+          discoveredVia: "lookup",
+        });
+      }
+    } else if (link) {
+      link.relations.delete("authored");
+      if (link.relations.size === 0) state.links.delete(key);
+    }
   }
 }
 
-function makeTransaction(state: DemoState): DemoTransaction {
+function makeTransaction(state: DemoState): ActiveDemoTransaction {
   let active = true;
   const ensureActive = () => {
     if (!active) throw new Error("Transaction is closed");
   };
-  const transaction: DemoTransaction = {
+  const transaction: ActiveDemoTransaction = {
     addTarget(target) {
       ensureActive();
       if (state.targets.has(target.id)) throw new Error("duplicate_target");
@@ -296,6 +332,7 @@ function makeTransaction(state: DemoState): DemoTransaction {
       }
       targetIdentity(state, scope.targetId);
       state.scopes.set(scopeKey(scope), Object.freeze({ ...scope }));
+      reconcileAuthored(state, scope.fromExternalId);
     },
     hasCheckpoint(targetId, stream) {
       ensureActive();
@@ -307,22 +344,33 @@ function makeTransaction(state: DemoState): DemoTransaction {
     },
     setCheckpoint(targetId, stream, checkpoint) {
       ensureActive();
+      targetIdentity(state, targetId);
       state.checkpoints.set(JSON.stringify([targetId, stream]), freezeCheckpoint(checkpoint));
+    },
+    requireTarget(targetId) {
+      ensureActive();
+      targetIdentity(state, targetId);
     },
     removePendingScope(scope) {
       ensureActive();
       const key = scopeKey(scope);
       if (state.scopes.get(key)?.attribution === scope.attribution) {
         state.scopes.delete(key);
+        reconcileAuthored(state, scope.fromExternalId);
       }
     },
     enrollRoot(targetId, rootExternalId) {
       ensureActive();
+      targetIdentity(state, targetId);
       state.roots.add(JSON.stringify([targetId, rootExternalId]));
     },
     addLookup(targetId, rootExternalId, missingExternalId) {
       ensureActive();
+      targetIdentity(state, targetId);
       state.lookups.add(JSON.stringify([targetId, rootExternalId, missingExternalId]));
+    },
+    close() {
+      active = false;
     },
   };
   return transaction;
@@ -355,9 +403,11 @@ export class DemoStore {
     const transaction = makeTransaction(draft);
     try {
       const result = await operation(transaction);
+      transaction.close();
       this.state = draft;
       return result;
     } finally {
+      transaction.close();
       release();
     }
   }
@@ -375,6 +425,7 @@ export class DemoStore {
       ) {
         return "stale";
       }
+      transaction.requireTarget(expectedCheckpoint.targetId);
       const current = transaction.getCheckpoint(
         expectedCheckpoint.targetId,
         expectedCheckpoint.stream,
