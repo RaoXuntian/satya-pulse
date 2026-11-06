@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { after } from "node:test";
@@ -12,13 +11,15 @@ const contractsRoot = path.resolve(
   "../../..",
 );
 const require = createRequire(import.meta.url);
-const buildRoot = mkdtempSync(path.join(tmpdir(), "satya-pulse-contracts-"));
+const testBuildRoot = path.join(contractsRoot, ".test-build");
+mkdirSync(testBuildRoot, { recursive: true });
+const buildRoot = mkdtempSync(path.join(testBuildRoot, "contracts-"));
 
 execFileSync(
   "tsc",
   [
     "--project",
-    path.join(contractsRoot, "tsconfig.json"),
+    path.join(contractsRoot, "tsconfig.contracts.json"),
     "--noEmit",
     "false",
     "--module",
