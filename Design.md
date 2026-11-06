@@ -4,7 +4,7 @@
 
 This is the final English technical baseline derived from the owner's accepted R5 plan. [Plan.md](Plan.md) owns delivery sequencing and agent assignments. This document consolidates the R3 model and R5 corrections so implementers do not need to reconstruct current behavior from conflicting historical drafts.
 
-The original [R5 design](docs/design-r5.md), [R5 disposition](docs/design-r5-disposition.md), and [R3 design](docs/design-r3.md) remain unchanged as provenance. The owner's 2026-11-06 approval supersedes their pre-approval status wording, not their warnings about unverified capabilities. No code, benchmark, evaluation, or external capability is claimed to exist.
+The original [R5 design](docs/design-r5.md), [R5 disposition](docs/design-r5-disposition.md), and [R3 design](docs/design-r3.md) preserve their original text beneath historical-status notices for provenance. The owner's 2026-11-06 approval supersedes their pre-approval status wording, not their warnings about unverified capabilities. No code, benchmark, evaluation, or external capability is claimed to exist.
 
 The owner's identity-contract correction on 2026-11-06 replaces the Boolean author test with `target | other | unknown`. Unknown identity is not evidence of another user; only `other` may enter confirmed feedback. This correction applies to the current English contracts, not the historical review text.
 

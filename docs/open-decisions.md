@@ -1,5 +1,11 @@
 # 待确认事项
 
+> **历史快照，不是当前决策清单（2026-11-06 标记）。** 用户已于 2026-11-06 接受 R5 及其列明的默认值。当前唯一计划入口是 [Plan.md](../Plan.md)，技术合同以 [Design.md](../Design.md) 为准。
+>
+> 下方原文保留批准前状态；其中“P0 未通过”“没有任何一行已经确认”以及“权威设计”的表述仅描述当时，不能用于否定后续批准或覆盖英文终稿（包括三态作者身份修补）。
+>
+> 仍待落实的是 E1/E2/E4/E5、P11 具体保留/删除政策、T11 数值、质量阈值及相应活动授权，而不是重新审议 P0。当前状态见 [Plan §3](../Plan.md#3-accepted-defaults-and-remaining-gates)，执行门槛见 [Design §17](../Design.md#17-authorization-and-external-evidence)。设计接受不代表这些证据已具备，也不授权自动开始 Live 活动。
+
 权威设计：[`docs/design-r5.md`](design-r5.md)。对 R4 审查的处理：[`docs/design-r5-disposition.md`](design-r5-disposition.md)。Live 活动以 design-r5 第 15 节为准。r3/r4 文件保留作历史审查基线。
 
 没有任何一行已经确认。沉默不是接受。暂定值只为了让规则可读。

@@ -19,7 +19,7 @@ Task assignments describe future work; this documentation change does not launch
 
 ## Historical design evidence
 
-The original [R5 design](docs/design-r5.md), [R5 disposition](docs/design-r5-disposition.md), [decision register](docs/open-decisions.md), and earlier R1-R4 documents remain unchanged for traceability. Their pre-approval wording and superseded contracts are historical; use the current English documents for the accepted baseline and remaining gates.
+The original [R5 design](docs/design-r5.md), [R5 disposition](docs/design-r5-disposition.md), and [historical decision register](docs/open-decisions.md) retain their original text beneath explicit historical-status notices, as do the earlier R3/R4 designs and dispositions. Earlier review reports remain as evidence. Their pre-approval wording and superseded contracts are historical; use the current English documents for the accepted baseline and remaining gates.
 
 ## v1 boundaries
 

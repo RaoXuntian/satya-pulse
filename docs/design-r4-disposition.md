@@ -1,5 +1,7 @@
 # 对 R3 审查的逐项处理（设计 r4）
 
+> **历史快照，不是当前实现依据。** 用户已于 2026-11-06 接受 R5；当前计划与技术合同分别为 [Plan.md](../Plan.md) 和 [Design.md](../Design.md)。下方保留原文，其中批准状态、权威声明及取代关系均为历史记录，不能覆盖英文终稿。外部验证与执行授权仍以英文终稿的门槛为准。
+
 审查原文：`docs/copilot-design-review-r3.md`，对应提交 `015eb0bea591846211d3be591a7484264d24b66d`，审查的是 `636d2dcf33563bace2ba9a0ff52eb367ee9549ad`。模型记录见 `docs/copilot-design-review-r3-meta.txt`。那两份文件保持原样。
 
 权威规则现在是 `docs/design-r4.md`。本文只说明怎样处理 R3 的意见。没有实现，没有测试，P0 仍未通过。
