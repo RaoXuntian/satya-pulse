@@ -6,6 +6,8 @@ This is the final English technical baseline derived from the owner's accepted R
 
 The original [R5 design](docs/design-r5.md), [R5 disposition](docs/design-r5-disposition.md), and [R3 design](docs/design-r3.md) remain unchanged as provenance. The owner's 2026-11-06 approval supersedes their pre-approval status wording, not their warnings about unverified capabilities. No code, benchmark, evaluation, or external capability is claimed to exist.
 
+The owner's identity-contract correction on 2026-11-06 replaces the Boolean author test with `target | other | unknown`. Unknown identity is not evidence of another user; only `other` may enter confirmed feedback. This correction applies to the current English contracts, not the historical review text.
+
 Normative words:
 
 - **MUST** identifies a correctness or authorization requirement.
@@ -114,6 +116,7 @@ Internal IDs are database-generated UUIDs. Platform IDs are canonical decimal st
 |---|---|
 | `Platform` | `x` in v1 |
 | `Availability` | `available`, `unavailable`, `deleted`, `unknown` |
+| `AuthorIdentity` | `target`, `other`, `unknown`; derived relative to a target, not a global post property |
 | Link relation | `authored`, `mention` only |
 | Edge type | `replied_to`, `quoted` |
 | Persisted attribution | `in_focal`, `pending_ancestor`, `beyond_depth` |
@@ -145,7 +148,9 @@ Use CHECK constraints or database enums plus runtime decoders. Do not cast unval
 | `analysis_cursor` | One row per target | Last traversal `(posted_at, external_id)`; not a completed-analysis watermark |
 | `analysis_attempts` | Auditable attempt identity; FKs to post/job | Post ID, input hash, analyzer version, job ID, attempt time, optional error code; no body |
 
-`discovered_via` is one of `timeline | mentions | search | quote_endpoint | lookup`. Demo fixtures pass through the same normalized source categories. Re-observation unions link relations rather than replacing an existing relation.
+`discovered_via` is one of `timeline | mentions | search | quote_endpoint | lookup`. Demo fixtures pass through the same normalized source categories. Re-observation preserves independently established mention links; the derived authored relation is reconciled with current identity under section 6.1 rather than blindly unioned forever.
+
+Nullable author fields represent missing evidence. Sparse responses must not erase already validated author IDs/handles merely because an expansion is absent or a field is null/blank; explicit lifecycle policy remains separate. Enrichment updates the existing post and recomputes affected target-relative identity without changing content/edge identity.
 
 There is no `posts.kind`, no `posts.watch_target_id`, and no target ID on `post_edges`. An edge is a global content fact; target/root relevance lives in scopes. Resolving a missing parent fills an internal ID without changing the external edge key.
 
@@ -206,6 +211,7 @@ type StreamKey =
   | `replies:${string}`;
 
 type Availability = "available" | "unavailable" | "deleted" | "unknown";
+type AuthorIdentity = "target" | "other" | "unknown";
 type Reference = {
   type: "replied_to" | "quoted" | "retweeted";
   externalId: ExternalId;
@@ -298,6 +304,8 @@ interface PlatformAdapter {
 
 Each adapter method performs at most one HTTP attempt. The caller must obtain a fresh budget permit and validate its lease before every attempt, including identity lookup, retry, and ancestor lookup. No hidden retries, prefetching, or background refresh occur in the client.
 
+Both author ID and handle may legitimately be absent from a normalized item. Preserve that absence; do not infer an author from the endpoint, root, mention text, display name, or null equality. `AuthorIdentity` is computed after matching the item to a particular target, and is exposed by target-scoped read DTOs rather than attached globally to `NormalizedPost`.
+
 Validate response IDs, required fields, references, timestamps, and token types at runtime. Reject a malformed page without advancing its checkpoint; do not convert it to an empty successful page. `postedAt=null` is allowed only for a bodyless lookup placeholder that cannot contribute a time watermark. New available content requires its actual source timestamp; do not substitute collection time.
 
 ### 5.2 X mapping owned by Cursor
@@ -318,12 +326,23 @@ HTTP errors, lookup-level unavailable items, and malformed payloads are differen
 
 ### 6.1 Target identity
 
-`isTargetAuthor(post, target)`:
+`classifyAuthorIdentity(post, target): AuthorIdentity` is a total three-state function:
 
-1. If both external author IDs exist, compare only IDs.
-2. Otherwise compare nonempty normalized handles case-insensitively.
+| Evidence, evaluated in order | Result |
+|---|---|
+| Both target and post author external IDs exist and are equal | `target` |
+| Both external IDs exist and differ | `other`, regardless of handles |
+| At least one external ID is missing, but both normalized handles are nonempty and equal case-insensitively | `target` using the existing handle fallback |
+| At least one external ID is missing, but both normalized handles are nonempty and differ | `other` using the existing handle fallback |
+| Neither comparison has sufficient evidence | `unknown` |
 
-The same function creates authored links and excludes target-authored feedback. Different known IDs remain different authors even when cached handles match.
+Normalize handles before testing presence; null, empty, and whitespace-only handles are missing, not comparable values. One known ID without a comparable ID or two usable handles is still unknown. A display name, source endpoint, or mention/edge relation cannot supply the missing author identity.
+
+Use this one function for authored classification and feedback eligibility. Create/expose an authored relation only for `target`; admit otherwise qualifying feedback only for `other`. Never use the negation of a target check or a default false value to infer another user. `unknown` is neither authored nor confirmed feedback.
+
+When a later authorized fetch/lookup supplies identity evidence, merge it into the same post under the lease. Recompute identity for every affected target and reconcile derived authored links in that transaction; remove only a stale authored flag, preserving independent mention links and scopes (remove an empty link row rather than violating its nonempty constraint). Stronger ID evidence overrides earlier handle fallback. Target queries must use current evidence, not trust a stale authored flag; invalidate any cached classification/aggregates before exposing the new state.
+
+An unknown post enters confirmed feedback only after classification becomes `other` and section 14.1's relation predicate holds. If it becomes `target`, it remains excluded from feedback and appears as authored instead. Repeated enrichment is idempotent. Identity-only changes do not require a body change, analyzer-version change, or reanalysis of an unchanged body to update membership. There is no new background identity resolver or unbudgeted request; unresolved identity remains visible until an authorized collection path supplies evidence.
 
 On later resolution to a different target ID, fail that target with `identity_conflict`; do not clear the frozen ID or merge identities. A timeline item with a conflicting known author ID gets `identity_anomaly`, not an authored link.
 
@@ -346,7 +365,7 @@ Depth greater than three alone is insufficient to classify a missing chain as `b
 
 Classify against current ancestry on each visit or lookup continuation. Pending may become in-focal, beyond-depth, or proven outside. Processing root A cannot remove root B's links, scopes, or global posts.
 
-Quotes of authored/mention roots create a `quoted` edge with in-focal scope. A quote without an explicit mention is still feedback. Do not recursively collect replies to quote results or quote a reply-only root.
+Quotes of authored/mention roots create a `quoted` edge with in-focal scope. A quote without an explicit mention qualifies as feedback only when its author identity is `other`; unknown authors remain separately visible. Do not recursively collect replies to quote results or quote a reply-only root.
 
 ## 7. Checkpoint and pagination state machine
 
@@ -419,7 +438,7 @@ Apply through one `withLease` transaction:
 lock singleton lease; validate owner, epoch, job, lease and content deadline
 lock/check expected stream checkpoint and recovery generation
 upsert retained posts and monotonic availability state
-union links; upsert global edges; update only scoped attribution
+preserve mention links; reconcile authored identity; upsert edges and scoped attribution
 expire/enroll discovered roots
 upsert open missing-parent lookup tasks
 write candidate/token or completed checkpoint LAST
@@ -597,7 +616,7 @@ Only a successful fenced upsert matching the current availability/hash/version c
 
 ### 13.2 Fair traversal
 
-Each target has a cursor `(posted_at, external_id)`. With a cursor, select the next eligible row in ascending timestamp/numeric-ID order; wrap after the end. On the first selection without a cursor, use R5's initial priority of confirmed feedback, authored, pending, then beyond-depth, with timestamp/ID tie-breaking. Subsequent selections use the persisted traversal order.
+Each target has a cursor `(posted_at, external_id)`. With a cursor, select the next eligible row in ascending timestamp/numeric-ID order; wrap after the end. On the first selection without a cursor, use the priority of confirmed feedback, authored, pending, then beyond-depth, followed by any remaining unknown-identity rows, with timestamp/ID tie-breaking. Subsequent selections use the persisted traversal order. Available unknown-identity rows may receive text analysis, but analysis does not prove authorship or admit them to feedback aggregates.
 
 Before computation, fence and advance the cursor. Compute outside the transaction. Recheck availability/hash/version and lease before upserting the result; write a sanitized attempt error on failure only while the lease remains valid.
 
@@ -642,11 +661,11 @@ No numeric pass threshold was supplied by R5; it must be preregistered before th
 
 `classify(targetId)` is the only membership implementation for Feed, Overview, and detail read models.
 
-The working set contains posts with a link for that target, or the source side of an edge with a scope for that target. Labels are authored/mention from links, reply from an in-focal replied-to scope, and quote from an in-focal quoted scope.
+The working set contains posts with a link for that target, or the source side of an edge with a scope for that target. Labels are mention from links, authored only when current identity is `target` and the authored relation is reconciled, reply from an in-focal replied-to scope, and quote from an in-focal quoted scope. Every target-scoped row also carries `authorIdentity`.
 
 ```text
 C = distinct post IDs where
-    NOT isTargetAuthor(post, target)
+    classifyAuthorIdentity(post, target) == "other"
     AND (
       has target mention link
       OR has target in_focal replied_to scope
@@ -656,9 +675,13 @@ C = distinct post IDs where
 
 Use target-correlated `EXISTS` predicates or a deduplicated union before aggregation. Do not join all scopes and then count rows. A post may qualify through one root even if another root is pending or beyond depth.
 
-Default Feed is authored union confirmed feedback union unresolved union beyond-depth. It is wider than C. Reply/quote filters require the matching in-focal scope; pending and depth-capped rows do not masquerade as confirmed replies.
+Define `U` as distinct working-set post IDs with identity `unknown`, displayed/filterable as `unknown_identity`. `U` and C are disjoint. Unknown identity is independent of pending ancestry and availability; these diagnostic dimensions may overlap and must not be added as disjoint totals.
+
+Default Feed is authored union confirmed feedback union unresolved union beyond-depth union U, deduplicated by post ID. It is wider than C. The `feedback` filter returns exactly C; the `unknown_identity` filter returns U. Relation filters may show unknown-identity posts with the explicit identity label, but must not call them confirmed other-user feedback. Reply/quote filters still require the matching in-focal scope; pending and depth-capped rows do not masquerade as confirmed replies.
 
 ### 14.2 Mutually exclusive statistics
+
+Apply the confirmed-other identity gate before these categories. Unknown-identity posts contribute to neither feedback volume/daily buckets, sentiment counts/denominators, theme heat, nor C's unscored categories, even when their bodies and analyses are valid. Show their distinct count separately. `unknown_identity` is not `unknown_availability`: the latter is a category only for posts already admitted to C.
 
 For each post in C, stop at the first matching category:
 
@@ -690,6 +713,7 @@ Detail shows only the root's in-focal, pending, and beyond-depth items, with unr
 - Distinct collected in-focal reply/quote counts.
 - Platform-reported metrics, which may exceed collected counts.
 - Pending, beyond-depth, unvisited, and unavailable counts.
+- Unknown-author identity labels and distinct counts, separate from confirmed feedback. Collected relationship counts describe structural coverage and may include these posts; they are not other-user feedback counts.
 
 Do not describe the difference between reported and collected counts as proven unrelated content.
 
@@ -714,6 +738,8 @@ Requests cannot supply credentials, arbitrary upstream URLs, budgets above confi
 
 Successful read DTOs contain `mode`, `usedSampleData`, data, coverage, and a nullable next cursor where applicable. Coverage includes stream/root identity, status, reason codes, window/boundaries, last attempt/completion, collected counts, truncation, pending/depth/unvisited counts, and analysis backlog.
 
+Target-scoped post DTOs include `authorIdentity: AuthorIdentity`. Overview and relevant Feed/detail responses include `unknownIdentityCount`, computed over distinct U posts in the same target and time/search scope, separately from feedback totals and without being zeroed by the `feedback` membership filter. Identity enrichment must update these counts and C together in a consistent read snapshot; absent identity is never serialized as `other`.
+
 For Live failures, return a non-2xx error shape with `mode=live`, `usedSampleData=false`, an empty result where the endpoint has a result collection, and a sanitized error code. Do not return an empty successful chart.
 
 | Outcome | Transport behavior |
@@ -730,7 +756,7 @@ If the host kills the request, the client can later read the persisted job; the 
 
 ### 15.3 UI behavior
 
-Overview separates authored from feedback, displays all unscored explanations, and captions sample limitations. Feed exposes relation/sentiment/theme/date/search filters without changing the underlying feedback definition. Targets enables only Satya; other handles are disabled future placeholders.
+Overview separates authored, confirmed other-user feedback, and an "Unknown author identity" count; the last is not an unscored-feedback category. It displays all unscored explanations and captions sample limitations. Feed exposes relation/sentiment/theme/date/search and `unknown_identity` filters without changing the underlying feedback definition; Feed and detail label unknown authors and reclassify them after enrichment. Targets enables only Satya; other handles are disabled future placeholders.
 
 Every view has loading, genuine empty, explicit error, partial/truncated, and appropriate unavailable states. Keep mode banners persistent. Never render not-run, permission denied, pending ancestry, or missing conversation as "0 replies". Keep missing-parent markers and bounded navigation accessible by keyboard and screen readers.
 
@@ -804,7 +830,7 @@ These are future implementation obligations, not executed results. Keep their ID
 | A16 | Filling a parent's internal ID does not create another edge identity | ST-04 |
 | A17 | Pending is excluded unless independently qualified; lookup changes only the relevant scope | ST-09 |
 | A18 | Beyond-depth-only rows are visible separately, not in reply filter or feedback | ST-13 |
-| A19 | Pure replies/quotes qualify; target-authored/self-mention content does not | ST-13 |
+| A19 | Pure replies/quotes with identity other qualify; target-authored/self-mention and unknown-identity content do not | ST-13 |
 | A20 | Feed feedback IDs equal Overview feedback-volume IDs under identical filters | ST-13 |
 | A21 | Old-version analysis cannot supply a current positive classification | ST-11 |
 | A22 | Low-confidence sentiment is neither included nor counted neutral | ST-13 |
@@ -831,7 +857,7 @@ These are future implementation obligations, not executed results. Keep their ID
 | A43 | A fixed failing prefix moves behind still-eligible earlier attempt sequences; selection remains conditional | ST-12 |
 | A44 | A schedulable successful backlog analysis completes before the first HTTP despite expensive discovery | ST-11 |
 | A45 | Different known author IDs remain different despite equal cached handles | ST-07 |
-| A46 | Empty, unavailable, and unknown each occupy exactly one statistics category | ST-13 |
+| A46 | Within C, empty, unavailable, and unknown availability each occupy exactly one statistics category; unknown identity is excluded before this partition | ST-13 |
 | A47 | Empty backoff starts at 12 hours, then 24, then 48 | ST-12 |
 | A48 | Unknown E1 blocks sync; authorized cached reads do not call X; full-archive is never called | ST-14 |
 | A49 | Discovery cannot spend reserved revisit attempts or time | ST-05 |
@@ -845,8 +871,12 @@ These are future implementation obligations, not executed results. Keep their ID
 | A57 | Missing activity-specific approval/evidence blocks that activity independently | ST-14 |
 | A58 | Category sum equals feedback total; UTC volume and nonexclusive theme counts follow their formulas | ST-13 |
 | A59 | Unobserved deletion is not claimed detected; a written quality plan is not claimed evaluated | ST-09 |
+| A60 | Exercise all five identity evidence branches, including both author fields absent, blank handles, one incomparable ID, handle fallback, and known IDs overriding matching/conflicting handles | ST-07 |
+| A61 | Unknown-author mention/reply/quote fixtures, including valid analyses and multiple relations, appear once in U/default Feed but never in C, feedback daily volume, sentiment, themes, or C's unscored buckets; distinguish unknown availability | ST-13 |
+| A62 | Enrich the same post from unknown to other and to target in separate fixtures; update Feed/Overview/detail and counts consistently without changed text or reanalysis, preserve independent relations, reconcile authored flags after stronger IDs, and repeat without duplication | ST-13 |
+| A63 | Sparse re-fetch does not erase validated identity; classification remains target-relative when one global post is target for one account and other/unknown for another | ST-04 |
 
-ST-17 owns integrated execution and evidence for A01-A59, not the implementation areas above. A33 and A44 explicitly use R5's conditional opportunity premise, not the earlier unconditional "next round" claim. A35 uses the R5 whole-page transaction, not the old post-before-token partial-write interpretation.
+ST-17 owns integrated execution and evidence for A01-A63, not the implementation areas above. A60-A63 cover the identity-contract correction; A01-A59 retain their R5 IDs. A33 and A44 explicitly use R5's conditional opportunity premise, not the earlier unconditional "next round" claim. A35 uses the R5 whole-page transaction, not the old post-before-token partial-write interpretation.
 
 ### 18.1 Test layers
 

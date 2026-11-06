@@ -47,7 +47,7 @@ No scraping, unofficial X clients, WeChat mini-program, Xiaohongshu ingestion, a
 | P1: reply depth | Three hops from the focal root; deeper descendants are `beyond_depth`, not unrelated |
 | P2: quote expansion | Quotes of authored/mention roots only; no recursive expansion of quote replies or quotes of reply-only posts |
 | P3: sentiment | Emotion of the post text, not stance toward Microsoft, Satya, or a product |
-| P4: main volume | Distinct other-user confirmed feedback; authored content is a separate series |
+| P4: main volume | Distinct confirmed other-user feedback; target/other/unknown identity is explicit, and unknown identity is separately displayed and excluded until resolved |
 | P5: low confidence | Excluded from sentiment percentages and neutral; included in eligible theme counts |
 | P6: resource caps | At most 20 new-root visits, 30 revisit attempts, and 5 pages per stream per sync |
 | P7: membership | Fourteen days from enrollment, not sliding; empty visits do not retire a root; rediscovery after expiry starts a new membership |
@@ -139,7 +139,7 @@ ST-18 cannot replace the two human annotators with agent-generated labels and ca
 
 Deliver the domain unions, normalized page format, storage interfaces, budget/request context, coverage DTO, query DTOs, error taxonomy, and configuration validation described in Design.md. Resolve implementation-specific naming without changing R5 behavior. Record T11 values before the relevant code relies on them; use measurements and explicit configuration, not zero-as-unlimited defaults.
 
-Accept when both agent tracks can compile against one contract set and agree on identity, `PageMutationPlan`, feedback membership, and failure shapes. No storage or client implementation is required yet.
+Accept when both agent tracks can compile against one contract set and agree on three-state `AuthorIdentity`, `PageMutationPlan`, feedback membership, unknown-identity DTOs/counts, and failure shapes. No storage or client implementation is required yet.
 
 ### ST-02: Application and modes
 
@@ -149,7 +149,7 @@ Accept when a missing or unusable Live dependency produces `live_unavailable`, n
 
 ### ST-03: X mapping and fixtures
 
-Deliver synthetic timeline, mention, quote, reply-search, lookup, rate-limit, token-expiry, and unavailable-content fixtures. Include a mention that is itself a reply, shared edges across targets, missing ancestors, cycles, and a known side branch. Record candidate endpoints/fields and unknown capabilities without making network calls.
+Deliver synthetic timeline, mention, quote, reply-search, lookup, rate-limit, token-expiry, and unavailable-content fixtures. Include a mention that is itself a reply, shared edges across targets, missing ancestors, cycles, a known side branch, and missing/partial author identity later enriched to target or other. Record candidate endpoints/fields and unknown capabilities without making network calls.
 
 Accept when fixtures cover the X-facing cases in Design.md and contain no scraped, copied private, or live user text. Payload interpretation belongs to Cursor.
 
@@ -157,7 +157,7 @@ Accept when fixtures cover the X-facing cases in Design.md and contain no scrape
 
 Deliver migrations, constraints/indexes, transactional repositories, seed/reset boundaries, and a Demo implementation with equivalent atomic behavior. Model global edges plus target/root scopes, not target-owned edges.
 
-Accept when uniqueness, target isolation, rollback, idempotency, text hashes, and missing-parent resolution agree across stores. No production migration is part of this acceptance.
+Accept when uniqueness, target isolation, rollback, idempotency, text hashes, and missing-parent resolution agree across stores. Sparse payloads preserve validated identity; enrichment reconciles derived authored links without discarding independent mention/scoped relations. No production migration is part of this acceptance.
 
 ### ST-05: Leases and budgets
 
@@ -173,9 +173,9 @@ Accept entirely against fixtures first: 401/403, 429, 5xx, invalid token, missin
 
 ### ST-07: Classification
 
-Deliver shared target-author identity and focal reply/quote classification with stable external IDs. Never infer parentage from text or use the focal ID instead of the true conversation ID.
+Deliver shared `classifyAuthorIdentity` with `target | other | unknown` outcomes and focal reply/quote classification with stable external IDs. Missing author evidence is not "other". Never infer parentage from text or use the focal ID instead of the true conversation ID.
 
-Accept direct/deep/pending/side-branch cases, identity conflicts, cached-handle collisions, quote scope, and cross-root isolation. Copilot read-model code must consume these results rather than reproduce the classifier.
+Accept direct/deep/pending/side-branch cases, identity conflicts, cached-handle collisions, partial/missing identity, enrichment, quote scope, and cross-root isolation. Copilot read-model code must consume these results rather than reproduce the classifier.
 
 ### ST-08: Pages and recovery
 
@@ -209,9 +209,9 @@ Accept TTL crossings without a sweeper, 12/24/48-hour backoff, fixed failing pre
 
 ### ST-13: Read models
 
-Deliver the one shared target classification/query path, identical Feed/Overview feedback sets, effective-analysis selection, mutually exclusive unscored categories, UTC buckets, theme counts, and bounded keyset pagination.
+Deliver the one shared target classification/query path, identical Feed/Overview feedback sets gated on identity `other`, a separate unknown-identity set/count/filter, effective-analysis selection, mutually exclusive unscored categories, UTC buckets, theme counts, and bounded keyset pagination.
 
-Accept no duplicate counts across relations/roots/targets, no target-author feedback, no unsupported/unknown text labeled neutral, and matching mode-aware response DTOs.
+Accept no duplicate counts across relations/roots/targets, no target-author or unknown-author feedback, no unsupported/unknown-availability text labeled neutral, and matching mode-aware response DTOs. Identity enrichment updates membership and cached aggregates without requiring text changes or reanalysis; unknown identity is not an unscored bucket within confirmed feedback.
 
 ### ST-14: Gates and host
 
@@ -229,7 +229,7 @@ Accept that GET never initiates sync, concurrent POST returns 409, partial work 
 
 Deliver Overview, Feed, Detail, and Targets using shared DTOs; preserve slate/teal styling and IBM Plex Sans/Mono. Provide accessible loading, error, empty, partial, missing-parent, depth-cap, and unavailable states.
 
-Accept page sizes of at most 20, persistent mode labels, collected-versus-reported counts, and separate authored/feedback series. Integrate with real routes through ST-17; never call X from the browser.
+Accept page sizes of at most 20, persistent mode labels, collected-versus-reported counts, separate authored/feedback series, and a separately labeled unknown-identity count/filter. Identity completion refreshes the relevant views without counting unresolved authors as other users. Integrate with real routes through ST-17; never call X from the browser.
 
 ### ST-17: Synthetic integration
 
