@@ -500,9 +500,8 @@ export function mapCandidatePage(
   };
 }
 
-function resourceErrorKind(error: Record<string, unknown>): "unavailable" | "unresolved" | "invalid" {
+function resourceErrorKind(error: Record<string, unknown>): "unresolved" | "invalid" {
   const title = typeof error.title === "string" ? error.title : "";
-  const detail = typeof error.detail === "string" ? error.detail : "";
   if (
     error.resource_type !== undefined &&
     (typeof error.resource_type !== "string" || error.resource_type.toLowerCase() !== "tweet")
@@ -512,28 +511,7 @@ function resourceErrorKind(error: Record<string, unknown>): "unavailable" | "unr
   if (title === "Not Found Error") {
     return "unresolved";
   }
-  const blob = `${title}\n${detail}`.toLowerCase();
-  if (blob.includes("withheld") || blob.includes("suspended") || blob.includes("unavailable")) {
-    return "unavailable";
-  }
   return "invalid";
-}
-
-function placeholder(id: ExternalId, availability: "deleted" | "unavailable"): NormalizedPost {
-  return {
-    externalId: id,
-    authorExternalId: null,
-    authorHandle: null,
-    authorName: null,
-    text: null,
-    lang: null,
-    url: null,
-    postedAt: null,
-    conversationId: null,
-    availability,
-    references: [],
-    metrics: emptyMetrics(),
-  };
 }
 
 export function mapCandidateLookup(
@@ -597,7 +575,6 @@ export function mapCandidateLookup(
       unresolvedIds.push(id);
       continue;
     }
-    posts.push(placeholder(id, kind));
   }
   const seen = new Set<string>();
   for (const id of [...posts.map((post) => post.externalId), ...excludedPureRepostIds, ...unresolvedIds]) {

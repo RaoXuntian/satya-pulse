@@ -271,6 +271,42 @@ test("lookup separates withheld, deleted, id-only, not-found, and pure reposts",
   );
   assert.equal(ambiguousDeletionError.ok, false);
   assert.equal(ambiguousDeletionError.error.code, "invalid_payload");
+
+  const serviceUnavailableError = fixtures.mapCandidateLookup(
+    {
+      ...fixtures.notFoundLookup,
+      body: {
+        errors: [{
+          title: "Service Unavailable",
+          detail: "The service is temporarily unavailable",
+          resource_id: "803",
+          resource_type: "tweet",
+        }],
+      },
+    },
+    ["803"],
+    fixtures.mappingNow,
+  );
+  assert.equal(serviceUnavailableError.ok, false);
+  assert.equal(serviceUnavailableError.error.code, "invalid_payload");
+
+  const genericUnavailableDetail = fixtures.mapCandidateLookup(
+    {
+      ...fixtures.notFoundLookup,
+      body: {
+        errors: [{
+          title: "Resource Error",
+          detail: "The post is unavailable",
+          resource_id: "803",
+          resource_type: "tweet",
+        }],
+      },
+    },
+    ["803"],
+    fixtures.mappingNow,
+  );
+  assert.equal(genericUnavailableDetail.ok, false);
+  assert.equal(genericUnavailableDetail.error.code, "invalid_payload");
 });
 
 test("http failures stay distinct and do not become content deletion", () => {
