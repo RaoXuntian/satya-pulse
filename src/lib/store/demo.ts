@@ -137,6 +137,14 @@ function bodyHash(post: NormalizedPost): string | null {
   return createHash("sha256").update(post.text, "utf8").digest("hex");
 }
 
+function validateMetrics(metrics: NormalizedPost["metrics"]): void {
+  for (const count of Object.values(metrics)) {
+    if (count !== null && (!Number.isInteger(count) || count < 0 || count >= 2 ** 63)) {
+      throw new Error("invalid_metric_count");
+    }
+  }
+}
+
 function freezePost(post: NormalizedPost): NormalizedPost {
   return Object.freeze({
     ...post,
@@ -197,6 +205,8 @@ function mergedPost(previous: StoredPost | undefined, incoming: NormalizedPost):
       prior?.authorName?.trim() ? prior.authorName : incoming.authorName?.trim() ? incoming.authorName : null,
     availability,
     text,
+    references:
+      incoming.references.length > 0 ? incoming.references : prior?.references ?? incoming.references,
     lang: incoming.lang ?? prior?.lang ?? null,
     url: incoming.url ?? prior?.url ?? null,
     postedAt: incoming.postedAt ?? prior?.postedAt ?? null,
@@ -297,6 +307,7 @@ function makeTransaction(state: DemoState): ActiveDemoTransaction {
     },
     upsertPost(post) {
       ensureActive();
+      validateMetrics(post.metrics);
       const saved = mergedPost(state.posts.get(post.externalId), post);
       state.posts.set(post.externalId, saved);
       reconcileAuthored(state, post.externalId);
@@ -350,6 +361,12 @@ function makeTransaction(state: DemoState): ActiveDemoTransaction {
     },
     upsertScope(scope) {
       ensureActive();
+      if (
+        scope.depth !== null &&
+        (!Number.isInteger(scope.depth) || scope.depth < 0 || scope.depth > 2_147_483_647)
+      ) {
+        throw new Error("invalid_scope_depth");
+      }
       const key = edgeKey(scope);
       const edge = state.edges.get(key);
       if (!edge) {

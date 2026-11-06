@@ -1,7 +1,9 @@
 CREATE TABLE IF NOT EXISTS watch_targets (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   platform text NOT NULL CHECK (platform = 'x'),
-  handle text NOT NULL CHECK (length(btrim(handle)) > 0),
+  handle text NOT NULL CHECK (
+    length(btrim(handle, U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF')) > 0
+  ),
   external_user_id text CHECK (external_user_id IS NULL OR external_user_id ~ '^(0|[1-9][0-9]*)$'),
   display_name text,
   enabled boolean NOT NULL DEFAULT false,
@@ -10,7 +12,10 @@ CREATE TABLE IF NOT EXISTS watch_targets (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS watch_targets_platform_handle_unique
-  ON watch_targets (platform, lower(btrim(handle)));
+  ON watch_targets (
+    platform,
+    lower(btrim(handle, U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF'))
+  );
 CREATE UNIQUE INDEX IF NOT EXISTS watch_targets_platform_external_id_unique
   ON watch_targets (platform, external_user_id)
   WHERE external_user_id IS NOT NULL;

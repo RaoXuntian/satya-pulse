@@ -255,12 +255,18 @@ test("enrichment prefers a usable normalized incoming handle", async () => {
 
 test("unknown placeholders preserve evidence and stale available bodies cannot resurrect", async () => {
   const store = createDemoStore();
-  await store.enrichPost(post({ externalId: "1", text: "known body" }));
+  const knownReference = { type: "replied_to", externalId: "0" };
+  await store.enrichPost(post({
+    externalId: "1",
+    text: "known body",
+    references: [knownReference],
+  }));
   const originalHash = store.textHash("1");
   await store.enrichPost(post({ externalId: "1", text: null, availability: "unknown" }));
   assert.equal(store.posts[0].availability, "available");
   assert.equal(store.posts[0].text, "known body");
   assert.equal(store.textHash("1"), originalHash);
+  assert.deepEqual(store.posts[0].references, [knownReference]);
 
   await store.enrichPost(post({ externalId: "1", text: null, availability: "deleted" }));
   await store.enrichPost(post({ externalId: "1", text: "stale body" }));
@@ -277,11 +283,62 @@ test("Demo targets reject duplicate normalized handles and external IDs", async 
     /duplicate_target_identity/,
   );
   await assert.rejects(
-    store.addTarget({ id: "target-c", externalId: "500", handle: "beta" }),
+    store.addTarget({ id: "target-c", externalId: "500", handle: "gamma" }),
+    /duplicate_target_identity/,
+  );
+  await assert.rejects(
+    store.addTarget({ id: "target-c", externalId: "700", handle: "\tALPHA\n" }),
+    /duplicate_target_identity/,
+  );
+  await assert.rejects(
+    store.addTarget({ id: "target-c", externalId: "700", handle: "\t\n" }),
     /duplicate_target_identity/,
   );
   await store.addTarget({ id: "target-b", externalId: "600", handle: "beta" });
   await store.transaction((transaction) => transaction.requireTarget("target-b"));
+
+  const migration = readFileSync(path.join(root, "db/migrations/001_initial.sql"), "utf8");
+  assert.match(migration, /length\(btrim\(handle,\s*U&'\\0009\\000A\\000B\\000C\\000D\\0020/);
+  assert.match(migration, /lower\(btrim\(handle,\s*U&'\\0009\\000A\\000B\\000C\\000D\\0020/);
+});
+
+test("Demo rejects invalid metric counts and scope depths without partial page commits", async () => {
+  const store = createDemoStore();
+  await store.addTarget({ id: "target-a", externalId: "500", handle: "alpha" });
+  for (const likeCount of [-1, 0.5]) {
+    await assert.rejects(
+      store.commitPage(plan({
+        posts: [
+          post({ externalId: `valid-${likeCount}` }),
+          post({
+            externalId: `invalid-${likeCount}`,
+            metrics: { likeCount, repostCount: null, replyCount: null, quoteCount: null },
+          }),
+        ],
+      })),
+      /invalid_metric_count/,
+    );
+    assert.deepEqual(store.counts(), { posts: 0, links: 0, edges: 0, scopes: 0 });
+  }
+
+  for (const depth of [-1, 0.5, 2_147_483_648]) {
+    await assert.rejects(
+      store.commitPage(plan({
+        posts: [post({ externalId: `staged-${depth}` })],
+        scopes: [{
+          fromExternalId: `staged-${depth}`,
+          toExternalId: "2",
+          type: "replied_to",
+          targetId: "target-a",
+          rootExternalId: "9",
+          attribution: "in_focal",
+          depth,
+        }],
+      })),
+      /invalid_scope_depth/,
+    );
+    assert.deepEqual(store.counts(), { posts: 0, links: 0, edges: 0, scopes: 0 });
+  }
 });
 
 test("lookup observations preserve established authored-link provenance", async () => {
