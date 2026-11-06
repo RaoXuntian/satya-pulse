@@ -116,6 +116,7 @@ export interface SyncStore {
     token: LeaseToken,
     targetId: string,
     rootExternalId: ExternalId,
+    requestedMissingExternalIds: readonly ExternalId[],
     responseCandidate: readonly NormalizedPost[],
   ): Promise<FencedWriteResult<"continued" | "unresolved" | "stale">>;
   selectDueRoots(

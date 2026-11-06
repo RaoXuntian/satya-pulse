@@ -7,6 +7,8 @@ import type {
   ExternalId,
   JobStatus,
   Mode,
+  PostMetrics,
+  Reference,
   Sentiment,
   StreamKey,
   StreamStatus,
@@ -89,7 +91,19 @@ export interface TargetPostDto {
   readonly postedAt: string | null;
   readonly text: string | null;
   readonly relations: readonly ("authored" | "mention" | "reply" | "quote")[];
+  readonly metrics: PostMetrics;
+  readonly references: readonly Reference[];
+  readonly effectiveAnalysis: EffectiveAnalysisDto | null;
   readonly attribution?: "in_focal" | "pending_ancestor" | "beyond_depth";
+}
+
+export interface EffectiveAnalysisDto {
+  readonly analyzerVersion: string;
+  readonly sentiment: Sentiment;
+  readonly score: number | null;
+  readonly themes: readonly string[];
+  readonly language: string | null;
+  readonly validity: AnalysisValidity;
 }
 
 export interface ScopedData {
@@ -97,10 +111,30 @@ export interface ScopedData {
   readonly unknownIdentityCount: number;
 }
 
+export type UnscoredCategory =
+  | "withheld"
+  | "unknown_availability"
+  | "missing"
+  | "empty"
+  | "unsupported_lang"
+  | "low_confidence"
+  | "invalid_analysis";
+
+export type ScoredSentiment = Exclude<Sentiment, "uncertain">;
+
+export interface UtcDailyFeedbackBucket {
+  readonly utcDay: string;
+  readonly count: number;
+}
+
 export interface OverviewData extends ScopedData {
   readonly authoredCount: number;
   readonly feedbackCount: number;
-  readonly sentimentCounts: Readonly<Record<Sentiment, number>>;
+  readonly unscoredCounts: Readonly<Record<UnscoredCategory, number>>;
+  readonly sentimentCounts: Readonly<Record<ScoredSentiment, number>>;
+  readonly dailyFeedback: readonly UtcDailyFeedbackBucket[];
+  readonly feedbackWithoutTimestampCount: number;
+  readonly themeCounts: Readonly<Record<string, number>>;
 }
 
 export interface FeedData extends ScopedData {
@@ -110,6 +144,14 @@ export interface FeedData extends ScopedData {
 export interface DetailData extends ScopedData {
   readonly post: TargetPostDto;
   readonly thread: readonly TargetPostDto[];
+  readonly scopedEdges: readonly {
+    readonly fromExternalId: ExternalId;
+    readonly toExternalId: ExternalId;
+    readonly type: EdgeType;
+    readonly rootExternalId: ExternalId;
+    readonly attribution: "in_focal" | "pending_ancestor" | "beyond_depth";
+    readonly depth: number | null;
+  }[];
   readonly collectedReplyCount: number;
   readonly collectedQuoteCount: number;
 }

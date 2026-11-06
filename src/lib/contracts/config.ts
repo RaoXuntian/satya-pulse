@@ -104,6 +104,9 @@ function positiveInteger(value: number, name: string): PositiveInteger {
 export function createValidatedConfigSnapshot(
   input: RuntimeConfigInput,
 ): ValidatedConfigSnapshot {
+  if (input.mode !== "demo" && input.mode !== "live") {
+    throw new ConfigValidationError("mode");
+  }
   const maxNewRoots = positiveInteger(input.maxNewRoots, "maxNewRoots");
   const maxRevisitRoots = positiveInteger(
     input.maxRevisitRoots,

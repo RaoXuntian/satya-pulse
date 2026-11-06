@@ -57,6 +57,7 @@ export interface SanitizedError {
 interface FailureDtoBase {
   readonly error: SanitizedError;
   readonly jobId?: string;
+  readonly leaseExpiresAt?: string;
 }
 
 export type FailureDto =

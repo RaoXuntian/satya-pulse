@@ -103,12 +103,15 @@ export const membershipVectors: readonly MembershipVector[] = [
     inUnknownIdentityU: false,
   },
   {
-    name: "unknown author with a target relationship belongs to U only",
+    name: "unknown author with multiple in-focal edges belongs to U only",
     evidence: {
       identity: "unknown",
       hasTargetLink: false,
       hasTargetMentionLink: false,
-      scopedEdges: [{ type: "replied_to", attribution: "in_focal" }],
+      scopedEdges: [
+        { type: "replied_to", attribution: "in_focal" },
+        { type: "quoted", attribution: "in_focal" },
+      ],
     },
     inFeedbackC: false,
     inUnknownIdentityU: true,
@@ -120,6 +123,28 @@ export const membershipVectors: readonly MembershipVector[] = [
       hasTargetLink: true,
       hasTargetMentionLink: true,
       scopedEdges: [],
+    },
+    inFeedbackC: false,
+    inUnknownIdentityU: true,
+  },
+  {
+    name: "unknown author with an in-focal reply belongs to U only",
+    evidence: {
+      identity: "unknown",
+      hasTargetLink: false,
+      hasTargetMentionLink: false,
+      scopedEdges: [{ type: "replied_to", attribution: "in_focal" }],
+    },
+    inFeedbackC: false,
+    inUnknownIdentityU: true,
+  },
+  {
+    name: "unknown author with an in-focal quote belongs to U only",
+    evidence: {
+      identity: "unknown",
+      hasTargetLink: false,
+      hasTargetMentionLink: false,
+      scopedEdges: [{ type: "quoted", attribution: "in_focal" }],
     },
     inFeedbackC: false,
     inUnknownIdentityU: true,
