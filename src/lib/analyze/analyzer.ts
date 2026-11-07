@@ -6,15 +6,15 @@ export const MAX_ANALYSIS_CHARACTERS = 100_000;
 const positive = new Set(["good", "great", "excellent", "love", "helpful", "happy", "amazing", "wonderful", "thanks", "success"]);
 const negative = new Set(["bad", "terrible", "hate", "broken", "failure", "failed", "awful", "sad", "disappointed", "bug", "bugs", "crash"]);
 const negations = new Set(["not", "no", "never", "isn't", "wasn't", "don't", "doesn't", "can't", "cannot"]);
-const themes: readonly [string, RegExp][] = [
-  ["ai/copilot", /\b(?:ai|copilot)\b|\u4eba\u5de5\u667a\u80fd/iu],
-  ["windows", /\bwindows\b/iu],
-  ["azure/cloud", /\b(?:azure|cloud)\b|\u4e91/iu],
-  ["security", /\b(?:security|secure|breach)\b|\u5b89\u5168/iu],
-  ["layoffs/org", /\b(?:layoff|layoffs|organization|reorg)\b|\u88c1\u5458/iu],
-  ["gaming/xbox", /\b(?:gaming|game|xbox)\b|\u6e38\u620f/iu],
-  ["openai", /\bopenai\b/iu],
-  ["regulation", /\b(?:regulation|regulatory|antitrust)\b|\u76d1\u7ba1/iu],
+const themes: readonly [string, readonly string[], RegExp | null][] = [
+  ["ai/copilot", ["ai", "copilot"], /\u4eba\u5de5\u667a\u80fd/u],
+  ["windows", ["windows"], null],
+  ["azure/cloud", ["azure", "cloud"], /\u4e91/u],
+  ["security", ["security", "secure", "breach"], /\u5b89\u5168/u],
+  ["layoffs/org", ["layoff", "layoffs", "organization", "reorg"], /\u88c1\u5458/u],
+  ["gaming/xbox", ["gaming", "game", "xbox"], /\u6e38\u620f/u],
+  ["openai", ["openai"], null],
+  ["regulation", ["regulation", "regulatory", "antitrust"], /\u76d1\u7ba1/u],
 ];
 
 export class AnalysisError extends Error {
@@ -66,19 +66,20 @@ export function analyze(text: string, options: AnalysisOptions): EffectiveAnalys
   let failureSignal = false;
   let singleQuoteOpen = false;
   let singleQuoted = false;
+  const words = new Set<string>();
   while ((token = tokens.exec(text)) !== null) {
     check();
     const word = token[0].toLowerCase().replaceAll("\u2019", "'");
     if (word === "'" || word === "\u2018") {
       const before = text[token.index - 1];
-      const after = text[tokens.lastIndex];
-      if (singleQuoteOpen && (after === undefined || /[\s\p{P}]/u.test(after))) {
+      if (singleQuoteOpen && word !== "\u2018") {
         singleQuoted = true;
         singleQuoteOpen = false;
-      } else if (before === undefined || /[\s([{]/u.test(before)) {
+      } else if (word === "\u2018" || before === undefined || !/[\p{L}\p{M}\p{N}_]/u.test(before)) {
         singleQuoteOpen = true;
       }
     }
+    words.add(word);
     const isEnglish = /^[a-z0-9_]+(?:'[a-z]+)?$/u.test(word) && /[a-z]/u.test(word);
     english ||= isEnglish;
     chinese ||= /^[\u3400-\u9fff]$/u.test(word);
@@ -98,13 +99,14 @@ export function analyze(text: string, options: AnalysisOptions): EffectiveAnalys
   check();
   const language = english && chinese ? "en-zh" : english ? "en" : chinese ? "zh" : null;
   const matchedThemes: string[] = [];
-  for (const [theme, pattern] of themes) {
+  for (const [theme, keywords, pattern] of themes) {
     check();
-    if (pattern.test(text)) matchedThemes.push(theme);
+    if (keywords.some((keyword) => words.has(keyword)) || pattern?.test(text)) matchedThemes.push(theme);
   }
   if (!matchedThemes.length) matchedThemes.push("other");
   if (unsupported && positives === 0 && negatives === 0) return result("unsupported_lang", "uncertain", null, matchedThemes);
-  const reportedSpeech = /\b(?:said|says|reportedly|according)\b|["\u201c\u201d\u300c\u300d]|\u8868\u793a|\u636e\u8bf4/iu.test(text);
+  const reportedSpeech = ["said", "says", "reportedly", "according"].some((word) => words.has(word)) ||
+    /["\u201c\u201d\u300c\u300d]|\u8868\u793a|\u636e\u8bf4/u.test(text);
   failureSignal ||= /\u7b49\u5f85|\u88c1\u5458|\u5931\u8d25/iu.test(text);
   if (reportedSpeech || singleQuoted || (positives > 0 && (negatives > 0 || failureSignal))) {
     return result("low_confidence", "uncertain", language, matchedThemes);

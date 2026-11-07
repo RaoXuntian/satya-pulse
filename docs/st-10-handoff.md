@@ -49,3 +49,9 @@ single-quoted spans (without mistaking contractions or possessives for quotes),
 and retention of unsupported text's themes for query-layer eligibility.
 The subsequent `npm test` passed **53/53** (40 analyzer cases), and
 `npm run typecheck` passed. No valid earlier tests were removed.
+
+The third review said "No open issues" but included **two previously missed**
+findings. Both were treated as active: English themes/attribution now reuse
+complete scanner tokens, and standalone quotation boundaries support adjacent
+punctuation, emoji and Han characters. Added regressions; `npm test` passed
+**59/59** (46 analyzer cases), and `npm run typecheck` passed.
