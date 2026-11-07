@@ -44,3 +44,8 @@ regression proving they are not rescanned per post. Sentiment/theme constraints
 reuse the category integrity gate; out-of-range/NaN/infinite-score analyses
 cannot enter scored/theme filters. `npm run test:queries` passed **10/10** and
 `npm run typecheck` passed after fixes.
+
+The integration contract check additionally projects effective analyses to the
+exact shared DTO fields rather than serializing persistence hash/key fields.
+The output-shape regression and all prior query tests pass (**11/11**);
+typecheck passes.
