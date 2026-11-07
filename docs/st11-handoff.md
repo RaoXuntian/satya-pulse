@@ -44,6 +44,11 @@ cancellation accessor above is the only additional ST05-path change.
 
 ## Public API
 
+Integration with ST09's additive `contentEvents` table exposed a hard-coded
+empty metadata inventory in the PG classifier projection. It now reuses
+`snapshotMetadata(emptyMetadata())`, preserving the storage-owned table list
+without coupling ST11 to downstream audit fields.
+
 Import from `src/lib/analyze/catch-up.ts`:
 
 ```ts
