@@ -45,7 +45,9 @@ export function Filters({ compact = false }: { compact?: boolean }) {
     const query = new URLSearchParams();
     if (target) query.set("targetId", target.id);
     for (const key of filterKeys) {
-      const value = String(formData.get(key) ?? "").trim();
+      const value = compact && !formData.has(key)
+        ? params.get(key) ?? ""
+        : String(formData.get(key) ?? "").trim();
       if (value && !(key === "filter" && value === "all")) query.set(key, value);
     }
     router.push(`${pathname}?${query}`);
@@ -72,11 +74,13 @@ export function Filters({ compact = false }: { compact?: boolean }) {
 
 export function scopeLink(path: string, params: URLSearchParams, additions: Record<string, string> = {}) {
   const query = new URLSearchParams();
-  for (const key of ["targetId", "from", "through", "search"]) {
-    const value = params.get(key);
+  const keys = additions.filter === "unknown_identity"
+    ? ["targetId", "from", "through", "search", "filter"]
+    : ["targetId", ...filterKeys];
+  for (const key of keys) {
+    const value = additions[key] ?? params.get(key);
     if (value) query.set(key, value);
   }
-  for (const [key, value] of Object.entries(additions)) query.set(key, value);
   return `${path}?${query}`;
 }
 

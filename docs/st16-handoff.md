@@ -214,3 +214,42 @@ Push this follow-up to the original branch/PR and request one further review,
 without waiting indefinitely. Shared target/job imports and real ST-15/ST-17
 integration remain deferred as previously coordinated; these mocked browser
 passes do not claim integrated or Live acceptance.
+
+## PR 18 third review follow-up — 2026-11-07
+
+Read the complete review `5812966847` against input
+`b24f7009490664198a403167bb4e9873cb189803`. Despite the summary's “No open issues”
+wording, the body contains six new folded findings. This change addresses those
+six only; all prior nine fixes and 48 browser scenarios are retained.
+
+| New finding | Fix and browser evidence |
+|---|---|
+| Eyebrow contrast | All four page-location labels use muted foreground. Computed `rgb(92, 110, 128)` against workspace `rgb(247, 249, 251)` measures **4.978090905367885:1**. |
+| Compact form drops omitted controls | Preserve URL values for controls absent from the compact form. Submitted date/search fields can still be explicitly cleared, full Feed controls still clear their submitted values, and every apply/reset discards the cursor. Literal theme `all` remains intact. |
+| Aggregate links lose active scope | Confirmed/authored/theme drill-downs and Feed/Overview footer navigation preserve membership/relation/sentiment/theme/date/search, overriding only the selected constraint and dropping the cursor. Unknown-identity count links are deliberately restricted to target/time/search plus `filter=unknown_identity`, matching the count's shared scope. Browser assertions inspect both destination URLs and outgoing API queries. |
+| Percentage-unit contrast | All three percent signs use muted foreground on white: **5.253760467179877:1**. Numeric values and supplied-count denominators are unchanged. |
+| Invalid uncertain analysis is concealed | PostCard presents `validity=ok` with `sentiment=uncertain` as an explicit `invalid_analysis` integrity alert and unscored observation, not an ordinary heuristic result. Normal theme tags are withheld for this invalid result. Feed and Detail regressions also confirm valid low-confidence abstention is not falsely marked invalid. This is presentation validation, not a second statistics/classification engine. |
+| Post metadata contrast | Post IDs and analyzer versions use muted foreground on white: **5.253760467179877:1**, checked across Feed and Detail, including unavailable-content rows. |
+
+Contrast tests resolve computed CSS colors (including CSS Color 4 tokens) to
+rendered sRGB, composite actual ancestor backgrounds, and calculate the WCAG
+relative-luminance ratio. These measured text checks are not a full AA audit.
+
+Changed only `src/app/globals.css`, dashboard `filters.tsx`, `overview.tsx`,
+`post-card.tsx`, appended browser regressions and this handoff. No dependencies,
+shared DTOs, core/API modules, other branches, settings or deployments changed.
+No merge/rebase to the parent-reported integration revision `60bf064` was needed;
+shared type/real-route integration remains a separate follow-up.
+
+Commands executed this round:
+
+- One targeted pre-fix browser run: **6 failed / 0 passed**, reproducing all six.
+- One `npm run typecheck`: **passed**.
+- One `npm run build`: **passed**.
+- One `npm run test:ui`: **57 passed / 0 failed** (58.5 s, Chromium, two workers):
+  all prior 48 scenarios plus nine new regression/preservation scenarios.
+- `git diff --check`: **passed**. No installation or backend-wide rerun.
+
+Push to the existing branch and update the existing PR with this evidence.
+Do not open another PR or start an indefinite re-review loop. The synthetic/mock,
+Live-fail-closed and pending real integration limitations remain unchanged.

@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import {
   completeCoverage, detail, emptyOverview, feed, notRunCoverage, observation,
   overview, partialCoverage, rootId, sample, sync, targetId, targets,
@@ -651,3 +651,190 @@ test("review2 failed sync job ID survives a page without sync controls", async (
   await expect(page.getByText("Job failed", { exact: true })).toBeVisible();
   await expect(page.getByLabel("Persisted job ID")).toHaveValue(jobId);
 });
+
+async function textContrast(locator: Locator) {
+  return locator.evaluateAll((elements) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext("2d", { willReadFrequently: true })!;
+    // Resolve CSS Color 4 tokens to rendered sRGB before applying WCAG math.
+    const rgba = (color: string) => {
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      return Array.from(context.getImageData(0, 0, 1, 1).data);
+    };
+    const blend = (foreground: number[], background: number[], opacity = 1) => {
+      const alpha = foreground[3] / 255 * opacity;
+      return foreground.slice(0, 3).map((value, index) => value * alpha + background[index] * (1 - alpha));
+    };
+    const luminance = (channels: number[]) => {
+      const linear = channels.map((value) => {
+        const channel = value / 255;
+        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      });
+      return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
+    };
+    return elements.map((element) => {
+      const layers: number[][] = [];
+      for (let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement) {
+        layers.push(rgba(getComputedStyle(ancestor).backgroundColor));
+      }
+      let background = [255, 255, 255];
+      for (const layer of layers.reverse()) background = blend(layer, background);
+      const style = getComputedStyle(element);
+      const foreground = blend(rgba(style.color), background, Number(style.opacity));
+      const foregroundLuminance = luminance(foreground);
+      const backgroundLuminance = luminance(background);
+      return {
+        text: element.textContent!.trim(), foreground: style.color, background: `rgb(${background.join(", ")})`,
+        ratio: (Math.max(foregroundLuminance, backgroundLuminance) + 0.05) / (Math.min(foregroundLuminance, backgroundLuminance) + 0.05),
+      };
+    });
+  });
+}
+
+test("review3 eyebrow text meets AA across all four pages", async ({ page }) => {
+  await mockApi(page);
+  for (const path of ["/", "/feed", `/posts/${rootId}`, "/targets"]) {
+    await page.goto(path);
+    await expect(page.locator(".eyebrow")).toBeVisible();
+    const measurements = await textContrast(page.locator(".eyebrow"));
+    console.log("Computed eyebrow contrast:", JSON.stringify(measurements));
+    expect(measurements).toHaveLength(1);
+    expect(measurements[0].ratio).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+test("review3 percentage units meet AA on white cards", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/");
+  const units = page.getByText("%", { exact: true });
+  await expect(units).toHaveCount(3);
+  const measurements = await textContrast(units);
+  console.log("Computed percentage-unit contrast:", JSON.stringify(measurements));
+  for (const measurement of measurements) expect(measurement.ratio).toBeGreaterThanOrEqual(4.5);
+});
+
+test("review3 post metadata meets AA in Feed and Detail", async ({ page }) => {
+  await mockApi(page);
+  for (const path of ["/feed", `/posts/${rootId}`]) {
+    await page.goto(path);
+    const metadata = page.locator("article p").filter({ hasText: /^POST / });
+    await expect(metadata).toHaveCount(5);
+    const measurements = await textContrast(metadata);
+    console.log("Computed post-metadata contrast:", JSON.stringify(measurements));
+    for (const measurement of measurements) expect(measurement.ratio).toBeGreaterThanOrEqual(4.5);
+    await expect(metadata.filter({ hasText: "synthetic-ui-v1" }).first()).toBeVisible();
+  }
+});
+
+const activeScope = {
+  targetId, filter: "mention", relation: "replied_to", sentiment: "positive", theme: "cloud",
+  from: "2026-11-01", through: "2026-11-06", search: "synthetic scope",
+};
+
+test("review3 compact updates retain omitted filters but allow explicit clearing", async ({ page }) => {
+  await mockApi(page);
+  await page.goto(`/?${new URLSearchParams({ ...activeScope, theme: "all", cursor: "synthetic-old-cursor" })}`);
+  await expect(page.getByRole("heading", { name: "Conversation volume" })).toBeVisible();
+  await page.getByLabel("From · UTC").fill("2026-11-02");
+  await page.getByLabel("Search observations").fill("new search");
+  let request = page.waitForRequest((req) => new URL(req.url()).pathname === "/api/overview");
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  let query = new URL((await request).url()).searchParams;
+  expect(Object.fromEntries(query)).toMatchObject({ ...activeScope, theme: "all", from: "2026-11-02", search: "new search" });
+  expect(query.has("cursor")).toBe(false);
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ ...activeScope, theme: "all", from: "2026-11-02", search: "new search" });
+  await page.getByLabel("From · UTC").fill("");
+  await page.getByLabel("Through · UTC").fill("");
+  await page.getByLabel("Search observations").fill("");
+  request = page.waitForRequest((req) => new URL(req.url()).pathname === "/api/overview");
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  query = new URL((await request).url()).searchParams;
+  expect(Object.fromEntries(query)).toMatchObject({ filter: "mention", relation: "replied_to", sentiment: "positive", theme: "all", targetId });
+  for (const key of ["from", "through", "search", "cursor"]) expect(query.has(key)).toBe(false);
+  await page.reload();
+  expect(new URL(page.url()).searchParams.get("theme")).toBe("all");
+  await page.getByRole("link", { name: "Reset filters" }).click();
+  await expect(page).toHaveURL(`http://127.0.0.1:3176/?targetId=${targetId}`);
+});
+
+test("review3 full filters still clear explicitly submitted constraints", async ({ page }) => {
+  await mockApi(page);
+  await page.goto(`/feed?${new URLSearchParams(activeScope)}`);
+  await page.getByRole("combobox", { name: "Show", exact: true }).selectOption("all");
+  await page.getByRole("combobox", { name: "Relation", exact: true }).selectOption("");
+  await page.getByRole("combobox", { name: "Text emotion", exact: true }).selectOption("");
+  await page.getByLabel("Theme", { exact: true }).fill("");
+  const request = page.waitForRequest((req) => new URL(req.url()).pathname === "/api/posts");
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  const query = new URL((await request).url()).searchParams;
+  for (const key of ["filter", "relation", "sentiment", "theme", "cursor"]) expect(query.has(key)).toBe(false);
+  expect(Object.fromEntries(query)).toMatchObject({ targetId, from: activeScope.from, through: activeScope.through, search: activeScope.search });
+});
+
+test("review3 aggregate drilldowns preserve active scope and override only selection", async ({ page }) => {
+  await mockApi(page);
+  for (const scenario of [
+    { source: "/", link: "View confirmed feedback", destination: "/feed", additions: { filter: "feedback" } },
+    { source: "/", link: "View target-authored", destination: "/feed", additions: { filter: "authored" } },
+    { source: "/", link: "AI 22", destination: "/feed", additions: { filter: "feedback", theme: "AI" } },
+    { source: "/", link: "Explore the feed", destination: "/feed", additions: {} },
+    { source: "/feed", link: "Back to the overview", destination: "/", additions: {} },
+  ]) {
+    await test.step(scenario.link, async () => {
+      await page.goto(`${scenario.source}?${new URLSearchParams({ ...activeScope, cursor: "synthetic-old-cursor" })}`);
+      const request = page.waitForRequest((req) => new URL(req.url()).pathname === (scenario.destination === "/feed" ? "/api/posts" : "/api/overview"));
+      await page.getByRole("link", { name: scenario.link, exact: true }).click();
+      const query = new URL((await request).url()).searchParams;
+      expect(Object.fromEntries(query)).toMatchObject({ ...activeScope, ...scenario.additions });
+      expect(query.has("cursor")).toBe(false);
+      expect(new URL(page.url()).pathname).toBe(scenario.destination);
+      expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ ...activeScope, ...scenario.additions });
+    });
+  }
+});
+
+test("review3 unknown-identity drilldowns keep only target time and search scope", async ({ page }) => {
+  await mockApi(page);
+  for (const source of ["/", "/feed"]) {
+    await page.goto(`${source}?${new URLSearchParams({ ...activeScope, cursor: "synthetic-old-cursor" })}`);
+    const link = page.getByRole("link", { name: source === "/" ? "View unknown author identity" : "Unknown author identity 5", exact: true });
+    await expect(link).toBeVisible();
+    const request = page.waitForRequest((req) => new URL(req.url()).pathname === "/api/posts" && new URL(req.url()).searchParams.get("filter") === "unknown_identity");
+    await link.click();
+    const query = new URL((await request).url()).searchParams;
+    const expected = { targetId, from: activeScope.from, through: activeScope.through, search: activeScope.search, filter: "unknown_identity" };
+    expect(Object.fromEntries(query)).toEqual({ ...expected, mode: "demo", pageSize: "20" });
+    expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual(expected);
+  }
+});
+
+for (const path of ["/feed", `/posts/${rootId}`]) {
+  test(`review3 invalid analysis is explicitly unscored in ${path === "/feed" ? "Feed" : "Detail"}`, async ({ page }) => {
+    await mockApi(page);
+    const invalid = observation({
+      authorIdentity: "other", relations: ["mention"],
+      effectiveAnalysis: { ...observation().effectiveAnalysis!, validity: "ok", sentiment: "uncertain", themes: ["integrity_should_not_render"] },
+    });
+    const abstained = observation({
+      id: "22222222-2222-4222-8222-222222222226", externalId: "900000006", authorIdentity: "other", relations: ["mention"],
+      effectiveAnalysis: { ...observation().effectiveAnalysis!, validity: "low_confidence", sentiment: "uncertain" },
+    });
+    await page.route("**/api/posts?**", (route) => reply(route, sample({ targetId, unknownIdentityCount: 0, posts: [invalid, abstained] })));
+    await page.route(`**/api/posts/${rootId}?**`, (route) => reply(route, sample({
+      ...detail.data, post: invalid, thread: [abstained], scopedEdges: [], unknownIdentityCount: 0,
+    })));
+    await page.goto(path);
+    const invalidCard = page.getByRole("article", { name: `Observation ${rootId}`, exact: true });
+    await expect(invalidCard.getByRole("alert")).toContainText("Analysis integrity issue");
+    await expect(invalidCard.getByRole("alert")).toContainText("invalid_analysis");
+    await expect(invalidCard.getByRole("alert")).toContainText("unscored");
+    await expect(invalidCard.getByText("Heuristic · uncertain", { exact: true })).toHaveCount(0);
+    await expect(invalidCard.getByText("#integrity_should_not_render", { exact: true })).toHaveCount(0);
+    const abstainedCard = page.getByRole("article", { name: "Observation 900000006", exact: true });
+    await expect(abstainedCard.getByRole("alert")).toHaveCount(0);
+    await expect(abstainedCard.getByText("Heuristic · unscored: low confidence", { exact: true })).toBeVisible();
+  });
+}
