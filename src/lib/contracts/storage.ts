@@ -50,6 +50,11 @@ export interface PendingScopeRemoval {
 
 export interface PageMutationPlan {
   readonly posts: readonly NormalizedPost[];
+  // Fenced page composition applies these signals only to already-stored content.
+  readonly lifecycleObservations?: readonly {
+    readonly externalId: ExternalId;
+    readonly availability: Extract<NormalizedPost["availability"], "unavailable" | "deleted">;
+  }[];
   readonly targetLinks: readonly PostTargetLink[];
   readonly edges: readonly PostEdge[];
   readonly scopes: readonly EdgeTargetScope[];

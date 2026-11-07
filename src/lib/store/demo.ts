@@ -649,6 +649,7 @@ function applyPage(
   plan: PageMutationPlan,
   expectedCheckpoint: PageMutationPlan["expectedCheckpoint"],
 ): "committed" | "stale" {
+      if (plan.lifecycleObservations?.length) throw new Error("lifecycle_requires_fenced_page_commit");
       if (
         expectedCheckpoint.targetId !== plan.expectedCheckpoint.targetId ||
         expectedCheckpoint.stream !== plan.expectedCheckpoint.stream ||

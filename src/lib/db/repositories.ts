@@ -271,6 +271,7 @@ class TransactionRepositories implements PostgresTransaction {
     expectedCheckpoint = plan.expectedCheckpoint,
   ): Promise<"committed" | "stale"> {
     return this.run(async (client) => {
+      if (plan.lifecycleObservations?.length) throw new Error("lifecycle_requires_fenced_page_commit");
       if (
         expectedCheckpoint.targetId !== plan.expectedCheckpoint.targetId ||
         expectedCheckpoint.stream !== plan.expectedCheckpoint.stream ||

@@ -7,7 +7,9 @@ import type { DemoLeaseTransaction, PostgresLeaseTransaction } from "../sync/lea
 import { metadataKey, type DemoStoreSnapshot } from "../store";
 import { classifyDiscoveryPost, isPureRepost } from "./identity";
 import { classifyFocal, classifyRootQuote } from "./classify-focal";
-import { auditDemoContent, auditPostgresContent } from "./content-lifecycle";
+import {
+  applyDemoLifecycleObservations, applyPostgresLifecycleObservations, auditDemoContent, auditPostgresContent,
+} from "./content-lifecycle";
 
 export type CollectionSnapshot = Pick<DemoStoreSnapshot, "posts" | "links" | "scopes">;
 export type CollectionTarget = TargetIdentity & { readonly id: string };
@@ -143,8 +145,14 @@ export function buildPagePlan(input: {
     }
     edges.push(...knownEdges(ancestry.get(candidate.externalId)!));
   }
+  const retained = new Set(posts.map((post) => post.externalId));
+  const stored = new Set(snapshot.posts.map((post) => post.externalId));
+  const lifecycleObservations = page.posts.flatMap((post) =>
+    !retained.has(post.externalId) && stored.has(post.externalId) &&
+      (post.availability === "unavailable" || post.availability === "deleted")
+      ? [{ externalId: post.externalId, availability: post.availability }] : []);
   return {
-    posts, targetLinks, edges, scopes, pendingScopeRemovals: removals, rootEnrollments,
+    posts, lifecycleObservations, targetLinks, edges, scopes, pendingScopeRemovals: removals, rootEnrollments,
     ancestorLookups: lookups, expectedCheckpoint: checkpointExpectation(target.id, stream, previous),
     nextCheckpoint: next,
   };
@@ -168,6 +176,28 @@ export function newLookup(
   return { ...lookup, state: "open", createdAt: now, lastAttemptAt: null, attemptCount: 0, lastErrorCode: null };
 }
 
+export function ensureDemoOpenLookup(
+  tx: DemoLeaseTransaction, lookup: PageMutationPlan["ancestorLookups"][number], now: string,
+): void {
+  const key = metadataKey(lookup.targetId, lookup.rootExternalId, lookup.missingExternalId);
+  const prior = tx.repositories.metadataGet<AncestorLookupRow>("ancestorLookups", key);
+  if (!prior?.createdAt) tx.repositories.metadataSet("ancestorLookups", key, newLookup(lookup, now));
+  else if (prior.state === "resolved") tx.repositories.metadataSet("ancestorLookups", key, { ...prior, state: "open" });
+}
+
+export async function ensurePostgresOpenLookup(
+  tx: PostgresLeaseTransaction, lookup: PageMutationPlan["ancestorLookups"][number], now: string,
+): Promise<void> {
+  await tx.query("SELECT pg_advisory_xact_lock(0, hashtext('satya-pulse:endpoint-repair'))");
+  await tx.query(
+    `INSERT INTO ancestor_lookups (watch_target_id,root_external_id,missing_external_id,state,created_at)
+     VALUES ($1,$2,$3,'open',$4)
+     ON CONFLICT (watch_target_id,root_external_id,missing_external_id)
+     DO UPDATE SET state='open' WHERE ancestor_lookups.state='resolved'`,
+    [lookup.targetId, lookup.rootExternalId, lookup.missingExternalId, now],
+  );
+}
+
 export function commitDemoPage(
   tx: DemoLeaseTransaction, plan: PageMutationPlan, previous: StreamCheckpoint | null, now: string,
 ): "committed" | "stale" {
@@ -187,14 +217,11 @@ export function commitDemoPage(
       });
     }
   }
-  for (const lookup of plan.ancestorLookups) {
-    const key = metadataKey(lookup.targetId, lookup.rootExternalId, lookup.missingExternalId);
-    const prior = repo.metadataGet<AncestorLookupRow>("ancestorLookups", key);
-    if (!prior?.createdAt) repo.metadataSet("ancestorLookups", key, newLookup(lookup, now));
-  }
+  for (const lookup of plan.ancestorLookups) ensureDemoOpenLookup(tx, lookup, now);
   // Checkpoint is the last repository mutation, on the same copy-on-write draft.
+  applyDemoLifecycleObservations(tx, plan.lifecycleObservations ?? [], now);
   auditDemoContent(tx, plan.posts, now);
-  if (repo.commitPage(plan) !== "committed") throw new Error("invalid_checkpoint");
+  if (repo.commitPage({ ...plan, lifecycleObservations: [] }) !== "committed") throw new Error("invalid_checkpoint");
   return "committed";
 }
 
@@ -233,14 +260,9 @@ export async function commitPostgresPage(
       [root.targetId, root.rootExternalId, now],
     );
   }
-  for (const lookup of plan.ancestorLookups) {
-    await tx.query(
-      `INSERT INTO ancestor_lookups (watch_target_id,root_external_id,missing_external_id,state,created_at)
-       VALUES ($1,$2,$3,'open',$4) ON CONFLICT DO NOTHING`,
-      [lookup.targetId, lookup.rootExternalId, lookup.missingExternalId, now],
-    );
-  }
+  for (const lookup of plan.ancestorLookups) await ensurePostgresOpenLookup(tx, lookup, now);
+  await applyPostgresLifecycleObservations(tx, plan.lifecycleObservations ?? [], now);
   await auditPostgresContent(tx, plan.posts, now);
-  if (await tx.repositories.commitPage(plan) !== "committed") throw new Error("invalid_checkpoint");
+  if (await tx.repositories.commitPage({ ...plan, lifecycleObservations: [] }) !== "committed") throw new Error("invalid_checkpoint");
   return "committed";
 }

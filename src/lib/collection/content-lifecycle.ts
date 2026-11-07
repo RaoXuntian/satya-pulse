@@ -1,6 +1,7 @@
-import type { NormalizedPost } from "../contracts";
+import type { NormalizedPost, PageMutationPlan } from "../contracts";
 import type { DemoLeaseTransaction, PostgresLeaseTransaction } from "../sync/lease";
 import { metadataKey } from "../store";
+import { validateExternalId } from "../store/validation";
 
 export interface ContentEvent {
   readonly postExternalId: string;
@@ -50,4 +51,41 @@ export function applyDemoContent(tx: DemoLeaseTransaction, posts: readonly Norma
 export async function applyPostgresContent(tx: PostgresLeaseTransaction, posts: readonly NormalizedPost[], now: string): Promise<void> {
   for (const post of posts) await tx.repositories.resolveMissingParent(post.externalId, post);
   await auditPostgresContent(tx, posts, now);
+}
+
+function lifecycleCandidate(
+  observation: NonNullable<PageMutationPlan["lifecycleObservations"]>[number],
+): NormalizedPost {
+  validateExternalId(observation.externalId);
+  if (observation.availability !== "unavailable" && observation.availability !== "deleted") {
+    throw new Error("invalid_lifecycle_observation");
+  }
+  return {
+    externalId: observation.externalId, availability: observation.availability,
+    text: null, authorExternalId: null, authorHandle: null, authorName: null,
+    lang: null, url: null, postedAt: null, conversationId: null, references: [],
+    metrics: { likeCount: null, repostCount: null, replyCount: null, quoteCount: null },
+  };
+}
+
+export function applyDemoLifecycleObservations(
+  tx: DemoLeaseTransaction, observations: NonNullable<PageMutationPlan["lifecycleObservations"]>, now: string,
+): void {
+  if (!observations.length) return;
+  const existing = new Set(tx.repositories.snapshot().posts.map((post) => post.externalId));
+  applyDemoContent(tx, observations.map(lifecycleCandidate).filter((post) => existing.has(post.externalId)), now);
+}
+
+export async function applyPostgresLifecycleObservations(
+  tx: PostgresLeaseTransaction, observations: NonNullable<PageMutationPlan["lifecycleObservations"]>, now: string,
+): Promise<void> {
+  if (!observations.length) return;
+  const candidates = observations.map(lifecycleCandidate);
+  await tx.query("SELECT pg_advisory_xact_lock(0, hashtext('satya-pulse:endpoint-repair'))");
+  const rows = await tx.query<{ external_id: string }>(
+    "SELECT external_id FROM posts WHERE platform='x' AND external_id=ANY($1::text[]) FOR UPDATE",
+    [candidates.map((post) => post.externalId)],
+  );
+  const existing = new Set(rows.rows.map((row) => row.external_id));
+  await applyPostgresContent(tx, candidates.filter((post) => existing.has(post.externalId)), now);
 }

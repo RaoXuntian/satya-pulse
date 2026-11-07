@@ -203,3 +203,155 @@ test("real persisted recovery survives recreated PG consumer: exact token, resca
   assert.equal(cp.status, "complete");
   assert.equal(cp.completedThrough.value, "100");
 });
+
+for (const availability of ["unavailable", "deleted"]) {
+  test(`review real lifecycle-only ${availability}: excluded stored branch clear/audit/checkpoint roll back together`, async () => {
+    const otherTarget = "00000000-0000-4000-8000-000000000002";
+    await lease.withLease(token, deadline(), async (tx) => {
+      await tx.repositories.enrichPost(parent("1", null));
+      await tx.repositories.enrichPost(parent("300", "1"));
+      await tx.query("INSERT INTO watch_targets(id,platform,handle,external_user_id) VALUES($1,'x','other','600')", [otherTarget]);
+      await tx.query(`INSERT INTO post_target_links(post_id,watch_target_id,relations,discovered_via)
+        SELECT id,$1,ARRAY['mention'],'mentions' FROM posts WHERE external_id='300'`, [otherTarget]);
+      await tx.repositories.applyRelationships({
+        edges: [], pendingScopeRemovals: [], scopes: [{
+          targetId: otherTarget, rootExternalId: "1", fromExternalId: "300", toExternalId: "1",
+          type: "replied_to", attribution: "in_focal", depth: 1,
+        }],
+      });
+    });
+    const previous = streams.openStreamWindow(null, { kind: "time", value: null }, now(), config.searchOverlapMs);
+    const page = {
+      posts: [parent("300", "1", { availability, text: null }), parent("400", "1", { availability, text: null })],
+      nextToken: null, candidateBoundary: { kind: "time", value: "2026-01-02T00:00:00Z" },
+    };
+    const plan = {
+      ...pages.buildPagePlan({
+        target: { id: targetId, externalId: "500", handle: "synthetic" }, stream: "replies:100", rootExternalId: "100",
+        page, previous, next: streams.pageCheckpoint(previous, page, now()), limits: config,
+        snapshot: {
+          posts: [parent("100", "1"), parent("200", "150"), parent("1", null), parent("300", "1")],
+          links: [{ targetId, postExternalId: "100", relations: ["mention"] }], scopes: [],
+        },
+      }),
+      expectedCheckpoint: pages.checkpointExpectation(targetId, "replies:100", null),
+    };
+    const before = await snapshot();
+    assert.deepEqual(plan.posts, []);
+    assert.deepEqual(plan.scopes, []);
+    await assert.rejects(lease.withLease(token, deadline(), async (tx) => {
+      await pages.commitPostgresPage(tx, plan, null, now());
+      const staged = (await tx.query("SELECT text_body,text_hash,availability FROM posts WHERE external_id='300'")).rows[0];
+      assert.deepEqual(staged, { text_body: null, text_hash: null, availability });
+      assert.equal((await tx.query("SELECT count(*)::int AS n FROM content_events")).rows[0].n, 1);
+      throw new Error("excluded_lifecycle_crash");
+    }), /excluded_lifecycle_crash/);
+    assert.deepEqual(await snapshot(), before);
+    assert.equal((await lease.withLease(token, deadline(), (tx) => pages.commitPostgresPage(tx, plan, null, now()))).value, "committed");
+    const after = await snapshot();
+    assert.equal(after.posts.find((p) => p.external_id === "300").text_body, null);
+    assert.equal(after.posts.find((p) => p.external_id === "300").text_hash, null);
+    assert.equal(after.posts.some((p) => p.external_id === "400"), false);
+    for (const table of ["post_edges", "edge_target_scopes", "post_target_links", "ancestor_lookups"]) {
+      assert.deepEqual(after[table], before[table]);
+    }
+    assert.deepEqual(plan.lifecycleObservations, [{ externalId: "300", availability }]);
+    assert.equal(after.content_events.length, 1);
+    assert.equal(after.sync_checkpoints.find((cp) => cp.stream_key === "replies:100").stream_status, "complete");
+    await lease.withLease(token, deadline(), (tx) => tx.repositories.enrichPost(parent("300", "1")));
+    assert.equal((await pool.query("SELECT text_body FROM posts WHERE external_id='300'")).rows[0].text_body, null);
+  });
+}
+
+test("review real resolved next-hop reopens with history atomically and can be requested again", async () => {
+  await lease.withLease(token, deadline(), async (tx) => {
+    await tx.repositories.enrichPost(parent("125", null));
+    await tx.query(`INSERT INTO ancestor_lookups
+      (watch_target_id,root_external_id,missing_external_id,state,created_at,last_attempt_at,attempt_count,last_error_code)
+      VALUES($1,'100','125','resolved','2025-12-01T00:00:00Z','2025-12-02T00:00:00Z',3,'request_timeout')`, [targetId]);
+    await lifecycle.applyPostgresContent(tx, [parent("125", null, { availability: "unavailable", text: null })], now());
+  });
+  const history = await lookup("125");
+  const before = await snapshot();
+  await assert.rejects(lease.withLease(token, deadline(), async (tx) => {
+    await ancestors.applyPostgresLookupContinuation(tx, targetId, "100", ["150"], [parent("150", "125")], now(), config);
+    assert.equal((await tx.query("SELECT state FROM ancestor_lookups WHERE missing_external_id='125'")).rows[0].state, "open");
+    throw new Error("reopen_crash");
+  }), /reopen_crash/);
+  assert.deepEqual(await snapshot(), before);
+  await apply([parent("150", "125")]);
+  assert.deepEqual(await lookup("125"), { ...history, state: "open" });
+  assert.equal((await lookup()).state, "resolved");
+  await lease.withLease(token, deadline(), async (tx) => {
+    await ancestors.stampPostgresLookupAttempt(tx, targetId, "100", ["125"], now());
+    await ancestors.applyPostgresLookupContinuation(tx, targetId, "100", ["125"],
+      [parent("125", "100", { availability: "unavailable", text: null })], now(), config);
+  });
+  const resolved = await lookup("125");
+  assert.equal(resolved.state, "resolved");
+  assert.deepEqual(resolved.created_at, history.created_at);
+  assert.equal(resolved.attempt_count, history.attempt_count + 1);
+  const scope = (await pool.query(`SELECT s.attribution FROM edge_target_scopes s
+    JOIN post_edges e ON s.edge_id=e.id WHERE e.from_external_id='200'`)).rows[0];
+  assert.equal(scope.attribution, "in_focal");
+});
+
+test("review real page-created pending ancestry reopens resolved debt in the checkpoint transaction", async () => {
+  await lease.withLease(token, deadline(), async (tx) => {
+    await tx.repositories.enrichPost(parent("125", null, { availability: "unavailable", text: null }));
+    await tx.query(`INSERT INTO ancestor_lookups
+      (watch_target_id,root_external_id,missing_external_id,state,created_at,last_attempt_at,attempt_count,last_error_code)
+      VALUES($1,'100','125','resolved','2025-12-01T00:00:00Z','2025-12-02T00:00:00Z',3,'request_timeout')`, [targetId]);
+  });
+  const history = await lookup("125");
+  const previous = streams.openStreamWindow(null, { kind: "time", value: null }, now(), config.searchOverlapMs);
+  const page = {
+    posts: [parent("201", "125")], nextToken: null,
+    candidateBoundary: { kind: "time", value: "2026-01-02T00:00:00Z" },
+  };
+  const plan = {
+    ...pages.buildPagePlan({
+      target: { id: targetId, externalId: "500", handle: "synthetic" }, stream: "replies:100", rootExternalId: "100",
+      page, previous, next: streams.pageCheckpoint(previous, page, now()), limits: config,
+      snapshot: {
+        posts: [parent("100", "1"), parent("125", null, { availability: "unavailable", text: null })],
+        links: [{ targetId, postExternalId: "100", relations: ["mention"] }], scopes: [],
+      },
+    }),
+    expectedCheckpoint: pages.checkpointExpectation(targetId, "replies:100", null),
+  };
+  const before = await snapshot();
+  await assert.rejects(lease.withLease(token, deadline(), async (tx) => {
+    await pages.commitPostgresPage(tx, plan, null, now());
+    assert.equal((await tx.query("SELECT state FROM ancestor_lookups WHERE missing_external_id='125'")).rows[0].state, "open");
+    throw new Error("page_reopen_crash");
+  }), /page_reopen_crash/);
+  assert.deepEqual(await snapshot(), before);
+  await lease.withLease(token, deadline(), (tx) => pages.commitPostgresPage(tx, plan, null, now()));
+  assert.deepEqual(await lookup("125"), { ...history, state: "open" });
+});
+
+test("review real lifecycle field requires fenced composition and cannot create unseen content", async () => {
+  const previous = (await lease.withLease(token, deadline(),
+    (tx) => pages.readPostgresCheckpoint(tx, targetId, "mentions"))).value;
+  const plan = {
+    ...pages.emptyPagePlan(targetId, "mentions", previous, previous),
+    lifecycleObservations: [{ externalId: "100", availability: "deleted" }, { externalId: "999", availability: "deleted" }],
+  };
+  const before = await snapshot();
+  await assert.rejects(lease.withLease(token, deadline(), (tx) => tx.repositories.commitPage(plan)),
+    /lifecycle_requires_fenced_page_commit/);
+  assert.deepEqual(await snapshot(), before);
+  assert.equal((await lease.withLease(token, deadline(),
+    (tx) => pages.commitPostgresPage(tx, plan, { ...previous, status: "failed" }, now()))).value, "stale");
+  assert.deepEqual(await snapshot(), before);
+  await assert.rejects(lease.withLease(token, deadline(), (tx) => pages.commitPostgresPage(tx, {
+    ...plan, lifecycleObservations: [{ externalId: "100", availability: "available" }],
+  }, previous, now())), /invalid_lifecycle_observation/);
+  assert.deepEqual(await snapshot(), before);
+  await lease.withLease(token, deadline(), (tx) => pages.commitPostgresPage(tx, plan, previous, now()));
+  const after = await snapshot();
+  assert.equal(after.posts.find((p) => p.external_id === "100").text_body, null);
+  assert.equal(after.posts.some((p) => p.external_id === "999"), false);
+  assert.deepEqual(after.content_events.map((event) => event.post_external_id), ["100"]);
+});
