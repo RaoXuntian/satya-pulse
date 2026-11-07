@@ -7,7 +7,7 @@ import {
   type PostEdge,
   type PostTargetLink,
 } from "../contracts";
-import { validateCheckpoint } from "./validation";
+import { validateCheckpoint, validateExternalId } from "./validation";
 
 export interface DemoTarget {
   readonly id: string;
@@ -300,6 +300,7 @@ function makeTransaction(state: DemoState): ActiveDemoTransaction {
   const transaction: ActiveDemoTransaction = {
     addTarget(target) {
       ensureActive();
+      if (target.externalId !== null) validateExternalId(target.externalId);
       if (state.targets.has(target.id)) throw new Error("duplicate_target");
       if (!target.handle.trim()) throw new Error("duplicate_target_identity");
       for (const existing of state.targets.values()) {
@@ -314,6 +315,9 @@ function makeTransaction(state: DemoState): ActiveDemoTransaction {
     },
     upsertPost(post) {
       ensureActive();
+      validateExternalId(post.externalId);
+      if (post.authorExternalId !== null) validateExternalId(post.authorExternalId);
+      if (post.conversationId !== null) validateExternalId(post.conversationId);
       validateMetrics(post.metrics);
       const saved = mergedPost(state.posts.get(post.externalId), post);
       state.posts.set(post.externalId, saved);
@@ -331,6 +335,7 @@ function makeTransaction(state: DemoState): ActiveDemoTransaction {
     },
     upsertTargetLink(link) {
       ensureActive();
+      validateExternalId(link.postExternalId);
       if (!state.posts.has(link.postExternalId)) throw new Error("Missing linked post");
       targetIdentity(state, link.targetId);
       const key = linkKey(link.targetId, link.postExternalId);
@@ -355,6 +360,8 @@ function makeTransaction(state: DemoState): ActiveDemoTransaction {
     },
     upsertEdge(edge) {
       ensureActive();
+      validateExternalId(edge.fromExternalId);
+      validateExternalId(edge.toExternalId);
       const key = edgeKey(edge);
       const existing = state.edges.get(key);
       const source = state.posts.get(edge.fromExternalId);
@@ -368,6 +375,9 @@ function makeTransaction(state: DemoState): ActiveDemoTransaction {
     },
     upsertScope(scope) {
       ensureActive();
+      validateExternalId(scope.fromExternalId);
+      validateExternalId(scope.toExternalId);
+      validateExternalId(scope.rootExternalId);
       if (
         scope.depth !== null &&
         (!Number.isInteger(scope.depth) || scope.depth < 0 || scope.depth > 2_147_483_647)
@@ -407,6 +417,9 @@ function makeTransaction(state: DemoState): ActiveDemoTransaction {
     },
     removePendingScope(scope) {
       ensureActive();
+      validateExternalId(scope.fromExternalId);
+      validateExternalId(scope.toExternalId);
+      validateExternalId(scope.rootExternalId);
       const key = scopeKey(scope);
       if (state.scopes.get(key)?.attribution === scope.attribution) {
         state.scopes.delete(key);
@@ -415,11 +428,14 @@ function makeTransaction(state: DemoState): ActiveDemoTransaction {
     },
     enrollRoot(targetId, rootExternalId) {
       ensureActive();
+      validateExternalId(rootExternalId);
       targetIdentity(state, targetId);
       state.roots.add(JSON.stringify([targetId, rootExternalId]));
     },
     addLookup(targetId, rootExternalId, missingExternalId) {
       ensureActive();
+      validateExternalId(rootExternalId);
+      validateExternalId(missingExternalId);
       targetIdentity(state, targetId);
       state.lookups.add(JSON.stringify([targetId, rootExternalId, missingExternalId]));
     },

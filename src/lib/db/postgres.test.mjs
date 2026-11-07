@@ -73,6 +73,26 @@ function plan(overrides = {}) {
     ...overrides,
   };
 }
+function candidateCheckpoint(kind, candidate) {
+  return {
+    ...plan().nextCheckpoint, cursorKind: kind, completedThrough: { kind, value: null },
+    status: "in_progress",
+    openWindow: {
+      windowId: "candidate-window", recoveryGeneration: 0, lowerBound: { kind, value: null },
+      pageToken: null, candidateHighWater: candidate, pagesCommitted: 1, automaticRescanCount: 0,
+    },
+  };
+}
+async function writeCheckpointDirectly(checkpoint) {
+  return pool.query(
+    `INSERT INTO sync_checkpoints
+       (watch_target_id,stream_key,cursor_kind,completed_through,open_window,window_id,recovery_generation,stream_status)
+     VALUES ($1,'authored_timeline',$2,$3,$4,'candidate-window',0,'in_progress')
+     ON CONFLICT (watch_target_id,stream_key) DO UPDATE SET cursor_kind=EXCLUDED.cursor_kind,
+       completed_through=EXCLUDED.completed_through,open_window=EXCLUDED.open_window`,
+    [a, checkpoint.cursorKind, JSON.stringify(checkpoint.completedThrough), JSON.stringify(checkpoint.openWindow)],
+  );
+}
 const edge = { fromExternalId: "100", toExternalId: "200", type: "replied_to" };
 const scope = { ...edge, targetId: a, rootExternalId: "10", attribution: "pending_ancestor", depth: null };
 function fullPage(overrides = {}) {
@@ -176,6 +196,131 @@ test("constraints reject invalid IDs, body/hash state, FK, relations, analyses a
     ["INSERT INTO sync_checkpoints(watch_target_id,stream_key,cursor_kind,completed_through,stream_status) VALUES($1,'mentions','snowflake','{}','complete')", [a], "23514"],
   ];
   for (const [sql, values, code] of invalid) await assert.rejects(pool.query(sql, values), { code });
+});
+
+test("direct SQL and Demo reject malformed candidate boundaries and accept matching nullable string values", async () => {
+  for (const kind of ["snowflake", "time"]) {
+    await writeCheckpointDirectly(candidateCheckpoint(kind, null));
+    const before = await snapshot();
+    const invalid = [
+      {}, { kind }, { value: null }, { kind: null, value: null },
+      { kind: kind === "snowflake" ? "time" : "snowflake", value: null },
+      ...[1, false, [], {}].map((value) => ({ kind, value })),
+      [], false, 1, "invalid",
+      ...(kind === "snowflake" ? [{ kind, value: "01" }, { kind, value: "1\n" }] : []),
+    ];
+    for (const candidate of invalid) {
+      const checkpoint = candidateCheckpoint(kind, candidate);
+      await assert.rejects(writeCheckpointDirectly(checkpoint), { code: "23514" });
+      assert.deepEqual(await snapshot(), before);
+      const demo = createDemoStore();
+      await demo.addTarget({ id: a, externalId: null, handle: "alpha" });
+      await assert.rejects(demo.commitPage(plan({ nextCheckpoint: checkpoint })), /invalid_checkpoint/);
+      assert.equal(demo.posts.length, 0);
+    }
+    for (const candidate of [null, { kind, value: null },
+      { kind, value: kind === "snowflake" ? "0" : "2026-01-01T00:00:00Z" },
+      { kind, value: kind === "snowflake" ? "9007199254740993123456789" : "2026-01-02T00:00:00Z" }]) {
+      const checkpoint = candidateCheckpoint(kind, candidate);
+      await writeCheckpointDirectly(checkpoint);
+      const demo = createDemoStore();
+      await demo.addTarget({ id: a, externalId: null, handle: "alpha" });
+      assert.equal(await demo.commitPage(plan({ nextCheckpoint: checkpoint })), "committed");
+    }
+  }
+});
+
+test("additive candidate migration upgrades applied 002 and refuses preexisting malformed rows", async () => {
+  await pool.query("ALTER TABLE sync_checkpoints DROP CONSTRAINT checkpoint_candidate_boundary");
+  await writeCheckpointDirectly(candidateCheckpoint("snowflake", {}));
+  const migration = readFileSync(path.join(root, "db/migrations/003_checkpoint_candidate_boundary.sql"), "utf8");
+  await assert.rejects(inTransaction(pool, (client) => client.query(migration), limits), { code: "23514" });
+  assert.equal((await pool.query(
+    "SELECT count(*)::int AS n FROM pg_constraint WHERE conname='checkpoint_candidate_boundary'",
+  )).rows[0].n, 0);
+  await pool.query("DELETE FROM sync_checkpoints");
+  for (let replay = 0; replay < 2; replay += 1) {
+    await inTransaction(pool, (client) => client.query(migration), limits);
+  }
+  await assert.rejects(writeCheckpointDirectly(candidateCheckpoint("snowflake", {})), { code: "23514" });
+});
+
+test("all trim-empty author names remain missing until enrichment; usable names are preserved exactly", async () => {
+  const whitespace = "\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+  const demo = createDemoStore();
+  let index = 0;
+  for (const authorName of [null, "", "\t\n", ...whitespace]) {
+    const externalId = String(1000 + index++);
+    for (const store of [repositories, demo]) await store.enrichPost(post({ externalId, authorName }));
+    assert.equal((await pool.query("SELECT author_name FROM posts WHERE external_id=$1", [externalId])).rows[0].author_name, null);
+    assert.equal(demo.posts.find((saved) => saved.externalId === externalId).authorName, null);
+    const usable = " \tSynthetic Name \n ";
+    for (const store of [repositories, demo]) {
+      await store.enrichPost(post({ externalId, authorName: usable }));
+      await store.enrichPost(post({ externalId, authorName }));
+      await store.enrichPost(post({ externalId, authorName: "do not replace known name" }));
+    }
+    assert.equal((await pool.query("SELECT author_name FROM posts WHERE external_id=$1", [externalId])).rows[0].author_name, usable);
+    assert.equal(demo.posts.find((saved) => saved.externalId === externalId).authorName, usable);
+  }
+  await pool.query("UPDATE posts SET author_name=$1 WHERE external_id='1000'", ["\t\n\uFEFF"]);
+  await repositories.enrichPost(post({ externalId: "1000", authorName: "repaired legacy name" }));
+  assert.equal((await pool.query("SELECT author_name FROM posts WHERE external_id='1000'")).rows[0].author_name, "repaired legacy name");
+});
+
+test("noncanonical IDs in every persisted external-ID position roll back PostgreSQL and Demo pages", async () => {
+  const demo = createDemoStore();
+  await demo.addTarget({ id: a, handle: "alpha", externalId: "500" });
+  const before = await snapshot();
+  const cases = [
+    ...["externalId", "authorExternalId", "conversationId"].map((key) =>
+      [key, (id) => fullPage({ posts: [post({ externalId: "99" }), post({ [key]: id })] })]),
+    ...["fromExternalId", "toExternalId"].map((key) =>
+      [`edge ${key}`, (id) => fullPage({ edges: [{ ...edge, [key]: id }] })]),
+    ...["fromExternalId", "toExternalId", "rootExternalId"].map((key) =>
+      [`scope ${key}`, (id) => fullPage({ scopes: [{ ...scope, [key]: id }] })]),
+    ["enrollment", (id) => fullPage({ rootEnrollments: [{ targetId: a, rootExternalId: id }] })],
+    ["lookup root", (id) => fullPage({ ancestorLookups: [{ targetId: a, rootExternalId: id, missingExternalId: "200" }] })],
+    ["lookup missing", (id) => fullPage({ ancestorLookups: [{ targetId: a, rootExternalId: "10", missingExternalId: id }] })],
+  ];
+  for (const id of ["01", "00", "-1", "1.5", "1e2", "+1", "", " 1", "1 ", "1\n", "1\r", "١"]) {
+    for (const [label, makePage] of cases) {
+      const page = makePage(id);
+      await assert.rejects(repositories.commitPage(page), { code: "23514" }, label);
+      await assert.rejects(demo.commitPage(page), /invalid_external_id/, label);
+      assert.deepEqual(await snapshot(), before);
+      assert.deepEqual(demo.counts(), { posts: 0, links: 0, edges: 0, scopes: 0 });
+      assert.equal(await demo.transaction((tx) => tx.getCheckpoint(a, "authored_timeline")), undefined);
+    }
+    await assert.rejects(inTransaction(pool, async (client) => {
+      await withPostgresRepositories(client, (tx) => tx.enrichPost(post()));
+      await client.query("INSERT INTO watch_targets(platform,handle,external_user_id) VALUES('x','gamma',$1)", [id]);
+    }, limits), { code: "23514" });
+    await assert.rejects(demo.transaction((tx) => {
+      tx.upsertPost(post());
+      tx.addTarget({ id: "target-c", handle: "gamma", externalId: id });
+    }), /invalid_external_id/);
+    assert.deepEqual(await snapshot(), before);
+    assert.equal(demo.posts.length, 0);
+  }
+});
+
+test("zero and large decimal IDs round-trip exactly; 01 cannot coexist with 1 in either store", async () => {
+  const demo = createDemoStore();
+  for (const externalId of ["0", "1", "9007199254740993123456789"]) {
+    for (const store of [repositories, demo]) {
+      await store.enrichPost(post({ externalId, authorExternalId: externalId, conversationId: externalId }));
+      await store.enrichPost(post({ externalId, authorExternalId: null, conversationId: null }));
+    }
+  }
+  const before = await snapshot();
+  await assert.rejects(repositories.enrichPost(post({ externalId: "01" })), { code: "23514" });
+  await assert.rejects(demo.enrichPost(post({ externalId: "01" })), /invalid_external_id/);
+  assert.deepEqual(await snapshot(), before);
+  const actual = (await pool.query("SELECT external_id,author_external_id,conversation_id FROM posts ORDER BY external_id")).rows;
+  assert.deepEqual(actual, demo.posts.map((saved) => ({
+    external_id: saved.externalId, author_external_id: saved.authorExternalId, conversation_id: saved.conversationId,
+  })));
 });
 
 test("sparse identity, references=[] and exact UTF-8/empty hashes agree across stores", async () => {
