@@ -7,6 +7,7 @@ import {
   type PostEdge,
   type PostTargetLink,
 } from "../contracts";
+import { validateCheckpoint } from "./validation";
 
 export interface DemoTarget {
   readonly id: string;
@@ -69,6 +70,7 @@ export interface DemoTransaction {
 }
 
 interface ActiveDemoTransaction extends DemoTransaction {
+  assertUsable(): void;
   close(): void;
 }
 
@@ -184,11 +186,13 @@ function mergedPost(previous: StoredPost | undefined, incoming: NormalizedPost):
   const priorUnavailable =
     prior?.availability === "unavailable" || prior?.availability === "deleted";
   const availability =
-    incoming.availability === "unknown"
-      ? prior?.availability ?? "unknown"
-      : priorUnavailable && incoming.availability === "available"
-        ? prior.availability
-        : incoming.availability;
+    prior?.availability === "deleted"
+      ? "deleted"
+      : incoming.availability === "unknown"
+        ? prior?.availability ?? "unknown"
+        : priorUnavailable && incoming.availability === "available"
+          ? prior.availability
+          : incoming.availability;
   const text =
     availability !== "available"
       ? null
@@ -287,8 +291,11 @@ function reconcileAuthored(state: DemoState, externalId: string): void {
 
 function makeTransaction(state: DemoState): ActiveDemoTransaction {
   let active = true;
+  let failed = false;
+  let failure: unknown;
   const ensureActive = () => {
     if (!active) throw new Error("Transaction is closed");
+    if (failed) throw failure;
   };
   const transaction: ActiveDemoTransaction = {
     addTarget(target) {
@@ -391,6 +398,7 @@ function makeTransaction(state: DemoState): ActiveDemoTransaction {
     setCheckpoint(targetId, stream, checkpoint) {
       ensureActive();
       targetIdentity(state, targetId);
+      validateCheckpoint(checkpoint);
       state.checkpoints.set(JSON.stringify([targetId, stream]), freezeCheckpoint(checkpoint));
     },
     requireTarget(targetId) {
@@ -415,11 +423,30 @@ function makeTransaction(state: DemoState): ActiveDemoTransaction {
       targetIdentity(state, targetId);
       state.lookups.add(JSON.stringify([targetId, rootExternalId, missingExternalId]));
     },
+    assertUsable() {
+      ensureActive();
+    },
     close() {
       active = false;
     },
   };
-  return transaction;
+  return new Proxy(transaction, {
+    get(target, key, receiver) {
+      const method = Reflect.get(target, key, receiver);
+      if (typeof method !== "function" || key === "close") return method;
+      return (...args: unknown[]) => {
+        try {
+          return Reflect.apply(method, target, args);
+        } catch (error) {
+          if (!failed) {
+            failed = true;
+            failure = error;
+          }
+          throw error;
+        }
+      };
+    },
+  });
 }
 
 export class DemoStore {
@@ -449,6 +476,7 @@ export class DemoStore {
     const transaction = makeTransaction(draft);
     try {
       const result = await operation(transaction);
+      transaction.assertUsable();
       transaction.close();
       this.state = draft;
       return result;

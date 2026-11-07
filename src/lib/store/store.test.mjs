@@ -171,6 +171,17 @@ test("transaction failure rolls back every staged mutation", async () => {
   assert.deepEqual(store.counts(), { posts: 0, links: 0, edges: 0, scopes: 0 });
 });
 
+test("caught Demo repository errors still abort the entire transaction", async () => {
+  const store = createDemoStore();
+  await assert.rejects(store.transaction((tx) => {
+    tx.upsertPost(post());
+    try { tx.upsertTargetLink({
+      postExternalId: "100", targetId: "missing", relations: ["mention"], discoveredVia: "mentions",
+    }); } catch {}
+  }), /Unknown target/);
+  assert.equal(store.posts.length, 0);
+});
+
 test("transaction handles close after commit and Demo foreign keys roll back invalid pages", async () => {
   const store = createDemoStore();
   const transaction = await store.transaction((active) => {
@@ -273,6 +284,18 @@ test("unknown placeholders preserve evidence and stale available bodies cannot r
   assert.equal(store.posts[0].availability, "deleted");
   assert.equal(store.posts[0].text, null);
   assert.equal(store.textHash("1"), null);
+  await store.enrichPost(post({ externalId: "1", availability: "unavailable" }));
+  assert.equal(store.posts[0].availability, "deleted");
+});
+
+test("incomplete checkpoint tuples fail after staged writes and preserve the prior Demo state", async () => {
+  const store = createDemoStore();
+  await store.addTarget({ id: "target-a", externalId: "500", handle: "alpha" });
+  const page = plan();
+  page.nextCheckpoint.openWindow = { windowId: "incomplete", recoveryGeneration: 0 };
+  await assert.rejects(store.commitPage(page), /invalid_checkpoint/);
+  assert.equal(store.posts.length, 0);
+  assert.equal(await store.transaction((tx) => tx.getCheckpoint("target-a", "authored_timeline")), undefined);
 });
 
 test("Demo targets reject duplicate normalized handles and external IDs", async () => {
@@ -457,7 +480,7 @@ test("SQL repository transactions rollback and always release a failed connectio
     }),
     /query failed/,
   );
-  assert.deepEqual(events, ["BEGIN", "FAIL", "ROLLBACK", "RELEASE"]);
+  assert.deepEqual(events, ["BEGIN ISOLATION LEVEL READ COMMITTED", "FAIL", "ROLLBACK", "RELEASE"]);
 });
 
 function deferred() {

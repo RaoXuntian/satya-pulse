@@ -1,0 +1,177 @@
+# ST-04 persistence handoff
+
+## Revision, ownership and gates
+
+- Owner: Copilot only; no Cursor or subagents.
+- Input branch revision: `a095787f656f8e600f7ab2fcad273e5f303cc60d`.
+- Main / shared contracts / runtime baseline: `dc708c74e3eaa5a254e8528efcbef2144942c491`.
+  Main is already an ancestor; no merge or shared-contract modification was needed.
+- Worktree: `/root/.copilot/session-state/7fdca0d8a5f74646b2f77d6b9ac2d6b0/files/st04`.
+- Existing branch: `copilot/st-04-persistence-migrations-repositories`; existing Draft PR: #13.
+- Read current `Plan.md`, `Design.md`, contracts/runtime and all 12 saved reviews,
+  all 9 review threads, and the complete PR body/comments, including collapsed findings.
+  No applicable `AGENTS.md` was found.
+- **xhigh reason: PostgreSQL concurrency/crash atomicity validation.**
+  The runtime does not expose a verifiable model/reasoning-setting identifier.
+- Synthetic storage gate: passed the commands below. This is not ST-05 acceptance,
+  Live acceptance, host verification, or permission to store real bodies.
+- No X requests, unknown `DATABASE_URL`, existing business database, production migration,
+  repository setting change, new PR, or main merge. PR stays Draft.
+
+## Changed paths in this follow-up
+
+- `src/lib/db/repositories.ts`
+- `db/migrations/002_persistence_integrity.sql` (apply after `001_initial.sql`)
+- `src/lib/store/demo.ts`, `src/lib/store/validation.ts`, `src/lib/store/store.test.mjs`
+- `src/lib/db/postgres.test.mjs`
+- `src/lib/db/testing/postgres-cluster.mjs`, `src/lib/db/testing/lease-contract.mjs`
+- `package.json`, `package-lock.json` (`pg` is a test-only dev dependency)
+- `docs/st04-handoff.md`
+
+The original branch also owns `001_initial.sql`, `src/lib/store/index.ts` and the
+Demo store wiring in `src/lib/runtime/demo.ts`; this follow-up does not edit the
+shared contracts or runtime.
+
+## Complete delivered API inventory
+
+Import SQL APIs/types from `src/lib/db/repositories.ts`:
+
+| API | Contract |
+|---|---|
+| `SqlPool.connect()` | `Promise<SqlClient>`; caller-supplied pool, no environment/URL lookup |
+| `SqlClient.query<Row>(text, values?)` | `Promise<SqlResult<Row>>` with `rows` and optional driver `command`; preserve node-postgres command metadata |
+| `SqlClient.release(destroy?)` | Releases, or discards a connection after failed rollback |
+| `TransactionLimits` | Positive integer `lockTimeoutMs`, `statementTimeoutMs`, `idleInTransactionTimeoutMs`; no invented Live defaults |
+| `inTransaction<T>(pool, callback, limits?)` | One READ COMMITTED connection, BEGIN/COMMIT/ROLLBACK, local timeout settings, release; callback receives that client |
+| `withPostgresRepositories<T>(client, callback)` | Only accepts an active client from `inTransaction`; no nested BEGIN/COMMIT; callback receives `PostgresTransaction`, closed on return |
+| `new PostgresRepositories(pool, limits?)` | Standalone/offline transaction wrapper, **not a fenced SyncStore** |
+| `.transaction<T>(callback)` | Composes multiple repository writes in one transaction; callback receives `PostgresTransaction` |
+| `.commitPage(plan, expectedCheckpoint = plan.expectedCheckpoint)` | `Promise<"committed" \| "stale">`; all page tables and checkpoint are atomic |
+| `.enrichPost(post)` | `Promise<void>`; identity/body/reference merge, endpoint repair and authored-link reconciliation |
+| `.resolveMissingParent(externalId, parent)` | `Promise<void>`; rejects mismatched IDs, repairs existing global edge endpoints |
+| `sha256Text(text, availability)` | Exact UTF-8 SHA-256, or null for absent/non-available body |
+
+`PostgresTransaction` exposes the same `commitPage`, `enrichPost`, and
+`resolveMissingParent` signatures, without opening another transaction.
+Domain failures poison the surrounding transaction even if a callback catches
+them; a PostgreSQL COMMIT returning ROLLBACK is not reported as success.
+
+Import Demo APIs from `src/lib/store/index.ts`:
+
+| API | Contract |
+|---|---|
+| `createDemoStore()` / `new DemoStore()` | Fresh isolated empty synthetic store; a new instance is its reset boundary |
+| `.posts` | Immutable normalized posts |
+| `.textHash(externalId)` | Stored hash or null |
+| `.addTarget({id, externalId, handle})` | Promise; rejects duplicate normalized handle/non-null external ID |
+| `.transaction<T>(callback)` | Mutex + copy-on-write rollback; callback accepts sync/async work; caught repository errors still abort |
+| `.commitPage(plan, expectedCheckpoint?)` | Same committed/stale result as PostgreSQL |
+| `.enrichPost(post)` | Promise; merged evidence + relationship reconciliation |
+| `.resolveMissingParent(parent)` | Promise; **one argument**, unlike the PostgreSQL two-argument method |
+| `.snapshot()` | Immutable posts, target links, resolved edge endpoints, scopes |
+| `.counts()` | Immutable post/link/edge/scope counts |
+
+Exported types: `DemoTarget`, `DemoStoreSnapshot`, `DemoTransaction`.
+`DemoTransaction` supplies `addTarget`, `upsertPost` (returns internal ID),
+`upsertTargetLink`, `upsertEdge`, `upsertScope`, `requireTarget`, `hasCheckpoint`,
+`getCheckpoint`, `setCheckpoint`, `removePendingScope`, `enrollRoot`, and
+`addLookup`. All handles reject use after transaction closure.
+
+### ST-05 integration seam, not an ST-05 implementation
+
+Use `inTransaction` once; acquire the singleton lease row on its client **before**
+repository calls; verify owner/epoch/running job using `clock_timestamp()` after
+the lock; call `withPostgresRepositories` on that same client; recheck the
+operation's deadline/lease before returning to COMMIT. Never call a standalone
+`PostgresRepositories` method from a fenced callback (that would borrow another
+connection). Sequence operations; do not perform HTTP or analysis inside.
+
+Repository lock order is repair advisory lock, stream/checkpoint lock, then
+external-ID locks. The transaction-wide repair lock intentionally serializes
+repairs, including scope/link-only writes; throughput is not benchmarked.
+Timeout values in tests (2s lock, 3s statement/idle, with shorter fault cases)
+are synthetic test values, not T11/E4 production values. Statement/idle timeouts
+are not a replacement for ST-05's whole-operation deadline checks.
+
+`beginJob`, `withLease`, heartbeat/finish, lookup-continuation orchestration,
+due-root selection, analysis selection/writes and target read models are **not**
+implemented by this task. The classes do not claim to implement `SyncStore`.
+Demo enrollment/lookups remain durable-within-instance sets, not ST-12's full
+revisit lifecycle. Targets in PostgreSQL tests are controlled fixture SQL, not
+a new administrative API. Checkpoint expectations cover the frozen contract's
+target/stream/window/generation; ST-08 must serialize pages within a window.
+
+## Review disposition and real regression evidence
+
+| Previously claimed fix | Executed evidence |
+|---|---|
+| Handle whitespace / PG uniqueness | Real UNIQUE/CHECK violations and matching Demo rejection for all 25 ECMAScript trim characters surrounding `ALPHA`, plus whitespace-only handles and duplicate external IDs |
+| Sparse `references: []` | Both stores preserve prior reply + quote references, identity, body/hash and reported metrics; PostgreSQL now persists normalized references in `posts.post_references` |
+| Demo negative/fractional metrics | Each of four metrics tested with -1, 0.5, NaN, Infinity, bigint overflow; expected PostgreSQL SQLSTATE and Demo error, unchanged complete DB snapshot/checkpoint |
+| Demo depth validation | -1, 0.5, int32 overflow, NaN, Infinity roll back; null, 0 and int32 maximum accepted in both stores |
+
+Also executed: migration replay and failed-DDL rollback; PK/FK/enum/body/hash/
+analysis constraints; exact UTF-8 and empty hashes; sparse author evidence and
+identity conflict rollback; lookup provenance and lookup-only reconciliation;
+target-isolated scope removal; self-referencing endpoints; immediate due roots;
+stale checkpoint rejection; failures after the actual checkpoint INSERT;
+termination of this test's own PostgreSQL backend before COMMIT; retry/idempotency;
+real parent/edge races in both orders; incident-chain repair with observed
+`pg_stat_activity` lock waits; caller-composed transaction rollback; autocommit
+handle rejection; caught SQL/domain failure rollback; READ COMMITTED enforcement.
+
+The test-only `testing/lease-contract.mjs` executes the Design lease protocol
+against the real schema and repository transaction seam: competing begins,
+Busy without an extra job, expiry reclamation, advancing clock after lock wait,
+old-epoch page/parent/heartbeat/finish rejection, non-running jobs, deadline and
+lease expiry after staged writes, lock/statement timeouts. This is executable
+**storage integration evidence**, not a substitute for testing ST-05's eventual
+production implementation.
+
+Tightly coupled fixes: same-transaction repository composition; transaction
+poisoning on caught failures; explicit isolation; persisted sparse references;
+body clearing for newly observed non-available records; irreversible deleted
+state; SQL NULL closed windows and constrained open tuples, with matching Demo
+checkpoint validation. Migration 002 cannot reconstruct reference payloads
+that old code never stored; existing global edges remain intact.
+
+## Reproducible validation (2026-11-07)
+
+Run from the assigned worktree:
+
+```text
+npm test
+  tests 34; pass 34; fail 0; cancelled 0; skipped 0
+npm run test:postgres
+  PostgreSQL 17.11; tests 29; pass 29; fail 0; cancelled 0; skipped 0
+  ST04 PostgreSQL container and anonymous volume removed
+npm run typecheck
+  Types generated successfully; tsc exit 0
+npm run build
+  Compiled successfully; TypeScript passed; static pages 2/2; exit 0
+git diff --check
+  exit 0
+```
+
+Initial `npm test` failed because TypeScript/node dependencies were missing;
+only then was `npm ci` used. After declaring the test-only `pg` dependency,
+`npm install --no-audit --no-fund` updated the lockfile. `pg_config`/`initdb`
+were absent; `docker info` succeeded, so no host PostgreSQL or daemon was
+installed/started. An initial crash test exposed an unhandled client error;
+the test now handles its deliberately terminated connection and passes.
+
+The persistent test runner always creates a UUID-named local container and
+database, pins the PostgreSQL image digest, binds only 127.0.0.1 on an ephemeral
+port, and uses explicit generated credentials/configuration, never
+`DATABASE_URL`/PG connection environment fallbacks. It refuses a non-local Docker
+endpoint and checks its ownership label before removal. Normal completion,
+startup failure, SIGINT and SIGTERM clean up the owned container/volume; SIGKILL
+cannot run cleanup. Tests never attach to an existing database or use host
+temporary directories. Compiled test artifacts live under this worktree's
+ignored `.test-build` and are removed after the suite.
+
+No new CodeQL/security-scan result is claimed. E1/E2/E4/E5, P11 retention,
+T11 production limits, quality evaluation and Live/release approvals remain
+separate gates. Final SHA and the requested review status are recorded in the
+original PR body; external review latency does not block this bounded local
+ST-04 handoff.

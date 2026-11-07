@@ -7,9 +7,11 @@ import type {
   PostTargetLink,
 } from "../contracts";
 import { classifyAuthorIdentity } from "../contracts";
+import { validateCheckpoint } from "../store/validation";
 
 export interface SqlResult<Row> {
   readonly rows: readonly Row[];
+  readonly command?: string;
 }
 
 export interface SqlClient {
@@ -17,12 +19,21 @@ export interface SqlClient {
     text: string,
     values?: readonly unknown[],
   ): Promise<SqlResult<Row>>;
-  release(): void;
+  release(destroy?: boolean): void;
 }
 
 export interface SqlPool {
   connect(): Promise<SqlClient>;
 }
+
+export interface TransactionLimits {
+  readonly lockTimeoutMs: number;
+  readonly statementTimeoutMs: number;
+  readonly idleInTransactionTimeoutMs: number;
+}
+
+type TransactionState = { failed: boolean; failure?: unknown };
+const activeTransactions = new WeakMap<SqlClient, TransactionState>();
 
 export function sha256Text(text: string | null, availability: NormalizedPost["availability"]): string | null {
   if (availability !== "available" || text === null) return null;
@@ -32,26 +43,45 @@ export function sha256Text(text: string | null, availability: NormalizedPost["av
 export async function inTransaction<T>(
   pool: SqlPool,
   operation: (client: SqlClient) => Promise<T>,
+  limits?: TransactionLimits,
 ): Promise<T> {
+  if (limits && Object.values(limits).some((value) =>
+    !Number.isInteger(value) || value <= 0 || value > 2_147_483_647
+  )) throw new Error("invalid_transaction_limits");
   const client = await pool.connect();
+  const state: TransactionState = { failed: false };
   let began = false;
+  let destroy = false;
   try {
-    await client.query("BEGIN");
+    await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
     began = true;
+    activeTransactions.set(client, state);
+    if (limits) {
+      await client.query(
+        `SELECT set_config('lock_timeout', $1, true),
+                set_config('statement_timeout', $2, true),
+                set_config('idle_in_transaction_session_timeout', $3, true)`,
+        [limits.lockTimeoutMs, limits.statementTimeoutMs, limits.idleInTransactionTimeoutMs]
+          .map((value) => `${value}ms`),
+      );
+    }
     const result = await operation(client);
-    await client.query("COMMIT");
+    if (state.failed) throw state.failure;
+    const committed = await client.query("COMMIT");
+    if (committed.command === "ROLLBACK") throw new Error("transaction_aborted");
     return result;
   } catch (error) {
     if (began) {
       try {
         await client.query("ROLLBACK");
       } catch {
-        // Preserve the transaction's original error.
+        destroy = true;
       }
     }
     throw error;
   } finally {
-    client.release();
+    activeTransactions.delete(client);
+    client.release(destroy);
   }
 }
 
@@ -65,14 +95,88 @@ type TargetRow = { external_user_id: string | null; handle: string };
 type EdgeRow = { id: string };
 type CheckpointRow = { window_id: string | null; recovery_generation: number | null };
 
-export class PostgresRepositories {
-  constructor(private readonly pool: SqlPool) {}
+export interface PostgresTransaction {
+  commitPage(
+    plan: PageMutationPlan,
+    expectedCheckpoint?: PageMutationPlan["expectedCheckpoint"],
+  ): Promise<"committed" | "stale">;
+  enrichPost(post: NormalizedPost): Promise<void>;
+  resolveMissingParent(externalId: string, parent: NormalizedPost): Promise<void>;
+}
+
+// Reuse inTransaction's connection after acquiring the lease; never start a second transaction.
+export async function withPostgresRepositories<T>(
+  client: SqlClient,
+  operation: (repositories: PostgresTransaction) => Promise<T>,
+): Promise<T> {
+  const state = activeTransactions.get(client);
+  if (!state) throw new Error("Repository writes require inTransaction");
+  const repositories = new TransactionRepositories(client);
+  try {
+    const result = await operation(repositories);
+    if (state.failed) throw state.failure;
+    return result;
+  } catch (error) {
+    if (!state.failed) {
+      state.failed = true;
+      state.failure = error;
+    }
+    throw error;
+  } finally {
+    repositories.close();
+  }
+}
+
+export class PostgresRepositories implements PostgresTransaction {
+  constructor(private readonly pool: SqlPool, private readonly limits?: TransactionLimits) {}
+
+  transaction<T>(operation: (repositories: PostgresTransaction) => Promise<T>): Promise<T> {
+    return inTransaction(this.pool, (client) => withPostgresRepositories(client, operation), this.limits);
+  }
+
+  commitPage(plan: PageMutationPlan, expectedCheckpoint = plan.expectedCheckpoint) {
+    return this.transaction((repositories) => repositories.commitPage(plan, expectedCheckpoint));
+  }
+
+  enrichPost(post: NormalizedPost): Promise<void> {
+    return this.transaction((repositories) => repositories.enrichPost(post));
+  }
+
+  resolveMissingParent(externalId: string, parent: NormalizedPost): Promise<void> {
+    return this.transaction((repositories) => repositories.resolveMissingParent(externalId, parent));
+  }
+}
+
+class TransactionRepositories implements PostgresTransaction {
+  private active = true;
+  constructor(private readonly client: SqlClient) {}
+
+  close(): void { this.active = false; }
+
+  private requireActive(): SqlClient {
+    if (!this.active) throw new Error("Transaction is closed");
+    return this.client;
+  }
+
+  private async run<T>(operation: (client: SqlClient) => Promise<T>): Promise<T> {
+    const client = this.requireActive();
+    const state = activeTransactions.get(client);
+    if (!state) throw new Error("Transaction is closed");
+    if (state.failed) throw state.failure;
+    try {
+      return await operation(client);
+    } catch (error) {
+      state.failed = true;
+      state.failure = error;
+      throw error;
+    }
+  }
 
   async commitPage(
     plan: PageMutationPlan,
     expectedCheckpoint = plan.expectedCheckpoint,
   ): Promise<"committed" | "stale"> {
-    return inTransaction(this.pool, async (client) => {
+    return this.run(async (client) => {
       if (
         expectedCheckpoint.targetId !== plan.expectedCheckpoint.targetId ||
         expectedCheckpoint.stream !== plan.expectedCheckpoint.stream ||
@@ -81,6 +185,8 @@ export class PostgresRepositories {
       ) {
         return "stale";
       }
+      // One transaction-wide repair lock precedes every stream/identity lock.
+      await lockEndpointRepairs(client);
       await client.query(
         `SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`,
         [expectedCheckpoint.targetId, expectedCheckpoint.stream],
@@ -98,9 +204,6 @@ export class PostgresRepositories {
         (checkpoint?.recovery_generation ?? null) !== expectedCheckpoint.recoveryGeneration
       ) {
         return "stale";
-      }
-      if (plan.posts.length > 0 || plan.edges.length > 0 || plan.scopes.length > 0) {
-        await lockEndpointRepairs(client);
       }
       await lockExternalIds(client, [
         ...plan.posts.map((post) => post.externalId),
@@ -171,6 +274,7 @@ export class PostgresRepositories {
           [lookup.targetId, lookup.rootExternalId, lookup.missingExternalId],
         );
       }
+      validateCheckpoint(plan.nextCheckpoint);
       await client.query(
         `INSERT INTO sync_checkpoints
            (watch_target_id, stream_key, cursor_kind, completed_through, open_window,
@@ -190,7 +294,7 @@ export class PostgresRepositories {
           plan.expectedCheckpoint.stream,
           plan.nextCheckpoint.cursorKind,
           JSON.stringify(plan.nextCheckpoint.completedThrough),
-          JSON.stringify(plan.nextCheckpoint.openWindow),
+          plan.nextCheckpoint.openWindow === null ? null : JSON.stringify(plan.nextCheckpoint.openWindow),
           plan.nextCheckpoint.openWindow?.windowId ?? null,
           plan.nextCheckpoint.openWindow?.recoveryGeneration ?? null,
           plan.nextCheckpoint.status,
@@ -202,8 +306,8 @@ export class PostgresRepositories {
   }
 
   async resolveMissingParent(externalId: string, parent: NormalizedPost): Promise<void> {
-    if (externalId !== parent.externalId) throw new Error("Parent external ID mismatch");
-    await inTransaction(this.pool, async (client) => {
+    return this.run(async (client) => {
+      if (externalId !== parent.externalId) throw new Error("Parent external ID mismatch");
       await lockEndpointRepairs(client);
       const parentRow = await upsertPost(client, parent);
       await reconcilePostLinks(client, parentRow);
@@ -211,7 +315,7 @@ export class PostgresRepositories {
   }
 
   async enrichPost(post: NormalizedPost): Promise<void> {
-    await inTransaction(this.pool, async (client) => {
+    return this.run(async (client) => {
       await lockEndpointRepairs(client);
       const saved = await upsertPost(client, post);
       await reconcilePostLinks(client, saved);
@@ -225,9 +329,9 @@ async function upsertPost(client: SqlClient, post: NormalizedPost): Promise<Post
     `INSERT INTO posts
        (platform, external_id, author_external_id, author_handle, author_name,
         text_body, text_hash, lang, url, posted_at, conversation_id, availability,
-        like_count, repost_count, reply_count, quote_count)
+        like_count, repost_count, reply_count, quote_count, post_references)
      VALUES ('x', $1, $2, $3, NULLIF(btrim($4), ''),
-             $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+             $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb)
      ON CONFLICT (platform, external_id) DO UPDATE SET
        author_external_id = COALESCE(posts.author_external_id, EXCLUDED.author_external_id),
        author_handle = COALESCE(EXCLUDED.author_handle, posts.author_handle),
@@ -250,7 +354,10 @@ async function upsertPost(client: SqlClient, post: NormalizedPost): Promise<Post
        url = COALESCE(EXCLUDED.url, posts.url),
        posted_at = COALESCE(EXCLUDED.posted_at, posts.posted_at),
        conversation_id = COALESCE(EXCLUDED.conversation_id, posts.conversation_id),
+       post_references = CASE WHEN EXCLUDED.post_references = '[]'::jsonb
+         THEN posts.post_references ELSE EXCLUDED.post_references END,
        availability = CASE
+         WHEN posts.availability = 'deleted' THEN 'deleted'
          WHEN EXCLUDED.availability = 'unknown' THEN posts.availability
          WHEN EXCLUDED.availability = 'available'
               AND posts.availability IN ('unavailable', 'deleted')
@@ -268,7 +375,7 @@ async function upsertPost(client: SqlClient, post: NormalizedPost): Promise<Post
       post.authorExternalId,
       post.authorHandle?.trim() || null,
       post.authorName,
-      post.text,
+      post.availability === "available" ? post.text : null,
       sha256Text(post.text, post.availability),
       post.lang,
       post.url,
@@ -279,6 +386,7 @@ async function upsertPost(client: SqlClient, post: NormalizedPost): Promise<Post
       post.metrics.repostCount,
       post.metrics.replyCount,
       post.metrics.quoteCount,
+      JSON.stringify(post.references),
     ],
   );
   const row = result.rows[0];
