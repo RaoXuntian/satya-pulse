@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
+import type { CoverageDto, DetailData } from "../../src/lib/contracts/read-models";
 import {
   completeCoverage, detail, emptyOverview, feed, notRunCoverage, observation,
   overview, partialCoverage, rootId, sample, sync, targetId, targets,
@@ -222,7 +223,7 @@ test("invalid URL filters are explicit and a different target is never activated
 
 test("completed empty relationship streams can show bounded collected zero", async ({ page }) => {
   await mockApi(page);
-  await page.route(`**/api/posts/${rootId}?**`, (route) => reply(route, sample({ ...detail.data, thread: [], scopedEdges: [], collectedReplyCount: 0, collectedQuoteCount: 0 }, completeCoverage)));
+  await page.route(`**/api/posts/${rootId}?**`, (route) => reply(route, sample({ ...detail.data, thread: [], scopedEdges: [], collectedReplyCount: 0, collectedQuoteCount: 0 }, { ...completeCoverage, streams: completeCoverage.streams.map((stream) => ({ ...stream, collectedCount: 0 })) })));
   await page.goto(`/posts/${rootId}`);
   await expect(page.getByText("0 collected", { exact: true })).toHaveCount(2);
   await expect(page.getByRole("heading", { name: "No collected thread items", exact: true })).toBeVisible();
@@ -736,6 +737,147 @@ const activeScope = {
   targetId, filter: "mention", relation: "replied_to", sentiment: "positive", theme: "azure/cloud",
   from: "2026-11-01", through: "2026-11-06", search: "synthetic scope",
 };
+
+test("review5 detail navigation preserves originating Feed scope without either pagination cursor", async ({ page }) => {
+  await mockApi(page);
+  for (const filter of ["mention", "unknown_identity"]) {
+    const scope = { ...activeScope, filter };
+    await page.goto(`/feed?${new URLSearchParams({ ...scope, cursor: "synthetic-feed-page" })}`);
+    const link = page.getByRole("link", { name: `Open observation ${rootId}`, exact: true });
+    expect(Object.fromEntries(new URL(await link.getAttribute("href") ?? "", page.url()).searchParams)).toEqual(scope);
+    const request = page.waitForRequest((req) => new URL(req.url()).pathname === `/api/posts/${rootId}`);
+    await link.click();
+    expect(Object.fromEntries(new URL((await request).url()).searchParams)).toEqual({ mode: "demo", targetId, pageSize: "20" });
+    await page.getByRole("link", { name: "Next page", exact: true }).click();
+    await expect(page).toHaveURL(/cursor=synthetic-thread-cursor/);
+    await page.reload();
+    const childLink = page.getByRole("link", { name: "Open observation 900000002", exact: true });
+    expect(Object.fromEntries(new URL(await childLink.getAttribute("href") ?? "", page.url()).searchParams)).toEqual(scope);
+    const back = page.getByRole("link", { name: "Back to feed", exact: true });
+    expect(Object.fromEntries(new URL(await back.getAttribute("href") ?? "", page.url()).searchParams)).toEqual(scope);
+    const feedRequest = page.waitForRequest((req) => new URL(req.url()).pathname === "/api/posts");
+    await back.click();
+    expect(Object.fromEntries(new URL((await feedRequest).url()).searchParams)).toEqual({ ...scope, mode: "demo", pageSize: "20" });
+    expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual(scope);
+  }
+});
+
+test("review5 relationship zero evidence is scoped to its stream and root including paginated ancestry", async ({ page }) => {
+  await mockApi(page);
+  const empty = { ...detail.data, thread: [], scopedEdges: [], collectedReplyCount: 0, collectedQuoteCount: 0 };
+  const complete: CoverageDto = { ...completeCoverage, streams: completeCoverage.streams.map((stream) => ({ ...stream, collectedCount: 0 })) };
+  const cases: { name: string; coverage: CoverageDto; edges?: DetailData["scopedEdges"]; nextCursor?: string; expected: string[] }[] = [
+    {
+      name: "reply failure does not invalidate complete quotes",
+      coverage: { ...complete, streams: complete.streams.map((stream) => stream.stream === `replies:${rootId}` ? { ...stream, status: "failed", reasons: [{ code: "permission_denied" }] } : stream), errors: [{ code: "permission_denied", stream: `replies:${rootId}`, rootExternalId: rootId }] },
+      expected: ["Not established", "0 collected"],
+    },
+    {
+      name: "quote failure does not invalidate complete replies",
+      coverage: { ...complete, streams: complete.streams.map((stream) => stream.stream === `quotes:${rootId}` ? { ...stream, status: "failed", reasons: [{ code: "permission_denied" }] } : stream), errors: [{ code: "permission_denied", stream: `quotes:${rootId}`, rootExternalId: rootId }] },
+      expected: ["0 collected", "Not established"],
+    },
+    {
+      name: "foreign root and target-wide debt do not overwrite completed focal streams",
+      coverage: { ...complete, pendingAncestorCount: 2, beyondDepthCount: 1, openAncestorLookupCount: 2, unvisitedRootCount: 3, jobStatus: "partial", errors: [{ code: "permission_denied", stream: "replies:900000099", rootExternalId: "900000099" }, { code: "permission_denied", rootExternalId: "900000099" }] },
+      expected: ["0 collected", "0 collected"],
+    },
+    {
+      name: "matching stream error blocks only that relationship even with a complete status",
+      coverage: { ...complete, errors: [{ code: "request_timeout", stream: `quotes:${rootId}` }] },
+      expected: ["0 collected", "Not established"],
+    },
+    {
+      name: "root-scoped ancestor lookup error concerns replies not quotes",
+      coverage: { ...complete, errors: [{ code: "ancestor_lookup_capped", rootExternalId: rootId }] },
+      expected: ["Not established", "0 collected"],
+    },
+    {
+      name: "pending focal reply remains unestablished while direct quotes remain established",
+      coverage: { ...complete, pendingAncestorCount: 1, openAncestorLookupCount: 1 },
+      edges: [{ fromExternalId: "900000003", toExternalId: "900000099", rootExternalId: rootId, type: "replied_to", attribution: "pending_ancestor", depth: null }],
+      expected: ["Not established", "0 collected"],
+    },
+    {
+      name: "depth-capped focal reply does not invalidate direct quotes",
+      coverage: { ...complete, beyondDepthCount: 1 },
+      edges: [{ fromExternalId: "900000003", toExternalId: "900000099", rootExternalId: rootId, type: "replied_to", attribution: "beyond_depth", depth: 4 }],
+      expected: ["Not established", "0 collected"],
+    },
+    {
+      name: "unseen non-focal reply scope is not treated as zero on a bounded page",
+      coverage: { ...complete, pendingAncestorCount: 1, streams: complete.streams.map((stream) => stream.stream === `replies:${rootId}` ? { ...stream, collectedCount: 1 } : stream) },
+      nextCursor: "synthetic-unseen-ancestry",
+      expected: ["Not established", "0 collected"],
+    },
+    {
+      name: "analysis and authored-stream diagnostics do not redefine structural counts",
+      coverage: { ...complete, analysisBacklogCount: 2, errors: [{ code: "invalid_analysis" }, { code: "analysis_backlog" }, { code: "analysis_not_run" }, { code: "permission_denied", stream: "authored_timeline" }] },
+      expected: ["0 collected", "0 collected"],
+    },
+    {
+      name: "unscoped collection failure remains conservative for both relationships",
+      coverage: { ...complete, errors: [{ code: "transaction_failed" }] },
+      expected: ["Not established", "Not established"],
+    },
+    {
+      name: "malformed diagnostic scope cannot establish either zero",
+      coverage: { ...complete, errors: [{ code: "request_timeout", stream: [`replies:${rootId}`] as unknown as string }, { code: "request_timeout", rootExternalId: {} as unknown as string }] },
+      expected: ["Not established", "Not established"],
+    },
+  ];
+  for (const scenario of cases) {
+    await test.step(scenario.name, async () => {
+      await page.route(`**/api/posts/${rootId}?**`, (route) => reply(route, sample({ ...empty, scopedEdges: scenario.edges ?? [] }, scenario.coverage, scenario.nextCursor ?? null)));
+      await page.goto(`/posts/${rootId}`);
+      await expect(page.getByText("Collected replies", { exact: true }).locator("..").locator("dd")).toHaveText(scenario.expected[0]);
+      await expect(page.getByText("Collected quotes", { exact: true }).locator("..").locator("dd")).toHaveText(scenario.expected[1]);
+    });
+  }
+});
+
+test("review5 a dual-scope thread post exposes every focal relationship with one PostCard", async ({ page }) => {
+  await mockApi(page);
+  const post = observation({ id: "22222222-2222-4222-8222-222222222229", externalId: "900000009", authorIdentity: "other", relations: ["quote"], attribution: "pending_ancestor" });
+  const edges: DetailData["scopedEdges"] = [
+    { fromExternalId: post.externalId, toExternalId: "900000099", type: "replied_to", rootExternalId: rootId, attribution: "pending_ancestor", depth: null },
+    { fromExternalId: post.externalId, toExternalId: rootId, type: "quoted", rootExternalId: rootId, attribution: "in_focal", depth: 1 },
+    { fromExternalId: post.externalId, toExternalId: "900000098", type: "replied_to", rootExternalId: "900000098", attribution: "beyond_depth", depth: 9 },
+  ];
+  for (const order of [edges, [...edges].reverse()]) {
+    await page.route(`**/api/posts/${rootId}?**`, (route) => reply(route, sample({ ...detail.data, thread: [post], scopedEdges: order, collectedReplyCount: 7, collectedQuoteCount: 9 }, partialCoverage)));
+    await page.goto(`/posts/${rootId}`);
+    const scopes = page.getByRole("list", { name: `Relationships for observation ${post.externalId}`, exact: true });
+    await expect(scopes.getByRole("listitem")).toHaveCount(2);
+    await expect(scopes).toContainText("Depth unresolved · replied to · pending ancestor");
+    await expect(scopes).toContainText("Depth 1 · quoted · in focal");
+    await expect(scopes).not.toContainText("Depth 9");
+    await expect(page.getByRole("article", { name: `Observation ${post.externalId}`, exact: true })).toHaveCount(1);
+    await expect(page.getByRole("article")).toHaveCount(2);
+    await expect(page.getByText("7 observed", { exact: true })).toBeVisible();
+    await expect(page.getByText("9 observed", { exact: true })).toBeVisible();
+  }
+});
+
+test("review5 established empty thread requires both complete relationship streams for this root", async ({ page }) => {
+  await mockApi(page);
+  const empty = { ...detail.data, thread: [], scopedEdges: [], collectedReplyCount: 0, collectedQuoteCount: 0 };
+  const streams = completeCoverage.streams.map((stream) => ({ ...stream, collectedCount: 0 }));
+  for (const coverage of [
+    { ...completeCoverage, streams: streams.filter((stream) => stream.rootExternalId === null) },
+    { ...completeCoverage, streams: streams.filter((stream) => stream.stream !== `quotes:${rootId}`) },
+    { ...completeCoverage, streams: streams.filter((stream) => stream.stream !== `replies:${rootId}`) },
+    { ...completeCoverage, streams: streams.map((stream) => ({ ...stream, rootExternalId: stream.rootExternalId ? "900000099" : null })) },
+    { ...completeCoverage, streams: streams.map((stream) => stream.stream === `quotes:${rootId}` ? { ...stream, status: "not_run" as const } : stream) },
+    { ...completeCoverage, streams: streams.map((stream) => stream.stream === `replies:${rootId}` ? { ...stream, truncated: true } : stream) },
+    { ...completeCoverage, streams: streams.map((stream) => stream.stream === `quotes:${rootId}` ? { ...stream, reasons: [{ code: "window_gap" as const }] } : stream) },
+  ]) {
+    await page.route(`**/api/posts/${rootId}?**`, (route) => reply(route, sample(empty, coverage)));
+    await page.goto(`/posts/${rootId}`);
+    await expect(page.getByRole("heading", { name: "Thread collection is not established", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "No collected thread items", exact: true })).toHaveCount(0);
+  }
+});
 
 test("review3 compact updates retain omitted filters but allow explicit clearing", async ({ page }) => {
   await mockApi(page);
