@@ -46,7 +46,7 @@ export function Filters({ compact = false }: { compact?: boolean }) {
     if (target) query.set("targetId", target.id);
     for (const key of filterKeys) {
       const value = String(formData.get(key) ?? "").trim();
-      if (value && value !== "all") query.set(key, value);
+      if (value && !(key === "filter" && value === "all")) query.set(key, value);
     }
     router.push(`${pathname}?${query}`);
   }

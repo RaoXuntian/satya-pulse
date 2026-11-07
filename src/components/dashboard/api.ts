@@ -1,4 +1,4 @@
-import type { JobStatus, Mode } from "@/lib/contracts/domain";
+import type { Boundary, JobStatus, Mode } from "@/lib/contracts/domain";
 import type { FailureDto } from "@/lib/contracts/errors";
 import type {
   CoverageDto, DetailData, FeedData, ModeReadSuccessDto, OverviewData, TargetPostDto,
@@ -30,18 +30,27 @@ const nullableString = (value: unknown) => value === null || typeof value === "s
 const strings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === "string");
 const counts = (value: unknown) => record(value) && Object.values(value).every(count);
+const stringEnum = (value: unknown, allowed: readonly string[]): value is string =>
+  typeof value === "string" && allowed.includes(value);
+
+function nullableBoundary(value: unknown): value is Boundary | null {
+  return value === null || (record(value) &&
+    stringEnum(value.kind, ["snowflake", "time"]) && nullableString(value.value));
+}
 
 function coverage(value: unknown): value is CoverageDto {
   return record(value) && Array.isArray(value.streams) &&
     value.streams.every((stream) => record(stream) && typeof stream.stream === "string" &&
       nullableString(stream.rootExternalId) &&
-      ["not_run", "in_progress", "complete", "truncated", "failed", "recovery_required"].includes(String(stream.status)) &&
+      stringEnum(stream.status, ["not_run", "in_progress", "complete", "truncated", "failed", "recovery_required"]) &&
       Array.isArray(stream.reasons) && stream.reasons.every((reason) => record(reason) && typeof reason.code === "string") &&
       count(stream.collectedCount) && typeof stream.truncated === "boolean" &&
+      nullableString(stream.windowId) && nullableBoundary(stream.lowerBound) &&
+      nullableBoundary(stream.completedThrough) &&
       nullableString(stream.lastAttemptAt) && nullableString(stream.lastCompletedAt)) &&
     ["pendingAncestorCount", "beyondDepthCount", "unvisitedRootCount", "openAncestorLookupCount", "analysisBacklogCount"].every((key) => count(value[key])) &&
     nullableString(value.oldestAnalysisBacklogAt) &&
-    (value.jobStatus === undefined || ["running", "succeeded", "partial", "failed", "interrupted"].includes(String(value.jobStatus))) &&
+    (value.jobStatus === undefined || stringEnum(value.jobStatus, ["running", "succeeded", "partial", "failed", "interrupted"])) &&
     (value.errors === undefined || (Array.isArray(value.errors) && value.errors.every((error) => record(error) && typeof error.code === "string")));
 }
 
@@ -61,16 +70,16 @@ export const isOverview = (value: unknown): value is OverviewData =>
 
 function post(value: unknown): value is TargetPostDto {
   return record(value) && typeof value.id === "string" && typeof value.externalId === "string" &&
-    ["target", "other", "unknown"].includes(String(value.authorIdentity)) &&
-    ["available", "unavailable", "deleted", "unknown"].includes(String(value.availability)) &&
+    stringEnum(value.authorIdentity, ["target", "other", "unknown"]) &&
+    stringEnum(value.availability, ["available", "unavailable", "deleted", "unknown"]) &&
     nullableString(value.text) && nullableString(value.postedAt) &&
     strings(value.relations) && value.relations.every((relation) => ["authored", "mention", "reply", "quote"].includes(relation)) &&
     record(value.metrics) && ["likeCount", "replyCount", "quoteCount", "repostCount"].every((key) => (value.metrics as Record<string, unknown>)[key] === null || count((value.metrics as Record<string, unknown>)[key])) &&
-    Array.isArray(value.references) && value.references.every((reference) => record(reference) && typeof reference.externalId === "string" && ["replied_to", "quoted", "retweeted"].includes(String(reference.type))) &&
-    (value.attribution === undefined || ["in_focal", "pending_ancestor", "beyond_depth"].includes(String(value.attribution))) &&
+    Array.isArray(value.references) && value.references.every((reference) => record(reference) && typeof reference.externalId === "string" && stringEnum(reference.type, ["replied_to", "quoted", "retweeted"])) &&
+    (value.attribution === undefined || stringEnum(value.attribution, ["in_focal", "pending_ancestor", "beyond_depth"])) &&
     (value.effectiveAnalysis === null || (record(value.effectiveAnalysis) &&
-      ["positive", "neutral", "negative", "uncertain"].includes(String(value.effectiveAnalysis.sentiment)) &&
-      ["ok", "low_confidence", "unsupported_lang", "empty"].includes(String(value.effectiveAnalysis.validity)) &&
+      stringEnum(value.effectiveAnalysis.sentiment, ["positive", "neutral", "negative", "uncertain"]) &&
+      stringEnum(value.effectiveAnalysis.validity, ["ok", "low_confidence", "unsupported_lang", "empty"]) &&
       strings(value.effectiveAnalysis.themes) && typeof value.effectiveAnalysis.analyzerVersion === "string"));
 }
 
@@ -84,13 +93,13 @@ export const isDetail = (value: unknown): value is DetailData =>
   Array.isArray(value.thread) && value.thread.length <= 20 && value.thread.every(post) &&
   Array.isArray(value.scopedEdges) && value.scopedEdges.every((edge) => record(edge) &&
     ["fromExternalId", "toExternalId", "rootExternalId"].every((key) => typeof edge[key] === "string") &&
-    ["replied_to", "quoted"].includes(String(edge.type)) &&
-    ["in_focal", "pending_ancestor", "beyond_depth"].includes(String(edge.attribution)) &&
+    stringEnum(edge.type, ["replied_to", "quoted"]) &&
+    stringEnum(edge.attribution, ["in_focal", "pending_ancestor", "beyond_depth"]) &&
     (edge.depth === null || count(edge.depth)));
 
 export const isJob = (value: unknown): value is SyncPayload =>
   record(value) && typeof value.jobId === "string" && value.jobId.length > 0 &&
-  ["running", "succeeded", "partial", "failed", "interrupted"].includes(String(value.status));
+  stringEnum(value.status, ["running", "succeeded", "partial", "failed", "interrupted"]);
 
 export async function readApi<T>(
   path: string,
