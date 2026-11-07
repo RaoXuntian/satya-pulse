@@ -119,6 +119,24 @@ test("cursor binds filter, target, detail root and normalized dates", async () =
   await body(await h.detail(request(`${scope}&cursor=${thread.nextCursor}`), "200"), 400);
 });
 
+test("malformed cursor structure fails before composition, including Live requests", async () => {
+  let composed = 0;
+  const h = handlers({ application: () => { composed++; throw Error("not called"); } });
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const valid = { identity: "a".repeat(64), externalId: "100", postedAt: "2026-11-01T12:00:00.000Z" };
+  for (const cursor of [
+    "notjson", encode(null), encode([]), encode({}), encode({ ...valid, externalId: "0100" }),
+    encode({ ...valid, postedAt: "2026-02-29T12:00:00.000Z" }), encode({ ...valid, identity: [] }),
+    encode({ ...valid, extra: "unexpected" }),
+  ]) {
+    for (const selected of ["demo", "live"]) {
+      await body(await h.posts(request(`mode=${selected}&targetId=${targetId}&cursor=${cursor}`)), 400);
+      await body(await h.detail(request(`mode=${selected}&targetId=${targetId}&cursor=${cursor}`), "100"), 400);
+    }
+  }
+  assert.equal(composed, 0);
+});
+
 test("unknown/disabled target and absent post/job are 404, never an empty chart", async () => {
   const h = handlers();
   const other = `mode=demo&targetId=${randomUUID()}`;
@@ -140,6 +158,7 @@ test("local guard requires launcher attestation, exact origin, and rejects spoof
       { "x-forwarded-for": "1.2.3.4" }, { "x-forwarded-for": "127.0.0.1, 1.2.3.4" },
       { "x-forwarded-host": "evil.example" }, { "sec-fetch-site": "cross-site" },
       { "x-forwarded-proto": "https" },
+      { "x-forwarded-port": "4000" },
       { authorization: "Bearer SYNTHETIC_SENTINEL" }, { "x-api-key": "SYNTHETIC_SENTINEL" },
     ]) {
       const req = name === "sync" ? post(undefined, { headers }) : request(name === "targets" ? "mode=demo" : scope, { headers });
@@ -152,7 +171,7 @@ test("local guard requires launcher attestation, exact origin, and rejects spoof
   assert.equal(accesses, 0);
   const local = request("mode=demo", { headers: {
     host: "127.0.0.1:3000", "x-forwarded-host": "127.0.0.1:3000",
-    "x-forwarded-for": "127.0.0.1", "x-forwarded-proto": "http",
+    "x-forwarded-for": "127.0.0.1", "x-forwarded-proto": "http", "x-forwarded-port": "3000",
   } });
   await body(await handlers().targets(local));
 });
@@ -186,6 +205,14 @@ test("mode/environment conflicts and invalid trusted scenarios cannot construct 
   ]) {
     const value = await body(response, 400);
     assert.equal(value.mode, "live"); assert.equal(value.usedSampleData, false);
+  }
+  for (const [response, status] of [
+    [await handlers({ application }).posts(request("mode=live&targetId=invalid")), 400],
+    [await handlers({ application, environment: {} }).posts(request(`mode=live&targetId=${targetId}`)), 403],
+  ]) {
+    const value = await body(response, status);
+    assert.deepEqual(value.data.posts, []);
+    assert.equal(value.usedSampleData, false);
   }
 });
 

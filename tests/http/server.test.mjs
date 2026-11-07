@@ -97,7 +97,7 @@ test("actual production Next: same-instance routes, normal framework headers, re
   }
   for (const headers of [{ authorization: "Bearer SYNTHETIC" }, { forwarded: "for=127.0.0.1" },
     { "x-forwarded-for": "1.2.3.4" }, { "x-forwarded-host": "evil.invalid" },
-    { "x-forwarded-proto": "https" }, { origin: "http://evil.invalid" }]) {
+    { "x-forwarded-proto": "https" }, { "x-forwarded-port": "1" }, { origin: "http://evil.invalid" }]) {
     await json(await s.get("/api/targets?mode=demo", { headers }), 403);
   }
   await json(await s.sync({ headers: { origin: "http://evil.invalid", "content-type": "application/json" } }), 403);

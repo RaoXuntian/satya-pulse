@@ -59,25 +59,31 @@ export function createHttpHandlers(dependencies: HttpDependencies = {}) {
   async function handle(surface: Surface, request: Request, id?: string): Promise<Response> {
     const environment = dependencies.environment ?? process.env;
     let responseMode: Mode = "live";
+    const fail = (status: number, code: ErrorCode, extra: object = {}) =>
+      failure(responseMode, status, code, {
+        ...(responseMode === "live" ? emptyResult(surface) : {}), ...extra,
+      });
     const unexpected = (extra: object = {}) => {
       const correlationId = randomUUID();
       const metadata = { code: "unexpected_internal", correlationId, surface } as const;
       (dependencies.log ?? ((value) => console.error(JSON.stringify(value))))(metadata);
-      return failure(responseMode, 500, "unexpected_internal", { ...extra, correlationId });
+      return fail(500, "unexpected_internal", { ...extra, correlationId });
     };
     try {
       let serverMode: Mode;
       try { serverMode = readRuntimeMode(environment); }
-      catch { return failure("live", 503, "invalid_config", emptyResult(surface)); }
+      catch { return fail(503, "invalid_config"); }
       responseMode = serverMode;
       if (new URL(request.url).searchParams.get("mode") === "live") responseMode = "live";
       const authorization = authorizationRequest(request);
+      const requestUrl = new URL(authorization.url);
       const authorized = authorizeLocalDemoRequest(authorization, surface === "sync", readLocalIsolation(environment));
       if (!authorized.allowed ||
-          new URL(authorization.url).protocol !== "http:" ||
+          requestUrl.protocol !== "http:" ||
           (request.headers.has("x-forwarded-proto") && request.headers.get("x-forwarded-proto") !== "http") ||
+          (request.headers.has("x-forwarded-port") && request.headers.get("x-forwarded-port") !== (requestUrl.port || "80")) ||
           ["authorization", "proxy-authorization", "x-api-key"].some((key) => request.headers.has(key))) {
-        return failure(responseMode, 403, "unauthorized");
+        return fail(403, "unauthorized");
       }
       const allowed = surface === "sync" ? [] : surface === "targets" ? ["mode"] : [
         "mode", "targetId",
@@ -94,47 +100,47 @@ export function createHttpHandlers(dependencies: HttpDependencies = {}) {
       const filter = surface === "overview" || surface === "posts" ? filters(query) : undefined;
       const page = surface === "posts" || surface === "detail" ? pagination(query) : undefined;
       const resourceId = surface === "detail" ? externalId(id) : surface === "job" ? uuid(id) : undefined;
-      if (responseMode === "live") return failure("live", 503, "live_unavailable", emptyResult(surface));
+      if (responseMode === "live") return fail(503, "live_unavailable");
       const scenario = readDemoScenario(environment);
-      if (request.signal.aborted) return failure("demo", 400, "request_cancelled");
+      if (request.signal.aborted) return fail(400, "request_cancelled");
       const app = await (dependencies.application ?? getApplication)(scenario);
       const targets = app.listTargets();
       const target = surface === "targets" ? targets.find((value) => value.enabled)
         : targets.find((value) => value.id === targetId && value.enabled);
-      if (!target) return failure("demo", 404, "invalid_input");
+      if (!target) return fail(404, "invalid_input");
       if (surface === "targets") {
         const data: TargetsData = { targets };
         return json({ ...tags("demo"), data, coverage: app.readSnapshot(target.id).coverage });
       }
       if (surface === "sync") {
         const result = await app.runSync(target.id, { signal: request.signal });
-        if (result.kind === "busy") return failure("demo", 409, "active_lease", {
+        if (result.kind === "busy") return fail(409, "active_lease", {
           jobId: result.jobId, leaseExpiresAt: result.expiresAt,
         });
         if (result.kind === "rejected") {
           const status = result.code === "invalid_input" || result.code === "request_cancelled" ? 400
             : result.code === "unauthorized" || result.code === "unauthenticated" ? 403 : 503;
-          return failure("demo", status, result.code);
+          return fail(status, result.code);
         }
         if (result.kind === "finished") return jobResponse(app, target.id, result.job, true, unexpected);
         const job = app.readJob(result.jobId);
-        return failure("demo", 503, result.kind, {
+        return fail(503, result.kind, {
           jobId: result.jobId, ...(job ? { data: jobData(job), coverage: job.coverage ?? app.readSnapshot(target.id).coverage } : {}),
         });
       }
       if (surface === "job") {
         const job = app.readJob(resourceId!);
-        if (!job || job.orchestration?.targetId !== target.id) return failure("demo", 404, "invalid_input");
+        if (!job || job.orchestration?.targetId !== target.id) return fail(404, "invalid_input");
         return jobResponse(app, target.id, job, false, unexpected);
       }
       const snapshot = app.readSnapshot(target.id);
       if (surface === "overview") return json(readOverview(snapshot, filter!));
       if (surface === "posts") return json(readFeed(snapshot, filter!, page!));
       const detail = readDetail(snapshot, resourceId!, page!);
-      return detail ? json(detail) : failure("demo", 404, "invalid_input");
+      return detail ? json(detail) : fail(404, "invalid_input");
     } catch (error) {
-      if (error instanceof HttpInputError || error instanceof QueryValidationError) return failure(responseMode, 400, "invalid_input");
-      if (error instanceof HttpConfigurationError) return failure(responseMode, 503, "invalid_config");
+      if (error instanceof HttpInputError || error instanceof QueryValidationError) return fail(400, "invalid_input");
+      if (error instanceof HttpConfigurationError) return fail(503, "invalid_config");
       return unexpected();
     }
   }

@@ -61,7 +61,21 @@ export function pagination(query: URLSearchParams): PageRequestDto {
   const size = query.get("pageSize") ?? "20";
   if (!/^(?:[1-9]|1\d|20)$/u.test(size)) invalid();
   const cursor = query.get("cursor");
-  if (cursor !== null && (cursor.length > 2048 || !/^[A-Za-z0-9_-]+$/u.test(cursor))) invalid();
+  if (cursor !== null) {
+    if (cursor.length > 2048 || !/^[A-Za-z0-9_-]+$/u.test(cursor)) invalid();
+    let decoded: unknown;
+    try { decoded = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(cursor, "base64url"))); }
+    catch { invalid(); }
+    if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) invalid();
+    const fields = decoded as Record<string, unknown>;
+    if (Object.keys(fields).length !== 3 ||
+        typeof fields.identity !== "string" || !/^[0-9a-f]{64}$/u.test(fields.identity)) invalid();
+    externalId(fields.externalId);
+    if (fields.postedAt !== null) {
+      if (typeof fields.postedAt !== "string" || !fields.postedAt.includes("T")) invalid();
+      utcDate(fields.postedAt, false);
+    }
+  }
   return { pageSize: Number(size), cursor };
 }
 

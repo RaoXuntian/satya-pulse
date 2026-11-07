@@ -5,7 +5,7 @@
 - Exact input: `ee6fad1d38ad864a438e1bb46d1fc32806b61a64`, accepted ST-12/13/14
   and ST-16 on `copilot/demo-services`.
 - Worktree `files/st15`, branch `copilot/st-15-http-routes`; one Draft PR to
-  `copilot/demo-services`. No PR template exists in this revision.
+  `copilot/demo-services`, Draft PR **#25**. No PR template exists in this revision.
 - Copilot only, no nested agents. Requested xhigh reasoning applied to the
   cross-bundle instance, mode, authorization, lease and failure boundaries.
   No independently verifiable model-setting change is claimed.
@@ -64,8 +64,9 @@ Live on a Demo server is also Live 503. Invalid server mode returns Live-tagged
   version/variant. Target must be known and enabled; job must belong to it.
   External IDs are canonical nonnegative decimal strings, at most 20 digits.
 - Page size defaults to 20 and must be an integer 1–20 with canonical syntax.
-  Opaque cursors are at most 2048 base64url characters; the existing query layer
-  validates structure and mode/target/filter/detail-root binding.
+  Opaque cursors are at most 2048 base64url characters; transport checks UTF-8,
+  JSON shape, hash/ID/date fields before composition, including Live requests.
+  The existing query layer validates mode/target/filter/detail-root binding.
 - Filter values are the exact shared FeedFilter union; relation is `authored`,
   `mention`, `replied_to`, `quoted`; sentiment is `positive`, `neutral`,
   `negative`, `uncertain`.
@@ -159,12 +160,12 @@ README contains exact curl examples and job-read URL.
 - First implementation typecheck found the internal job field `id` and narrowing
   mistakes; fixed before successful reruns.
 - First unit run: 11/12; fixed a test expecting the controller's signal identity
-  instead of Request's derived signal. Expanded final route suite: **15/15**.
+  instead of Request's derived signal. Expanded final route suite: **16/16**.
 - First actual HTTP run caught Next URL normalization causing 403s; native URL
   handling corrected it without changing ST-14 guard. Final actual production
   HTTP suite: **11/11**, including nested cases. Tests own ephemeral loopback
   ports and terminate all spawned servers.
-- `npm run test:http`: **15 unit + 11 actual HTTP passed**, production build
+- `npm run test:http`: **16 unit + 11 actual HTTP passed**, production build
   passed. Checks actual separate bundles, stable internal IDs, post-sync target
   identity/new root, consistent persisted coverage, both localhost forms,
   strict exact Origin, spoofed/missing isolation, methods, partial/Live/config.
@@ -180,7 +181,7 @@ README contains exact curl examples and job-read URL.
 - First unconstrained aggregate run: **360/361**, inherited catch-up wall-time
   budget test lost its time slice under parallel compiler load. Isolated
   `npm run test:catch-up`: **43/43**. Retained all tests/assertions and set
-  aggregate file concurrency to one. Final `npm test`: **361/361 unit**, then
+  aggregate file concurrency to one. Final `npm test`: **362/362 unit**, then
   production build and **11/11 actual HTTP** passed.
 - Final `npm run typecheck` and `git diff --check`: passed.
 - `test:http` and `test:http:server` added; all prior selectors retained.
@@ -190,3 +191,24 @@ No PostgreSQL modules changed or new PG acceptance is claimed. Parent-provided
 100/100 real-PG baseline remains input evidence, not a rerun here. ST-17 still
 owns the full real-browser scenario/A01–A63 matrix and cross-module acceptance.
 E1/E2/E4, P11/E5, Q2, Live acceptance and publication remain unapproved.
+
+## Same-PR hardening and review state
+
+Initial implementation was pushed as
+`80f67b1a53fe6bc13e19675a4982688a0c3fbc0a`. Requested Copilot review through the
+requested-reviewers API at **2026-11-07 16:38:20Z**; timeline confirmed
+`copilot_work_started` at **16:38:45Z**. Full review bodies (including folded
+sections), inline comments and issue comments were fetched; none had returned
+at the last check. This is **pending**, not approval. No bounded review-wait
+loop or extra PR was started.
+
+Direct follow-up found malformed opaque cursor JSON reached composition before
+the shared query could reject it. A new targeted regression failed (500 instead
+of 400 with a faulting provider); transport shape validation now rejects it
+before any provider access and before Live's unavailable response. Shared query
+binding remains authoritative. Also reject spoofed forwarded ports and keep
+endpoint collections explicitly empty on every Live failure, including 400/403.
+
+Post-hardening validation: focused routes **16/16**, complete aggregate
+**362/362**, production HTTP **11/11**, typecheck/build passed, and complete
+browser suite **58/58**. No inherited assertion was removed or weakened.
