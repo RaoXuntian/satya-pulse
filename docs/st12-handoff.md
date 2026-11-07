@@ -268,11 +268,11 @@ rotate only while positive attempt slots/resources exist before expiry.
 After implementation (2026-11-07), all zero skipped/cancelled:
 
 ```text
-npm run test:orchestration    38/38
+npm run test:orchestration    39/39
 npm run test:revisit:postgres 11/11, PostgreSQL 17.11
 npm run test:collection      54/54
 npm run test:sync            24/24
-npm test                    345/345 (307 accepted + 38 ST12)
+npm test                    346/346 (307 accepted + 39 ST12)
 npm run test:postgres        100/100 (89 accepted + 11 ST12)
 npm run typecheck            pass
 npm run build                pass, Next.js 16.4.5 production build
@@ -331,15 +331,27 @@ sections and all five full inline comments, against
 
 Before these five fixes, their five targeted Demo regressions all failed and
 the real PG unattempted-settlement regression failed. After correction all
-38 targeted Demo and 11 real PG tests pass, followed by the full **345/345** and
+39 targeted Demo and 11 real PG tests pass, followed by the full **346/346** and
 **100/100** runs plus typecheck/build above. Assertions were not weakened.
 
 Independent admission tightening additionally ensures a root merely considered
 before failed HTTP admission does not consume an attempt sequence. Both stores
 roll back a guard failure after actual staged sequence writes. A delayed hook
 with monotonic expiry/wall rollback emits zero adapter requests.
+The final composition also preserves receiver binding for injected wall and
+monotonic clock methods; its executable application regression is included in
+the final totals.
 
-All corrections remain on the original branch and Draft PR. Additional external
-review may be requested after push, but is not treated as an approval or a reason
-to wait indefinitely. No unresolved correctness finding from the returned
-review is knowingly left open in the implementation.
+The five review corrections were committed/pushed as
+**`3ea1eb424b25f98c2eb6468f9c2707ea73d4e3d7`**. Replied to all five inline
+findings with the fix and failing-before/passing-after evidence. Follow-up
+Copilot review was requested through the API at **16:17:11Z**, with work started
+at **16:17:39Z**. The bounded follow-up check returned no additional substantive
+Copilot review or new findings; the five empty review records associated with
+our inline replies contain no review conclusion. Follow-up remains pending,
+not approved. The later clock-binding regression and final handoff stay on the
+same branch/PR.
+
+All corrections remain on the original branch and Draft PR; no extra PR, merge
+or deployment. Do not wait indefinitely for extra review rounds. No unresolved
+correctness finding from the returned review is knowingly left in the code.

@@ -217,7 +217,7 @@ export class DemoSyncRunner {
         });
         await persist(workDeadline);
         const analysisOptions: CatchUpOptions = {
-          store: new DemoAnalysisStore(lease, this.clocks.wallNow), budget, token, targetId,
+          store: new DemoAnalysisStore(lease, () => this.clocks.wallNow()), budget, token, targetId,
           clocks: this.clocks, analyze: this.options.analyze,
         };
         const recordAnalysis = (outcome: Awaited<ReturnType<typeof runInitialAnalysis>>) => {

@@ -696,3 +696,16 @@ test("finish metadata is copied, preserves collector extensions, and cannot modi
   assert.equal((await h.lease.finishJob(h.token, "failed", coverage, { extensions: { orchestration: { targetId } } })).kind, "lease_lost");
   assert.deepEqual(h.store.snapshot(), snapshot);
 });
+
+test("application preserves receiver binding for injected wall and monotonic clock methods", async () => {
+  const c = {
+    wall: Date.parse("2026-11-08T00:00:00Z"), mono: 0,
+    wallNow() { return this.wall; },
+    monotonicNow() { return this.mono; },
+  };
+  const app = createDemoApplication({ clocks: c });
+  await app.initialize();
+  const result = await app.runSync();
+  assert.equal(result.kind, "finished");
+  assert.equal(result.job.status, "succeeded");
+});

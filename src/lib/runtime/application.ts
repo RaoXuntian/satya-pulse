@@ -28,7 +28,7 @@ export function createDemoApplication(options: DemoApplicationOptions = {}) {
   const adapter = createXAdapter({
     mode: "demo", transport: fixture.transport, endpointRequestCapMs: 2000,
     clock: {
-      now: clocks.wallNow, monotonicNow: clocks.monotonicNow,
+      now: () => clocks.wallNow(), monotonicNow: () => clocks.monotonicNow(),
       schedule(callback, ms) { const timer = setTimeout(callback, ms); return () => clearTimeout(timer); },
     },
     rootRelations(targetExternalId, rootExternalId) {
