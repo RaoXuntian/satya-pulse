@@ -107,7 +107,10 @@ parents, depth limits, manual sync/job recovery, local fonts, keyboard navigatio
 mobile layouts, and fail-closed Live. Fixtures are precomputed shared DTOs, not a
 second classification/statistics engine. `tests/ui/http.spec.ts` additionally
 loads all four pages and runs/rechecks a job through the actual API, without
-interception. Mock success is not evidence that the
+interception. Its manual-sync success case starts a fresh owned server using
+ST-17's test-only frozen clock; it does not depend on host scheduling fitting
+the production 20ms analysis budget. The two 200-character search-boundary
+cases still use the ordinary built server. Mock success is not evidence that the
 real HTTP/query/sync integration works. See `docs/st16-handoff.md` for consumer
 contracts. ST-17's additional browser matrix uses the actual built product APIs,
 runtime, fixture X adapter and UI, without intercepting responses.
@@ -118,7 +121,8 @@ runtime, fixture X adapter and UI, without intercepting responses.
 npm run verify:demo
 ```
 
-Requires the locked npm dependencies, local Docker and worktree-local Chromium.
+Requires Linux, Python 3 (standard library only), the locked npm dependencies,
+local Docker and worktree-local Chromium.
 If Chromium is missing, install it with the browser command above, then rerun.
 The runner executes typecheck, all unit and cross-module assertions, the quality
 harness and offline evidence-gate tests, **one** production build, actual HTTP,
@@ -134,14 +138,19 @@ commands. `npm run test:matrix` checks IDs, declarations and command membership,
 **not** execution. Only `verify:demo` accepts matching executed passing tests,
 with zero failures/skips/flaky retries and unchanged source/build identities.
 Every nonignored input is fingerprinted, including Markdown labeling guides and
-JSON evidence/policy. Identity is rechecked after every stage, including the last. Owned POSIX process
-groups receive graceful, bounded shutdown followed by awaited force termination
-when necessary; the verification lock remains held until cleanup is verified.
+JSON evidence/policy. Identity is rechecked after every stage, including the last.
+A test-only Linux
+subreaper establishes kernel ownership before launching a stage/server, so even
+detached descendants with independent stdio remain owned after launcher exit.
+Owned groups receive graceful, bounded shutdown followed by awaited force
+termination and reaping when necessary; the verification lock remains held until
+cleanup is verified. No process-name matching or ambient-group cleanup is used.
 Machine evidence lives under ignored `.test-build/acceptance/`; `latest.json`
 points to the latest attempt, including failures. See `docs/st17-handoff.md`.
 
-The new browser success scenarios use a **test-only injected synthetic clock**;
-they are not host measurements. Explicit deadline, error, partial, truncation,
+The new browser success scenarios and inherited actual manual-sync smoke use a
+**test-only injected synthetic clock**; they are not host measurements.
+Explicit deadline, error, partial, truncation,
 empty/loading and Live-fail-closed cases remain separate. The trusted preload
 reuses the existing process provider and constructor allowlist, not an HTTP
 scenario/budget override or fabricated response DTO. Production timing limits

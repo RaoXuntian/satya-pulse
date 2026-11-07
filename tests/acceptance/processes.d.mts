@@ -1,5 +1,6 @@
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 export interface OwnedProcess {
+  /** Supervisor stdio/signal handle; completed reports the launched command's exit. */
   child: ChildProcess;
   completed: Promise<{ exitCode: number | null; signal: NodeJS.Signals | null; error?: Error }>;
   stop(options?: { graceMs?: number; killMs?: number }): Promise<{ escalated: boolean; groups: number[] }>;

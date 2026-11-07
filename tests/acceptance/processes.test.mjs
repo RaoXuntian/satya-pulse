@@ -5,9 +5,10 @@ import path from "node:path";
 import test from "node:test";
 import { spawnOwned, runBoundStage } from "./processes.mjs";
 
-async function fixture(t, nested = false, graceful = false) {
+async function fixture(t, nested = false, graceful = false, independent = false) {
   const owned = spawnOwned(process.execPath, ["tests/acceptance/process-fixture.cjs",
-    nested ? "nested" : "parent", graceful ? "graceful" : "ignore"], { stdio: ["ignore", "pipe", "pipe"] });
+    independent ? "orphan-detached" : nested ? "nested" : "parent", graceful ? "graceful" : "ignore"],
+  { stdio: ["ignore", "pipe", "pipe"] });
   t.after(() => owned.stop({ graceMs: 100 }));
   let output = "";
   const ready = await new Promise((resolve, reject) => {
@@ -79,4 +80,14 @@ test("ST17 review: graceful group termination permits cleanup hooks without forc
   assert.equal(result.escalated, false);
   assert.match(output(), /LEAF_SIGTERM/);
   await assert.rejects(fetch(url), /fetch failed/);
+});
+
+test("ST17 review: detached independent-stdio server remains owned after its launcher has exited", async (t) => {
+  const { owned, url } = await fixture(t, true, false, true);
+  assert.equal((await owned.completed).exitCode, 0, "launcher has already exited, not merely received a signal");
+  assert.equal((await fetch(url)).status, 200, "detached server survives without inherited stdio or launcher ancestry");
+  const result = await owned.stop({ graceMs: 100 });
+  assert.equal(result.escalated, true, "the SIGTERM-ignoring orphan must be found and killed");
+  await assert.rejects(fetch(url), /fetch failed/);
+  assert.deepEqual(await owned.stop(), result);
 });

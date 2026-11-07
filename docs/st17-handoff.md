@@ -12,7 +12,117 @@
   module boundaries. No independently verifiable model-setting switch is exposed.
 - No production implementation, deadline, budget, identity rule, provider,
   launcher, migration, or shared DTO was changed. No inherited test was removed
-  or weakened. No dependency was added.
+  or weakened. No npm dependency was added. The latest process-ownership
+  follow-up requires Linux and existing Python 3 standard-library support.
+
+## Final integration follow-up: deterministic UI and orphan ownership
+
+The parent reported an honest `partial` / `deadline_exceeded` in the inherited
+manual-sync smoke on candidate `959d6c0`, with correct 9/3/1 counts. Its failed
+artifact is `.test-build/acceptance/4800d902-08ce-42ae-a16d-381d3d9ee0ef` in the
+parent worktree; it was not copied or reclassified as passed here.
+
+`tests/ui/http.spec.ts` now starts the inherited manual-sync success case with
+the existing `tests/acceptance/browser/fixtures.ts` / `runtime-preload.cjs`.
+Its actual four pages, application, adapter, HTTP and persisted-job GET remain
+authoritative, without intercepts. Strict UI/API `succeeded` assertions remain;
+both sync responses additionally assert mode, `usedSampleData`, and the same
+persisted job ID. Only this inherited success case gains the frozen test clock;
+the two 200-character search cases retain the ordinary built server. The 57
+mocked regressions and explicit deadline/partial matrix cases are unchanged.
+This proves synthetic integration, **not host performance**.
+
+The full text of aggregate review comment **4503195924** was also read. A
+shutdown-time process scan cannot retain a detached orphan with independent
+stdio. `process-supervisor.py` now establishes Linux `PR_SET_CHILD_SUBREAPER`
+**before launching any command**, retaining kernel ownership across launcher
+exit, reparenting and `setsid`. The supervisor stays alive until owned descendants
+are gracefully stopped or force-stopped and reaped. It inspects only its own
+descendant IDs (including children of non-main threads), never process names or
+ambient groups. Controller-channel loss also initiates cleanup. Startup/cleanup
+failures remain fail-closed. Python 3.12.3 was already available; no installation
+or production change was made.
+
+Exact new regression in `tests/acceptance/processes.test.mjs`:
+`ST17 review: detached independent-stdio server remains owned after its launcher has exited`.
+It awaits actual launcher exit, verifies the detached HTTP leaf remains
+responsive with no inherited stdio, then proves force cleanup and idempotent
+awaited shutdown. All four prior process regressions remain intact.
+
+### Executed follow-up validation
+
+On the final follow-up executable tree:
+
+| Command | Actual result |
+|---|---:|
+| `npm run typecheck` | passed |
+| `npm run test:acceptance` | **20/20**, including all **5/5** real-process regressions |
+| `npm run test:ui -- tests/ui/http.spec.ts --workers=1 --reporter=list,json` | **3/3** |
+| `npm run test:ui -- --workers=1 --reporter=list,json` | **60/60** |
+| `npm run test:ui:acceptance -- --workers=1 --reporter=list,json` | **14/14** |
+| `git diff --check` | passed |
+
+Final browser runs: **2026-11-07 18:31:43Z–18:33:40Z**; zero failures, skips,
+flaky results or retries. Shared-port runs used
+`flock /root/.copilot/session-state/7fdca0d8a5f74646b2f77d6b9ac2d6b0/files/ui-ports.lock`.
+The matrix uses independent dynamic ports. An earlier explicit three-repeat
+focused run also passed **9/9**, before the orphan-supervisor follow-up.
+
+Machine reports are under ignored `.test-build/st17-ui-clock-followup/`:
+
+- `focused-final.json`: SHA-256 `8283c6dfca7145e09e2f6aa2ef134bccb9791ed63d65e08a54c8a297af6cf240`
+- `ui.json`: SHA-256 `6b61310ff5176bd4f5b2978ac5031efd7b7863e2b26923a032d60c64c0a55411`
+- `browser.json`: SHA-256 `beaa761cd88fc16d6f865a233337c8ca67d88205d9a37e788ec58e5d546af120`
+- Executable source hash: `f59de852ed636a6e49567e30ea04ade9c3f5f74b3dfe0eaa12a0af468e4d8e2b`
+- Reused unchanged production build: `qgIcX9ar1Jn6DNYKNTh-4`.
+
+An additional complete-verifier attempt failed, and is **not** claimed green:
+`.test-build/acceptance/7d340392-832c-4314-b0fb-520333b98845/evidence.json`.
+Typecheck passed; units were **372/373**. The unchanged ST11 test
+`default per-job cap is 200 successful computations across initial/tail; failures do not spend it`
+observed `167 !== 200`. Its isolated unchanged rerun passed **1/1**. No ST11
+assertion or budget was changed. A subsequent browser bootstrap failure exposed
+Playwright's CommonJS transform of `import.meta`; the supervisor path now uses
+the required worktree cwd, and the final full browser runs above passed.
+That failed attempt remains failed. The subsequent clean committed ST17-only
+pipeline below passed; the parent still owns the expanded ST18/ST19/ST20
+aggregate rerun. When integrating the one new process regression, preserve
+the parent's additional integration tests/minimum instead of replacing their
+selector with this branch's ST17-only minimum of 20. No
+`tests/ui/theme-route.spec.ts` or other owner worktree was edited.
+
+### Subsequent clean committed full ST17 pipeline
+
+Ran `flock /root/.copilot/session-state/7fdca0d8a5f74646b2f77d6b9ac2d6b0/files/ui-ports.lock npm run verify:demo`
+on clean head **`99260dc0df0fe03e4f0f3607edc60726a8113e1c`**, **dirty=false**,
+**2026-11-07 18:36:17.195Z–18:39:58.716Z**:
+
+| Stage | Actual result |
+|---|---:|
+| Typecheck / fresh production build | both passed |
+| Unit | **373/373** |
+| Integration / registry / processes | **20/20**, including all **5/5** process regressions |
+| Actual HTTP | **12/12** |
+| Real PostgreSQL | **100/100** |
+| Inherited UI | **60/60** |
+| Actual-API browser matrix | **14/14** |
+| Executed obligations | **63/63** |
+
+**579/579 tests**, zero failures/cancelled/skipped/todo/flaky; no retries.
+Real backend termination and worker SIGKILL ran; all six owned PG
+containers/volumes recorded cleanup. The verification lock was removed only
+after awaited process cleanup. This independently covers the new supervisor
+around every verifier stage, not just direct fixture use.
+
+- Evidence: `.test-build/acceptance/7ff6f4f1-080c-41e3-a235-53213e912b7f/evidence.json`
+- Artifact SHA-256: `baf920f21b0cd1cbeb615fdd9d463a1159307274400571b91eef74616f5ea266`
+- Source SHA-256: `f59de852ed636a6e49567e30ea04ade9c3f5f74b3dfe0eaa12a0af468e4d8e2b`
+- Whole-tree SHA-256: `12466c85ce1b569beedc1c1d7d0846341b24d251758497bd80035c9852a7daec`
+- Fresh build ID: `YHfLkO2HUVEZfUi0-3xKX`.
+
+The final evidence-index update changes only Markdown, not that verified
+executable tree. This is synthetic acceptance, not independent quality, host,
+Live, publication or CI acceptance.
 
 ## Delivered paths and interfaces
 
@@ -27,7 +137,7 @@
   cross-layer/gate cases through real runner, fences, queries and HTTP handlers.
   `registry.test.mjs`: five negative/positive validator regressions.
 - `tests/acceptance/processes.mjs`, `processes.d.mts`, `process-fixture.cjs`,
-  `processes.test.mjs`: shared owned-process shutdown and four real subprocess/
+  `processes.test.mjs`: shared owned-process shutdown and five real subprocess/
   HTTP regressions for the returned review findings.
 - `tests/acceptance/browser/{fixtures.ts,matrix.spec.ts}`,
   `runtime-preload.cjs`, `playwright.acceptance.config.ts`: fourteen additional
@@ -81,9 +191,9 @@ resume, both identity enrichment outcomes, bounded Feed and Detail backlog pages
 (20 rows, disjoint next-page IDs) and an explicit deadline failure. Mode banners
 and `usedSampleData` are asserted, not inferred.
 
-## Executed full pipeline
+## Earlier executed full pipeline (before the final integration follow-up)
 
-**Final corrected run: 2026-11-07 17:45:10.098Z–17:48:13.068Z**:
+**Review-fix tree later committed as `ef7139f`: 2026-11-07 17:45:10.098Z–17:48:13.068Z**:
 
 | Required command | Actual result |
 |---|---:|
@@ -178,6 +288,24 @@ fixed on the same branch without production changes:
 
 `ST17 review: graceful group termination permits cleanup hooks without force killing`
 also verifies graceful cleanup rather than unconditional force termination.
-These four real-process regressions passed in the full pipeline. No review
-approval or subsequent rereview is claimed; delivery does not wait indefinitely
-for another review.
+These four real-process regressions passed in the earlier full pipeline. That
+delivery did not claim approval or a subsequent rereview.
+
+### Follow-up review disposition
+
+Fresh Copilot review was requested on original PR26 at **18:35:13Z**, started
+at **18:35:38Z**, and returned as **5814352576**, `COMMENTED`, at **18:40:31Z**
+on `99260dc0df0fe03e4f0f3607edc60726a8113e1c`. Its full body, both folded
+sections and linked inline findings were read. It said **“Needs a closer look”**:
+the committed handoff available to review lacked a successful complete verifier
+run of the new Linux subreaper through real Next/PostgreSQL. It carried forward
+**4503032645** and **4503032663**, marked **4503032635** resolved, and added
+**no new inline comments**.
+
+The clean committed **579/579 + 63/63** run above supplies precisely that
+missing evidence on the reviewed executable tree, including real PG crashes,
+all 74 browser cases and all five process regressions. The initial focused-only
+handoff is superseded by this committed full-run index; both carried-forward
+threads receive the exact source/artifact binding. No approval or additional
+review is claimed, and no repeated-review wait is needed. The parent owns the
+separate aggregate thread **4503195924** and final expanded integration.
