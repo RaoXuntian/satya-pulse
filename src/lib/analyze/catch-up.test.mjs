@@ -3,7 +3,7 @@ import test from "node:test";
 import {
   DemoAnalysisStore, DemoLeaseStore, SyncBudget, createDemoStore, createDemoSyncConfig,
   needsAnalysis, runInitialAnalysis, runTailAnalysis, analyze, ANALYZER_VERSION, metadataKey,
-  readOverview, readFeed, RECENT_ANALYSIS_ERRORS,
+  readOverview, readFeed, RECENT_ANALYSIS_ERRORS, analysisRows,
 } from "./testing/compiled.mjs";
 import { clock, smallConfig, coverage, targetId, post } from "../sync/testing/fixtures.mjs";
 
@@ -15,7 +15,7 @@ const value = (result) => { assert.equal(result.kind, "committed"); return resul
 const future = (s) => new Date(s.clocks.wallNow() + 500).toISOString();
 const attemptRows = (s) => s.content.snapshot().metadata.analysisAttempts.map(([, row]) => row);
 
-async function setup({ posts = [synthetic("100")], config: overrides = {}, backlog, due = 1 } = {}) {
+async function setup({ posts = [synthetic("100")], config: overrides = {}, backlog, due = 1, signal } = {}) {
   const clocks = clock();
   const config = createDemoSyncConfig({ ...smallConfig, ...overrides });
   const content = createDemoStore();
@@ -32,7 +32,7 @@ async function setup({ posts = [synthetic("100")], config: overrides = {}, backl
   const token = (await lease.beginJob(config, "demo")).token;
   const budget = new SyncBudget({
     config, token, clocks, startedAt: clocks.iso(), startedMonotonicMs: startMono,
-    dueRootCount: due, hasAnalysisBacklog: backlog ?? posts.length > 0, verifiedHostDeadline: null,
+    dueRootCount: due, hasAnalysisBacklog: backlog ?? posts.length > 0, verifiedHostDeadline: null, signal,
     verifyLease: (...args) => lease.checkLease(...args),
   });
   return { content, store, lease, clocks, config, token, budget, targetId };
@@ -545,4 +545,145 @@ test("cancellation during CPU rejects late output, audits only the sanitized err
   assert.equal(result.collectionReady, false);
   assert.equal(result.persisted, 0);
   assert.equal(attemptRows(s)[0].errorCode, "request_cancelled");
+});
+
+test("PR22 eligibility indexes analysis inputs with linear reads, including an empty backlog", async () => {
+  const s = await setup({ posts: Array.from({ length: 256 }, (_, n) => synthetic(String(n + 1))) });
+  const snapshot = s.content.snapshot();
+  for (const oldVersion of [false, true]) {
+    let reads = 0;
+    const analyses = snapshot.storedPosts.map((saved, index) => ({
+      ...analysis(saved.value.text), textHash: saved.textHash,
+      analyzerVersion: oldVersion && index % 2 === 0 ? "old" : ANALYZER_VERSION,
+      get postExternalId() { reads++; return saved.value.externalId; },
+    }));
+    const eligible = analysisRows({ ...snapshot, analyses }, targetId, ANALYZER_VERSION);
+    assert.equal(eligible.length, oldVersion ? 128 : 0);
+    assert.ok(reads <= analyses.length * 3, `expected linear indexed reads; got ${reads} for ${analyses.length} inputs`);
+  }
+});
+
+test("PR22 mixed dated/undated Demo cursor preserves null source times, numeric order and wrap", async () => {
+  const s = await setup({ posts: [
+    synthetic("100", { postedAt: "2026-01-02T00:00:00Z" }),
+    synthetic("99"), synthetic("10", { postedAt: null }), synthetic("2", { postedAt: null }),
+  ] });
+  const before = await inspect(s);
+  assert.equal(before.count, 4);
+  assert.equal(before.undatedCount, 2);
+  assert.equal(before.oldestPostedAt, "2026-01-01T00:00:00Z");
+  const selected = [];
+  for (const id of ["99", "100", "2", "10", "99"]) {
+    const item = await advance(s);
+    assert.equal(item.cursorRecovered, false);
+    assert.equal(item.candidate.postExternalId, id);
+    const expectedTime = ["2", "10"].includes(id) ? null : synthetic(id,
+      id === "100" ? { postedAt: "2026-01-02T00:00:00Z" } : {}).postedAt;
+    assert.equal(item.candidate.postedAt, expectedTime);
+    assert.equal(new Map(s.content.snapshot().metadata.analysisCursors).get(targetId).postedAt, expectedTime);
+    selected.push(item.candidate);
+    s.store = new DemoAnalysisStore(s.lease, s.clocks.wallNow);
+  }
+  await complete(s, selected[0]); await complete(s, selected[1]);
+  const undatedOnly = await inspect(s);
+  assert.equal(undatedOnly.count, 2);
+  assert.equal(undatedOnly.undatedCount, 2);
+  assert.equal(undatedOnly.oldestPostedAt, null);
+  assert.equal(undatedOnly.oldestAgeMs, null);
+  await complete(s, selected[2]); await complete(s, selected[3]);
+  assert.equal((await inspect(s)).count, 0);
+  assert.equal(s.content.snapshot().posts.filter((p) => p.postedAt === null).length, 2);
+  assert.deepEqual(new Map(s.content.snapshot().metadata.jobs).get(s.token.jobId).errors, []);
+});
+
+test("PR22 initial helper drains valid undated Demo bodies without fabricating a timestamp", async () => {
+  const s = await setup({ posts: [synthetic("99"), synthetic("100", { postedAt: null })] });
+  const result = await runInitialAnalysis(s);
+  assert.equal(result.persisted, 2);
+  assert.equal(result.reason, "drained");
+  assert.equal(result.collectionReady, true);
+  assert.equal(s.content.snapshot().posts.find((p) => p.externalId === "100").postedAt, null);
+});
+
+for (const hasBacklog of [false, true]) {
+  test(`PR22 fallback inspection uses initial slice deadline (backlog=${hasBacklog})`, async () => {
+    const s = await setup({ posts: hasBacklog ? [synthetic("100")] : [], config: { t11: {
+      perAnalysisBudgetMs: 150, commitGuardMs: 20, requestCapMs: smallConfig.t11.requestCapMs,
+    } } });
+    const inspect = s.store.inspect.bind(s.store);
+    let receivedDeadline;
+    s.store.inspect = async (token, deadline, target) => {
+      receivedDeadline = deadline;
+      s.clocks.advance(161);
+      return inspect(token, deadline, target);
+    };
+    const start = s.clocks.wallNow();
+    const result = await runInitialAnalysis(s);
+    assert.equal(receivedDeadline, new Date(start + 160).toISOString());
+    assert.equal(result.reason, "deadline_exceeded");
+    assert.equal(result.collectionReady, false);
+    assert.equal(result.scheduled, 0);
+    assert.equal(attemptRows(s).length, 0);
+  });
+}
+
+for (const cancellation of ["cancel", "external"]) {
+  test(`PR22 pre-${cancellation} blocks initial/tail storage and all collection transition`, async () => {
+    for (const phase of ["initial", "tail"]) {
+      const controller = new AbortController();
+      const s = await setup({ signal: controller.signal });
+      if (phase === "tail") {
+        await runInitialAnalysis(s);
+        s.budget.finishDiscovery(); s.budget.finishCollection();
+      }
+      if (cancellation === "cancel") s.budget.cancel(); else controller.abort();
+      let storageCalls = 0;
+      s.store.inspect = async () => { storageCalls++; throw new Error("must_not_inspect"); };
+      s.store.advance = async () => { storageCalls++; throw new Error("must_not_advance"); };
+      const result = await (phase === "initial" ? runInitialAnalysis(s) : runTailAnalysis(s));
+      assert.equal(result.reason, "cancelled");
+      assert.deepEqual(result.errors.map((row) => row.code), ["request_cancelled"]);
+      assert.equal(result.collectionReady, false);
+      assert.equal(storageCalls, 0);
+      assert.equal((await s.budget.snapshot(s.token)).discovery.remainingHttpAttempts, 0);
+    }
+  });
+
+  test(`PR22 ${cancellation} during fallback inspection blocks drained and no-time transitions`, async () => {
+    for (const hasBacklog of [false, true]) {
+      const controller = new AbortController();
+      const s = await setup({
+        posts: hasBacklog ? [synthetic("100")] : [], signal: controller.signal,
+        config: { t11: {
+          perAnalysisBudgetMs: 150, commitGuardMs: 20, requestCapMs: smallConfig.t11.requestCapMs,
+        } },
+      });
+      const inspect = s.store.inspect.bind(s.store);
+      s.store.inspect = async (...args) => {
+        const observed = await inspect(...args);
+        if (cancellation === "cancel") s.budget.cancel(); else controller.abort();
+        return observed;
+      };
+      const result = await runInitialAnalysis(s);
+      assert.equal(result.reason, "cancelled");
+      assert.equal(result.collectionReady, false);
+      assert.deepEqual(result.errors.map((row) => row.code).filter((code) => code !== "analysis_backlog"), ["request_cancelled"]);
+      assert.equal((await s.budget.snapshot(s.token)).discovery.remainingHttpAttempts, 0);
+    }
+  });
+}
+
+test("PR22 abort during budget snapshot or failed inspection remains cancellation, not storage/no-time", async () => {
+  for (const seam of ["snapshot", "inspect"]) {
+    const controller = new AbortController();
+    const s = await setup({ posts: [], signal: controller.signal });
+    if (seam === "snapshot") {
+      const snapshot = s.budget.snapshot.bind(s.budget);
+      s.budget.snapshot = async (...args) => { const result = await snapshot(...args); controller.abort(); return result; };
+    } else s.store.inspect = async () => { controller.abort(); throw new Error("synthetic_failed_inspection"); };
+    const result = await runInitialAnalysis(s);
+    assert.equal(result.reason, "cancelled");
+    assert.equal(result.collectionReady, false);
+    assert.deepEqual(result.errors.map((row) => row.code), ["request_cancelled"]);
+  }
 });

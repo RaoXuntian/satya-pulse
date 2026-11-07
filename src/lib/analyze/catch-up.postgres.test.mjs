@@ -3,12 +3,13 @@ import { fork } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import test, { after, before, beforeEach } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { createIsolatedPostgres } from "../db/testing/postgres-cluster.mjs";
 import {
   root, build, PostgresLeaseStore, PostgresAnalysisStore, createDemoSyncConfig, inTransaction,
   SyncBudget, runInitialAnalysis, analyze, ANALYZER_VERSION,
 } from "./testing/compiled.mjs";
-import { targetId, coverage, page, post } from "../sync/testing/fixtures.mjs";
+import { targetId, coverage, page, post, smallConfig } from "../sync/testing/fixtures.mjs";
 
 const limits = {
   lockTimeoutMs: 1_000, statementTimeoutMs: 1_500, idleInTransactionTimeoutMs: 1_500,
@@ -33,6 +34,7 @@ before(async () => {
 });
 after(async () => { await cluster?.dispose(); });
 beforeEach(async () => {
+  store = new PostgresAnalysisStore(lease);
   await pool.query("TRUNCATE watch_targets,posts,sync_jobs,sync_lease CASCADE");
   await pool.query("INSERT INTO sync_lease (singleton) VALUES (true)");
   await pool.query(
@@ -41,9 +43,11 @@ beforeEach(async () => {
   token = (await lease.beginJob(config, "demo")).token;
 });
 
-async function seed(ids = ["99", "100"]) {
+async function seed(ids = ["99", "100"], overrides = {}) {
   const plan = {
-    ...page(), posts: ids.map((externalId) => post({ externalId, authorExternalId: "600", text: "Synthetic good example" })),
+    ...page(), posts: ids.map((externalId) => post({
+      externalId, authorExternalId: "600", text: "Synthetic good example", ...overrides[externalId],
+    })),
     targetLinks: ids.map((postExternalId) => ({ targetId, postExternalId, relations: ["mention"], discoveredVia: "mentions" })),
     edges: [], scopes: [], ancestorLookups: [], rootEnrollments: [],
   };
@@ -251,3 +255,136 @@ test("PG protected initial slice uses real production lease/store and commits be
   });
   value(await lease.finishJob(token, "succeeded", { ...coverage, ...result.coverage }));
 });
+
+test("PR22 PG mixed dated/undated rows traverse numeric null partition, wrap and analyze without fake times", async () => {
+  await seed(["100", "99", "10", "2"], {
+    "100": { postedAt: "2026-01-02T00:00:00Z" }, "10": { postedAt: null }, "2": { postedAt: null },
+  });
+  assert.equal((await inspect()).count, 4);
+  const selected = [];
+  for (const id of ["99", "100", "2", "10", "99"]) {
+    const item = await advance();
+    assert.equal(item.cursorRecovered, false);
+    assert.equal(item.candidate.postExternalId, id);
+    const cursor = (await pool.query("SELECT last_posted_at,last_external_id FROM analysis_cursor")).rows[0];
+    assert.equal(cursor.last_external_id, id);
+    assert.equal(cursor.last_posted_at?.toISOString() ?? null, item.candidate.postedAt);
+    if (["2", "10"].includes(id)) assert.equal(item.candidate.postedAt, null);
+    selected.push(item.candidate);
+    store = new PostgresAnalysisStore(lease);
+  }
+  await complete(selected[0]); await complete(selected[1]);
+  const undated = await inspect();
+  assert.equal(undated.count, 2);
+  assert.equal(undated.undatedCount, 2);
+  assert.equal(undated.oldestPostedAt, null);
+  assert.equal(undated.oldestAgeMs, null);
+  const budget = await makeBudget(config, true);
+  const result = await runInitialAnalysis({ store, budget, token, targetId });
+  assert.equal(result.reason, "drained");
+  assert.equal(result.persisted, 2);
+  assert.equal(result.collectionReady, true);
+  assert.equal((await inspect()).count, 0);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM posts WHERE posted_at IS NULL")).rows[0].n, 2);
+  assert.deepEqual((await pool.query("SELECT sanitized_errors FROM sync_jobs WHERE id=$1", [token.jobId])).rows[0].sanitized_errors, []);
+});
+
+async function makeBudget(currentConfig, hasAnalysisBacklog, signal) {
+  const startedAt = (await pool.query("SELECT started_at FROM sync_jobs WHERE id=$1", [token.jobId])).rows[0].started_at;
+  return new SyncBudget({
+    config: currentConfig, token, startedAt: startedAt.toISOString(),
+    startedMonotonicMs: performance.now() - (Date.now() - startedAt.getTime()),
+    dueRootCount: 1, hasAnalysisBacklog, verifiedHostDeadline: null, signal,
+    verifyLease: (...args) => lease.checkLease(...args),
+  });
+}
+
+async function lockLease(t) {
+  const connection = await pool.connect();
+  await connection.query("BEGIN");
+  await connection.query("SELECT * FROM sync_lease WHERE singleton FOR UPDATE");
+  let released = false;
+  const release = async () => {
+    if (released) return;
+    released = true;
+    try { await connection.query("ROLLBACK"); } finally { connection.release(); }
+  };
+  t.after(release);
+  return release;
+}
+
+async function waitForLock() {
+  for (let n = 0; n < 100; n++) {
+    const count = (await pool.query(
+      "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'",
+    )).rows[0].n;
+    if (count > 0) return;
+    await delay(5);
+  }
+  throw new Error("expected_real_analysis_inspection_lock_wait");
+}
+
+for (const hasBacklog of [false, true]) {
+  test(`PR22 PG contended fallback times out at initial slice, not work cutoff (backlog=${hasBacklog})`, async (t) => {
+    value(await lease.finishJob(token, "succeeded", coverage));
+    const short = createDemoSyncConfig({ ...smallConfig, t11: {
+      ...smallConfig.t11, perAnalysisBudgetMs: 150,
+    } });
+    token = (await lease.beginJob(short, "demo")).token;
+    const budget = await makeBudget(short, hasBacklog);
+    const startedAt = (await pool.query("SELECT started_at FROM sync_jobs WHERE id=$1", [token.jobId])).rows[0].started_at;
+    const initialCutoff = startedAt.getTime() + 160;
+    const release = await lockLease(t);
+    const original = store.inspect.bind(store);
+    let receivedDeadline;
+    store.inspect = async (...args) => { receivedDeadline = args[1]; return original(...args); };
+    const pending = runInitialAnalysis({ store, budget, token, targetId });
+    await waitForLock();
+    const result = await pending;
+    await release();
+    assert.ok(Date.parse(receivedDeadline) <= initialCutoff, "inspection must not borrow collection time");
+    assert.equal(result.reason, "deadline_exceeded");
+    assert.equal(result.collectionReady, false);
+    assert.equal(result.scheduled, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM analysis_attempts")).rows[0].n, 0);
+    assert.equal((await lease.checkLease(token, deadline())).kind, "committed", "work time must remain after slice timeout");
+    value(await lease.finishJob(token, "partial", coverage));
+    store = new PostgresAnalysisStore(lease);
+  });
+}
+
+for (const cancellation of ["cancel", "external"]) {
+  test(`PR22 PG pre-${cancellation} never inspects storage or transitions to collection`, async () => {
+    const controller = new AbortController();
+    const budget = await makeBudget(config, false, controller.signal);
+    if (cancellation === "cancel") budget.cancel(); else controller.abort();
+    let inspected = 0;
+    const original = store.inspect.bind(store);
+    store.inspect = async (...args) => { inspected++; return original(...args); };
+    const before = await durable();
+    const result = await runInitialAnalysis({ store, budget, token, targetId });
+    assert.equal(result.reason, "cancelled");
+    assert.equal(result.collectionReady, false);
+    assert.deepEqual(result.errors.map((error) => error.code), ["request_cancelled"]);
+    assert.equal(inspected, 0);
+    assert.deepEqual(await durable(), before);
+    assert.equal((await budget.snapshot(token)).discovery.remainingHttpAttempts, 0);
+    store = new PostgresAnalysisStore(lease);
+  });
+
+  test(`PR22 PG ${cancellation} during real fallback lock wait never marks collection ready`, async (t) => {
+    const controller = new AbortController();
+    const budget = await makeBudget(config, false, controller.signal);
+    const release = await lockLease(t);
+    const pending = runInitialAnalysis({ store, budget, token, targetId });
+    await waitForLock();
+    if (cancellation === "cancel") budget.cancel(); else controller.abort();
+    await release();
+    const result = await pending;
+    assert.equal(result.reason, "cancelled");
+    assert.equal(result.collectionReady, false);
+    assert.deepEqual(result.errors.map((error) => error.code), ["request_cancelled"]);
+    assert.equal((await budget.snapshot(token)).discovery.remainingHttpAttempts, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM analysis_attempts")).rows[0].n, 0);
+  });
+}
