@@ -54,7 +54,7 @@ export function analyze(text: string, options: AnalysisOptions): EffectiveAnalys
   };
   if (!text.trim()) return result("empty", "uncertain", null, []);
 
-  const tokens = /[a-z0-9_]+(?:['\u2019][a-z]+)?|[\u3400-\u9fff]|[^\s]/giu;
+  const tokens = /[\u3400-\u9fff]|(?:(?![\u3400-\u9fff])[\p{L}\p{M}\p{N}_])+(?:['\u2019](?:(?![\u3400-\u9fff])[\p{L}\p{M}\p{N}_])+)?|[^\s]/giu;
   let token: RegExpExecArray | null;
   let english = false;
   let chinese = false;
@@ -64,9 +64,21 @@ export function analyze(text: string, options: AnalysisOptions): EffectiveAnalys
   let negationWords = 0;
   let chineseNegation = false;
   let failureSignal = false;
+  let singleQuoteOpen = false;
+  let singleQuoted = false;
   while ((token = tokens.exec(text)) !== null) {
     check();
     const word = token[0].toLowerCase().replaceAll("\u2019", "'");
+    if (word === "'" || word === "\u2018") {
+      const before = text[token.index - 1];
+      const after = text[tokens.lastIndex];
+      if (singleQuoteOpen && (after === undefined || /[\s\p{P}]/u.test(after))) {
+        singleQuoted = true;
+        singleQuoteOpen = false;
+      } else if (before === undefined || /[\s([{]/u.test(before)) {
+        singleQuoteOpen = true;
+      }
+    }
     const isEnglish = /^[a-z0-9_]+(?:'[a-z]+)?$/u.test(word) && /[a-z]/u.test(word);
     english ||= isEnglish;
     chinese ||= /^[\u3400-\u9fff]$/u.test(word);
@@ -85,16 +97,16 @@ export function analyze(text: string, options: AnalysisOptions): EffectiveAnalys
   }
   check();
   const language = english && chinese ? "en-zh" : english ? "en" : chinese ? "zh" : null;
-  if (unsupported && positives === 0 && negatives === 0) return result("unsupported_lang", "uncertain", null, []);
   const matchedThemes: string[] = [];
   for (const [theme, pattern] of themes) {
     check();
     if (pattern.test(text)) matchedThemes.push(theme);
   }
   if (!matchedThemes.length) matchedThemes.push("other");
+  if (unsupported && positives === 0 && negatives === 0) return result("unsupported_lang", "uncertain", null, matchedThemes);
   const reportedSpeech = /\b(?:said|says|reportedly|according)\b|["\u201c\u201d\u300c\u300d]|\u8868\u793a|\u636e\u8bf4/iu.test(text);
   failureSignal ||= /\u7b49\u5f85|\u88c1\u5458|\u5931\u8d25/iu.test(text);
-  if (reportedSpeech || (positives > 0 && (negatives > 0 || failureSignal))) {
+  if (reportedSpeech || singleQuoted || (positives > 0 && (negatives > 0 || failureSignal))) {
     return result("low_confidence", "uncertain", language, matchedThemes);
   }
   return result("ok", positives > negatives ? "positive" : negatives > positives ? "negative" : "neutral", language, matchedThemes);

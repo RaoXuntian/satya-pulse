@@ -42,3 +42,10 @@ these corrections. This is not a new independent quality assessment.
 
 After fixes, `npm test` passed **45/45** (32 analyzer cases) and
 `npm run typecheck` passed.
+
+The second review's full body also contained two **previously missed** issues,
+not just its one open thread. Fixed complete non-Han Unicode word boundaries,
+single-quoted spans (without mistaking contractions or possessives for quotes),
+and retention of unsupported text's themes for query-layer eligibility.
+The subsequent `npm test` passed **53/53** (40 analyzer cases), and
+`npm run typecheck` passed. No valid earlier tests were removed.
