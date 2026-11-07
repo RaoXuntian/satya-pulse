@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -14,13 +14,15 @@ execFileSync(process.execPath, [
   "--module", "commonjs", "--moduleResolution", "node", "--strict", "--skipLibCheck",
   "--rootDir", path.join(root, "src"), "--outDir", out, path.join(root, "src/lib/access/index.ts"),
 ], { stdio: "inherit" });
-const { evaluateActivityGate, authorizeLocalDemoRequest, DEMO_SCOPE, DEMO_EVIDENCE } =
+const { evaluateActivityGate, authorizeLocalDemoRequest, readLocalIsolation, reserveAuthorizedHttpAttempt, DEMO_SCOPE, DEMO_EVIDENCE } =
   createRequire(import.meta.url)(path.join(out, "lib/access/index.js"));
 const context = {
   ...DEMO_SCOPE, now: "2026-11-08T00:00:00.000Z",
   authenticated: true, subject: "synthetic-operator",
   accountId: "synthetic-account", databaseIdentity: "isolated-synthetic-database",
   tokenAvailable: true, sendEnabled: true,
+  acceptedRunId: "synthetic-run", dataSnapshotId: "immutable-synthetic-snapshot", applicationVersion: "synthetic-commit",
+  http: { taskId: "synthetic-task", kind: "sync", endpoint: "/synthetic", fields: ["id"], requestType: "lookup" },
 };
 const permissions = ["implementation_assignment", "synthetic_isolation", "read_approval",
   "database_identity", "http_authorization", "endpoint_capabilities", "window_scope",
@@ -29,6 +31,8 @@ const records = permissions.map((permission) => ({
   ...context, permission, approved: true, revoked: false, approver: "synthetic-test",
   approvedAt: "2026-11-07T00:00:00.000Z", expiresAt: "2026-11-09T00:00:00.000Z",
   reviewCondition: "synthetic only", references: ["synthetic evidence fixture"],
+  http: { taskId: "synthetic-task", kind: "sync", operator: "synthetic-operator",
+    endpoints: ["/synthetic"], fields: ["id"], requestTypes: ["lookup"], maxRequests: 2 },
 }));
 test("A48/A57 each activity requires its own positive scoped evidence; token is not authorization", () => {
   for (const activity of ["live_read", "x_http", "live_sync", "live_acceptance", "publication"]) {
@@ -64,15 +68,61 @@ test("Contradictory scoped evidence and unknown configuration fail closed", () =
 });
 test("Local synthetic reads and same-origin POST work; external hosts/proxies/cross-site/missing origins deny", () => {
   const request = (url, headers = {}) => new Request(url, { headers });
-  assert.equal(authorizeLocalDemoRequest(request("http://localhost:3000/api/posts"), false).allowed, true);
-  assert.equal(authorizeLocalDemoRequest(request("http://127.0.0.1:3000/api/sync", { origin: "http://127.0.0.1:3000" }), true).allowed, true);
+  const isolation = readLocalIsolation({ SATYA_PULSE_LOCAL_ISOLATION: "loopback-no-proxy-v1" });
+  const authorize = (input, mutation) => authorizeLocalDemoRequest(input, mutation, isolation);
+  assert.equal(authorizeLocalDemoRequest(request("http://localhost/api/posts"), false).allowed, false);
+  assert.equal(readLocalIsolation({}), null);
+  assert.equal(authorize(request("http://localhost:3000/api/posts"), false).allowed, true);
+  assert.equal(authorize(request("http://127.0.0.1:3000/api/sync", { origin: "http://127.0.0.1:3000" }), true).allowed, true);
+  assert.equal(authorize(request("http://localhost/api/posts", { "x-forwarded-for": "::ffff:127.0.0.1" }), false).allowed, true);
   for (const input of [
     request("https://external.example/api/posts"),
     request("http://localhost/api/posts", { host: "external.example" }),
     request("http://localhost/api/posts", { "x-forwarded-host": "external.example" }),
     request("http://localhost/api/posts", { origin: "https://external.example" }),
     request("http://localhost/api/posts", { "sec-fetch-site": "cross-site" }),
-  ]) assert.equal(authorizeLocalDemoRequest(input, false).allowed, false);
-  assert.equal(authorizeLocalDemoRequest(request("http://localhost/api/sync"), true).allowed, false);
-  assert.equal(authorizeLocalDemoRequest(request("http://localhost:3000/api/sync", { origin: "http://localhost:3001" }), true).allowed, false);
+    request("http://localhost/api/posts", { forwarded: "for=198.51.100.1;host=localhost" }),
+    request("http://localhost/api/posts", { forwarded: "for=127.0.0.1" }),
+    request("http://localhost/api/posts", { "x-forwarded-for": "198.51.100.1" }),
+    request("http://localhost/api/posts", { "x-forwarded-for": "127.0.0.1, 198.51.100.1" }),
+  ]) assert.equal(authorize(input, false).allowed, false);
+  assert.equal(authorize(request("http://localhost/api/sync"), true).allowed, false);
+  assert.equal(authorize(request("http://localhost:3000/api/sync", { origin: "http://localhost:3001" }), true).allowed, false);
+});
+
+test("Publication and acceptance bind an immutable run, data snapshot and application version", () => {
+  for (const activity of ["publication", "live_acceptance"]) {
+    for (const field of ["acceptedRunId", "dataSnapshotId", "applicationVersion"]) {
+      for (const value of [null, "", "different"]) {
+        assert.equal(evaluateActivityGate(activity, { ...context, [field]: value }, records).allowed, false);
+      }
+    }
+  }
+});
+
+test("HTTP task scope, operator, endpoints, fields, request types and durable budget cannot be widened", async () => {
+  for (const changes of [
+    { taskId: "other" }, { kind: "probe" }, { endpoint: "/different" },
+    { fields: ["id", "body"] }, { fields: [] }, { requestType: "timeline" },
+  ]) assert.equal(evaluateActivityGate("x_http", { ...context, http: { ...context.http, ...changes } }, records).allowed, false);
+  assert.equal(evaluateActivityGate("x_http", { ...context, subject: "different-operator" }, records).allowed, false);
+  assert.equal(evaluateActivityGate("x_http", { ...context, http: undefined }, records).allowed, false);
+  assert.equal((await reserveAuthorizedHttpAttempt("x_http", context, records, null)).allowed, false);
+  const ledgerRows = new Map();
+  const ledger = { reserve: async (key, cap) => {
+    const count = ledgerRows.get(key) ?? 0;
+    if (count >= cap) return null;
+    ledgerRows.set(key, count + 1);
+    return count + 1;
+  } };
+  const results = await Promise.all(Array.from({ length: 5 }, () =>
+    reserveAuthorizedHttpAttempt("x_http", context, records, ledger)));
+  assert.equal(results.filter((result) => result.allowed).length, 2);
+  assert.equal((await reserveAuthorizedHttpAttempt("x_http", context, records, ledger)).allowed, false);
+});
+
+test("Repository launcher refuses non-loopback binds before starting a server", () => {
+  const result = spawnSync(process.execPath, ["scripts/local-server.mjs", "start", "--hostname", "0.0.0.0"], { cwd: root, encoding: "utf8" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /permits only/);
 });

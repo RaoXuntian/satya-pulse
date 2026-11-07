@@ -14,6 +14,27 @@ export interface ActivityScope {
   readonly targetId: string;
   readonly databaseIdentity: string | null;
   readonly accountId: string | null;
+  readonly acceptedRunId: string | null;
+  readonly dataSnapshotId: string | null;
+  readonly applicationVersion: string | null;
+}
+
+export interface HttpAuthorization {
+  readonly taskId: string;
+  readonly kind: "probe" | "sync";
+  readonly operator: string;
+  readonly endpoints: readonly string[];
+  readonly fields: readonly string[];
+  readonly requestTypes: readonly string[];
+  readonly maxRequests: number;
+}
+
+export interface HttpOperation {
+  readonly taskId: string;
+  readonly kind: "probe" | "sync";
+  readonly endpoint: string;
+  readonly fields: readonly string[];
+  readonly requestType: string;
 }
 
 export interface EvidenceRecord extends ActivityScope {
@@ -25,6 +46,7 @@ export interface EvidenceRecord extends ActivityScope {
   readonly reviewCondition: string;
   readonly revoked: boolean;
   readonly references: readonly string[];
+  readonly http?: HttpAuthorization;
 }
 
 export interface GateContext extends ActivityScope {
@@ -33,6 +55,7 @@ export interface GateContext extends ActivityScope {
   readonly subject: string | null;
   readonly tokenAvailable: boolean;
   readonly sendEnabled: boolean;
+  readonly http?: HttpOperation;
 }
 
 export type GateDecision =
@@ -54,6 +77,24 @@ const present = (value: unknown): value is string => typeof value === "string" &
 const validTime = (value: unknown): value is string =>
   typeof value === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u.test(value) &&
   Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 19) === value.slice(0, 19);
+const sameScope = (record: ActivityScope, context: ActivityScope) =>
+  record.designRevision === context.designRevision && record.environmentId === context.environmentId &&
+  record.targetId === context.targetId && record.databaseIdentity === context.databaseIdentity &&
+  record.accountId === context.accountId && record.acceptedRunId === context.acceptedRunId &&
+  record.dataSnapshotId === context.dataSnapshotId && record.applicationVersion === context.applicationVersion;
+const strings = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.length > 0 && value.every(present);
+function allowsHttp(record: EvidenceRecord, context: GateContext): boolean {
+  const bounds = record.http;
+  const operation = context.http;
+  return !!bounds && !!operation && present(bounds.taskId) && bounds.taskId === operation.taskId &&
+    ["probe", "sync"].includes(bounds.kind) && bounds.kind === operation.kind &&
+    present(bounds.operator) && bounds.operator === context.subject &&
+    strings(bounds.endpoints) && bounds.endpoints.includes(operation.endpoint) &&
+    strings(bounds.fields) && strings(operation.fields) && operation.fields.every((field) => bounds.fields.includes(field)) &&
+    strings(bounds.requestTypes) && bounds.requestTypes.includes(operation.requestType) &&
+    Number.isSafeInteger(bounds.maxRequests) && bounds.maxRequests > 0;
+}
 
 /** Evidence is supplied by a trusted server registry, never request JSON or token presence. */
 export function evaluateActivityGate(
@@ -69,15 +110,13 @@ export function evaluateActivityGate(
   }
   const permissions = required[activity];
   const missing = permissions.filter((permission) => {
-    const records = evidence.filter((record) => record.permission === permission &&
-      record.designRevision === context.designRevision && record.environmentId === context.environmentId &&
-      record.targetId === context.targetId && record.databaseIdentity === context.databaseIdentity &&
-      record.accountId === context.accountId);
+    const records = evidence.filter((record) => record.permission === permission && sameScope(record, context));
     return records.length === 0 || records.some((record) =>
       record.approved !== true || record.revoked !== false || !present(record.approver) ||
       !validTime(record.approvedAt) || Date.parse(record.approvedAt) > Date.parse(context.now) ||
       !present(record.reviewCondition) || !Array.isArray(record.references) ||
       record.references.length === 0 || !record.references.every(present) ||
+      (permission === "http_authorization" && !allowsHttp(record, context)) ||
       (record.expiresAt !== null && (!validTime(record.expiresAt) || Date.parse(record.expiresAt) <= Date.parse(context.now))));
   });
   if (missing.length) return { allowed: false, code: activity === "demo" ? "unauthorized" : "live_unavailable", missing };
@@ -88,7 +127,36 @@ export function evaluateActivityGate(
       (!present(context.accountId) || context.tokenAvailable !== true || context.sendEnabled !== true)) {
     return { allowed: false, code: "live_unavailable", missing: ["http_authorization"] };
   }
+  if ((activity === "live_acceptance" || activity === "publication") &&
+      (!present(context.acceptedRunId) || !present(context.dataSnapshotId) || !present(context.applicationVersion))) {
+    return { allowed: false, code: "live_unavailable", missing: ["live_acceptance"] };
+  }
+  if (activity === "live_sync" && context.http?.kind !== "sync") {
+    return { allowed: false, code: "live_unavailable", missing: ["http_authorization"] };
+  }
   return { allowed: true };
+}
+
+export interface AuthorizationLedger {
+  /** Atomic durable increment per immutable scoped task; null means cap exhausted. */
+  reserve(scopeKey: string, maximum: number): Promise<number | null>;
+}
+
+export async function reserveAuthorizedHttpAttempt(
+  activity: "x_http" | "live_sync", context: GateContext, evidence: readonly EvidenceRecord[],
+  ledger: AuthorizationLedger | null,
+): Promise<GateDecision & { readonly attempt?: number }> {
+  const decision = evaluateActivityGate(activity, context, evidence);
+  if (!decision.allowed) return decision;
+  if (!ledger || !context.http) return { allowed: false, code: "live_unavailable", missing: ["http_authorization"] };
+  const caps = evidence.filter((record) => record.permission === "http_authorization" && sameScope(record, context))
+    .map((record) => record.http?.maxRequests ?? 0);
+  const cap = Math.min(...caps);
+  const scopeKey = JSON.stringify([context.designRevision, context.environmentId, context.accountId, context.targetId, context.http.taskId]);
+  const attempt = await ledger.reserve(scopeKey, cap);
+  return attempt !== null && Number.isSafeInteger(attempt) && attempt > 0 && attempt <= cap
+    ? { allowed: true, attempt }
+    : { allowed: false, code: "unauthorized", missing: ["http_authorization"] };
 }
 
 export const DEMO_SCOPE: ActivityScope = Object.freeze({
@@ -97,6 +165,9 @@ export const DEMO_SCOPE: ActivityScope = Object.freeze({
   targetId: "11111111-1111-4111-8111-111111111111",
   databaseIdentity: null,
   accountId: null,
+  acceptedRunId: null,
+  dataSnapshotId: null,
+  applicationVersion: null,
 });
 
 export const DEMO_EVIDENCE: readonly EvidenceRecord[] = Object.freeze(
@@ -109,13 +180,34 @@ export const DEMO_EVIDENCE: readonly EvidenceRecord[] = Object.freeze(
   })),
 );
 
-/** Local synthetic access only; no guessed proxy authentication or deployed-host trust. */
-export function authorizeLocalDemoRequest(request: Request, mutation: boolean): GateDecision {
+export interface LocalIsolation {
+  readonly boundAddress: "127.0.0.1";
+  readonly proxy: "none";
+  readonly source: "repository-launcher";
+}
+
+export function readLocalIsolation(
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): LocalIsolation | null {
+  return environment.SATYA_PULSE_LOCAL_ISOLATION === "loopback-no-proxy-v1"
+    ? { boundAddress: "127.0.0.1", proxy: "none", source: "repository-launcher" } : null;
+}
+
+/** The launcher attestation is server configuration, never inferred from request headers. */
+export function authorizeLocalDemoRequest(
+  request: Request, mutation: boolean, isolation: LocalIsolation | null = null,
+): GateDecision {
+  if (isolation?.boundAddress !== "127.0.0.1" || isolation.proxy !== "none" || isolation.source !== "repository-launcher") {
+    return { allowed: false, code: "unauthorized", missing: ["synthetic_isolation"] };
+  }
   const url = new URL(request.url);
   const host = request.headers.get("host");
   if (!["http:", "https:"].includes(url.protocol) || !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ||
       (host !== null && host !== url.host) ||
       request.headers.get("sec-fetch-site") === "cross-site" ||
+      request.headers.has("forwarded") ||
+      (request.headers.has("x-forwarded-for") &&
+        !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.headers.get("x-forwarded-for") ?? "")) ||
       (request.headers.has("x-forwarded-host") && request.headers.get("x-forwarded-host") !== url.host)) {
     return { allowed: false, code: "unauthorized", missing: [] };
   }

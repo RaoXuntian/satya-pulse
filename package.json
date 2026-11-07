@@ -6,9 +6,9 @@
     "node": ">=20.9.0"
   },
   "scripts": {
-    "dev": "NEXT_TELEMETRY_DISABLED=1 next dev",
+    "dev": "node scripts/local-server.mjs dev",
     "build": "NEXT_TELEMETRY_DISABLED=1 next build",
-    "start": "NEXT_TELEMETRY_DISABLED=1 next start",
+    "start": "node scripts/local-server.mjs start",
     "typecheck": "NEXT_TELEMETRY_DISABLED=1 next typegen && tsc --noEmit",
     "test": "node --conditions=react-server --test src/lib/contracts/contracts.test.mjs src/lib/runtime/runtime.test.mjs src/lib/analyze/analyzer.test.mjs src/lib/store/store.test.mjs src/lib/platforms/x/fixtures/fixtures.test.mjs src/lib/collection/classification.test.mjs src/lib/queries/queries.test.mjs src/lib/platforms/x/adapter.test.mjs src/lib/sync/sync.test.mjs src/lib/access/access.test.mjs",
     "test:queries": "node --conditions=react-server --test src/lib/queries/queries.test.mjs",
