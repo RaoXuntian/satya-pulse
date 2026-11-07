@@ -37,3 +37,10 @@ ST-05/ST-12 must provide the fenced consistent snapshot and true post UUID map;
 ST-15 must enforce access/mode gates before invoking these pure functions.
 No Live data source is composed, and no credentials, X requests, real text or
 publication were used. Final cross-module/browser acceptance belongs to ST-17.
+
+Read the complete first Copilot review and both findings. Snapshot links/scopes
+and effective analyses are now indexed once, with an instrumented access-count
+regression proving they are not rescanned per post. Sentiment/theme constraints
+reuse the category integrity gate; out-of-range/NaN/infinite-score analyses
+cannot enter scored/theme filters. `npm run test:queries` passed **10/10** and
+`npm run typecheck` passed after fixes.

@@ -32,9 +32,28 @@ interface Classified {
 
 /** One target-correlated membership path for all read surfaces. */
 export function classify(snapshot: ReadSnapshot): readonly Classified[] {
+  const linksByPost = new Map<string, (typeof snapshot.store.links)[number][]>();
+  const scopesByPost = new Map<string, (typeof snapshot.store.scopes)[number][]>();
+  const analysesByInput = new Map<string, (typeof snapshot.analyses)[number]>();
+  for (const link of snapshot.store.links) {
+    if (link.targetId !== snapshot.target.id) continue;
+    const links = linksByPost.get(link.postExternalId) ?? [];
+    links.push(link);
+    linksByPost.set(link.postExternalId, links);
+  }
+  for (const scope of snapshot.store.scopes) {
+    if (scope.targetId !== snapshot.target.id) continue;
+    const scopes = scopesByPost.get(scope.fromExternalId) ?? [];
+    scopes.push(scope);
+    scopesByPost.set(scope.fromExternalId, scopes);
+  }
+  for (const analysis of snapshot.analyses) {
+    const key = JSON.stringify([analysis.postExternalId, analysis.analyzerVersion, analysis.textHash]);
+    if (!analysesByInput.has(key)) analysesByInput.set(key, analysis);
+  }
   return snapshot.store.posts.flatMap((post): Classified[] => {
-    const links = snapshot.store.links.filter((link) => link.targetId === snapshot.target.id && link.postExternalId === post.externalId);
-    const scopes = snapshot.store.scopes.filter((scope) => scope.targetId === snapshot.target.id && scope.fromExternalId === post.externalId);
+    const links = linksByPost.get(post.externalId) ?? [];
+    const scopes = scopesByPost.get(post.externalId) ?? [];
     if (!links.length && !scopes.length) return [];
     const internalId = snapshot.postIds.get(post.externalId);
     if (!internalId) throw new Error("Missing persisted post identity");
@@ -50,9 +69,8 @@ export function classify(snapshot: ReadSnapshot): readonly Classified[] {
     if (scopes.some((scope) => scope.type === "replied_to" && scope.attribution === "in_focal")) relations.push("reply");
     if (scopes.some((scope) => scope.type === "quoted" && scope.attribution === "in_focal")) relations.push("quote");
     const hash = sha256Text(post.text, post.availability);
-    const effectiveAnalysis = hash === null ? null : snapshot.analyses.find((analysis) =>
-      analysis.postExternalId === post.externalId && analysis.textHash === hash &&
-      analysis.analyzerVersion === snapshot.analyzerVersion) ?? null;
+    const effectiveAnalysis = hash === null ? null :
+      analysesByInput.get(JSON.stringify([post.externalId, snapshot.analyzerVersion, hash])) ?? null;
     const attribution = scopes.some((scope) => scope.attribution === "in_focal") ? "in_focal" :
       scopes.some((scope) => scope.attribution === "pending_ancestor") ? "pending_ancestor" :
       scopes.length ? "beyond_depth" : undefined;
@@ -114,20 +132,21 @@ function inScope(row: Classified, query: FeedFilters): boolean {
 function matches(row: Classified, query: FeedFilters): boolean {
   const post = row.post;
   const analysis = post.effectiveAnalysis;
+  const category = feedbackCategory(post);
   const relation = query.relation === "replied_to" ? "reply" : query.relation === "quoted" ? "quote" : query.relation;
   if (relation && !post.relations.includes(relation)) return false;
-  if (query.sentiment && (!analysis || analysis.sentiment !== query.sentiment ||
-      (query.sentiment !== "uncertain" && analysis.validity !== "ok"))) return false;
-  if (query.theme && (!analysis || !["ok", "low_confidence"].includes(analysis.validity) || !analysis.themes.includes(query.theme))) return false;
+  if (query.sentiment && (category === "invalid_analysis" || !analysis || analysis.sentiment !== query.sentiment ||
+      (query.sentiment !== "uncertain" && category !== query.sentiment))) return false;
+  if (query.theme && (category === "invalid_analysis" || !analysis || !["ok", "low_confidence"].includes(analysis.validity) || !analysis.themes.includes(query.theme))) return false;
   const filter = query.filter;
   if (filter === "all") return row.visible;
   if (filter === "feedback") return row.feedback;
   if (filter === "unknown_identity") return row.unknown;
   if (filter === "authored") return row.authored;
   if (filter === "mention" || filter === "reply" || filter === "quote") return post.relations.includes(filter);
-  if (filter === "positive" || filter === "neutral" || filter === "negative") return analysis?.validity === "ok" && analysis.sentiment === filter;
-  if (filter === "uncertain") return analysis?.sentiment === "uncertain";
-  if (filter === "ok") return analysis?.validity === "ok";
+  if (filter === "positive" || filter === "neutral" || filter === "negative") return category === filter;
+  if (filter === "uncertain") return category !== "invalid_analysis" && analysis?.sentiment === "uncertain";
+  if (filter === "ok") return category !== "invalid_analysis" && analysis?.validity === "ok";
   return feedbackCategory(post) === filter;
 }
 

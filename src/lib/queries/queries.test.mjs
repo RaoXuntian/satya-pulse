@@ -16,7 +16,7 @@ execFileSync(process.execPath, [
   path.join(root, "src/lib/queries/index.ts"),
 ], { stdio: "inherit" });
 const require = createRequire(import.meta.url);
-const { readFeed, readOverview, readDetail, QueryValidationError } = require(path.join(out, "lib/queries/index.js"));
+const { classify, readFeed, readOverview, readDetail, QueryValidationError } = require(path.join(out, "lib/queries/index.js"));
 const { DemoStore } = require(path.join(out, "lib/store/index.js"));
 const { sha256Text } = require(path.join(out, "lib/db/repositories.js"));
 const target = { id: "synthetic-target", externalId: "1", handle: "synthetic" };
@@ -197,4 +197,36 @@ test("A17 Detail attribution is root-local even when another root confirms the s
   assert.equal(capped.attribution, "beyond_depth");
   assert.equal(capped.relations.includes("reply"), false);
   assert.notEqual(capped.id, capped.externalId);
+});
+test("Reviewed invalid analyses never enter sentiment or theme filtered results", async () => {
+    const { snapshot, analyses } = await fixture();
+    for (const score of [2, NaN, Infinity]) {
+      analyses[0] = { ...analyses[0], score };
+      for (const query of [
+        { filter: "positive" }, { filter: "feedback", sentiment: "positive" },
+        { filter: "feedback", theme: "azure/cloud" }, { filter: "ok" },
+      ]) {
+        assert.equal(readFeed(snapshot(), query, page).data.posts.some((post) => post.externalId === "101"), false);
+      }
+      assert.equal(readOverview(snapshot(), { filter: "all" }).data.unscoredCounts.invalid_analysis, 1);
+    }
+});
+test("Snapshot indexing reads links, scopes and analyses once, not once per post", async () => {
+    const { snapshot } = await fixture();
+    const state = snapshot();
+    const reads = { links: 0, scopes: 0, analyses: 0 };
+    const count = (rows, key) => new Proxy(rows, {
+      get(target, property, receiver) {
+        if (typeof property === "string" && /^\d+$/u.test(property)) reads[key]++;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const indexed = {
+      ...state, analyses: count(state.analyses, "analyses"),
+      store: { ...state.store, links: count(state.store.links, "links"), scopes: count(state.store.scopes, "scopes") },
+    };
+    classify(indexed);
+    assert.equal(reads.links, state.store.links.length);
+    assert.equal(reads.scopes, state.store.scopes.length);
+    assert.equal(reads.analyses, state.analyses.length);
 });
