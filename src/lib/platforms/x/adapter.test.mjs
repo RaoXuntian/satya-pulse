@@ -67,7 +67,7 @@ after(() => {
 });
 const require = createRequire(import.meta.url);
 const { createXAdapter } = require(path.join(emitRoot, "platforms/x/adapter.js"));
-const { createCandidateClient, xCandidateCapabilities, XAdapterPreflightError } =
+const { createCandidateClient, systemFixtureClock, xCandidateCapabilities, XAdapterPreflightError } =
   require(path.join(emitRoot, "platforms/x/client.js"));
 const { createScriptedFixtureAdapter, createScriptedFixtureTransport } =
   require(path.join(emitRoot, "platforms/x/fixture-adapter.js"));
@@ -77,17 +77,24 @@ const { classifyAuthorIdentity } = require(path.join(emitRoot, "contracts/identi
 
 class Clock {
   time = Date.parse(f.mappingNow);
+  elapsed = 0;
   timers = new Map();
   now = () => this.time;
+  monotonicNow = () => this.elapsed;
   schedule = (callback, delay) => {
     const key = {};
-    this.timers.set(key, { callback, at: this.time + delay });
+    this.timers.set(key, { callback, at: this.elapsed + delay });
     return () => this.timers.delete(key);
   };
-  advance(ms) {
+  jumpWall(ms) { this.time += ms; }
+  elapse(ms) {
     this.time += ms;
+    this.elapsed += ms;
+  }
+  advance(ms) {
+    this.elapse(ms);
     for (const [key, timer] of [...this.timers]) {
-      if (timer.at <= this.time) {
+      if (timer.at <= this.elapsed) {
         this.timers.delete(key);
         timer.callback();
       }
@@ -511,7 +518,7 @@ test("invalid context/deadline, expired deadline and pre-aborted signal never se
 
 for (const phase of ["headers", "body"]) {
   for (const cause of ["timeout", "cancel"]) {
-    test(`total deadline/cancellation covers uncooperative ${phase}: ${cause}, late response cannot succeed`, async () => {
+    test(`total deadline/cancellation covers uncooperative ${phase}: ${cause}, clock jump and late response stay safe`, async () => {
       const ready = deferred();
       const pending = deferred();
       const clock = new Clock();
@@ -533,6 +540,7 @@ for (const phase of ["headers", "body"]) {
       });
       const resultPromise = adapter.fetchPage(page(), context(clock, { signal: parent.signal }));
       await ready.promise;
+      clock.jumpWall(cause === "timeout" ? -500 : 500);
       if (cause === "timeout") clock.advance(50);
       else parent.abort();
       error(await resultPromise, cause === "timeout" ? "request_timeout" : "request_cancelled",
@@ -571,7 +579,7 @@ test("a body that completes after cutoff fails even before a delayed timer callb
   const adapter = createXAdapter({
     mode: "demo", clock, endpointRequestCapMs: 50,
     transport: { kind: "fixture", async send() {
-      return emptyResponse(async () => { clock.time += 51; return { data: [] }; });
+      return emptyResponse(async () => { clock.elapse(51); return { data: [] }; });
     } },
   });
   error(await adapter.fetchPage(page(), context(clock)), "request_timeout", 200);
@@ -584,12 +592,191 @@ test("headers arriving after cutoff cannot start body consumption", async () => 
   const adapter = createXAdapter({
     mode: "demo", clock, endpointRequestCapMs: 50,
     transport: { kind: "fixture", async send() {
-      clock.time += 51;
+      clock.elapse(51);
       return emptyResponse(async () => { bodyReads++; return { data: [] }; });
     } },
   });
   error(await adapter.fetchPage(page(), context(clock)), "request_timeout", null);
   assert.equal(bodyReads, 0);
+  assert.equal(clock.timers.size, 0);
+});
+
+test("default clock separates UTC from monotonic elapsed time across forward/backward clock jumps", async () => {
+  let utc = Date.parse(f.mappingNow);
+  let elapsed = 0;
+  const dateMock = mock.method(Date, "now", () => utc);
+  const performanceMock = mock.method(performance, "now", () => elapsed);
+  try {
+    for (const [jump, duration, expected] of [[500, 20, "success"], [-500, 20, "success"], [-500, 101, "timeout"]]) {
+      utc = Date.parse(f.mappingNow);
+      elapsed = 0;
+      const ctx = context(new Clock());
+      let attempts = 0;
+      const adapter = createXAdapter({
+        mode: "demo", endpointRequestCapMs: 100,
+        transport: { kind: "fixture", async send() {
+          attempts++;
+          utc += jump;
+          elapsed += duration;
+          return emptyResponse();
+        } },
+      });
+      const result = await adapter.fetchPage(page(), ctx);
+      if (expected === "success") value(result);
+      else error(result, "request_timeout", null);
+      assert.equal(attempts, 1);
+      assert.equal(systemFixtureClock.now(), utc);
+      assert.equal(systemFixtureClock.monotonicNow(), elapsed);
+    }
+  } finally {
+    dateMock.mock.restore();
+    performanceMock.mock.restore();
+  }
+});
+
+test("monotonic clock is required and nonfinite initial readings fail before send", async () => {
+  assert.throws(() => scripted([], { clock: { now: () => 0, schedule: () => () => {} } }),
+    { code: "invalid_input" });
+  for (const elapsed of [NaN, Infinity, -Infinity]) {
+    const clock = new Clock();
+    clock.elapsed = elapsed;
+    const fixture = scripted([], { clock });
+    error(await fixture.adapter.fetchPage(page(), context(clock)), "invalid_payload", null);
+    fixture.script.assertDone();
+    assert.equal(clock.timers.size, 0);
+  }
+});
+
+test("injected forward/backward clock jumps before headers or after body do not shorten the elapsed cap", async () => {
+  for (const phase of ["headers", "body"]) {
+    for (const jump of [500, -500]) {
+      const clock = new Clock();
+      const adapter = createXAdapter({
+        mode: "demo", clock, endpointRequestCapMs: 100,
+        transport: { kind: "fixture", async send() {
+          clock.elapse(10);
+          if (phase === "headers") clock.jumpWall(jump);
+          return emptyResponse(async () => {
+            clock.elapse(10);
+            if (phase === "body") clock.jumpWall(jump);
+            return { data: [] };
+          });
+        } },
+      });
+      value(await adapter.fetchPage(page(), context(clock)));
+      assert.equal(clock.monotonicNow(), 20);
+      assert.equal(clock.timers.size, 0);
+    }
+  }
+});
+
+for (const jump of [500, -500]) {
+  test(`clock jump ${jump}ms does not reset or extend the endpoint body deadline`, async () => {
+    const clock = new Clock();
+    const ready = deferred();
+    const parent = new AbortController();
+    let activeSignal;
+    const adapter = createXAdapter({
+      mode: "demo", clock, endpointRequestCapMs: 100,
+      transport: { kind: "fixture", async send(_, signal) {
+        activeSignal = signal;
+        clock.advance(30);
+        clock.jumpWall(jump);
+        return emptyResponse(async () => { ready.resolve(); return new Promise(() => {}); });
+      } },
+    });
+    const result = adapter.fetchPage(page(), context(clock, { signal: parent.signal }));
+    await ready.promise;
+    assert.deepEqual([...clock.timers.values()].map(({ at }) => at), [100]);
+    clock.advance(69);
+    assert.equal(activeSignal.aborted, false);
+    clock.advance(1);
+    error(await result, "request_timeout", 200);
+    assert.equal(activeSignal.aborted, true);
+    assert.equal(clock.timers.size, 0);
+    assert.equal(getEventListeners(parent.signal, "abort").length, 0);
+  });
+}
+
+test("UTC context deadline still fails conservatively after a forward clock jump at headers/body", async () => {
+  for (const phase of ["headers", "body"]) {
+    const clock = new Clock();
+    let bodyReads = 0;
+    const adapter = createXAdapter({
+      mode: "demo", clock, endpointRequestCapMs: 100,
+      transport: { kind: "fixture", async send() {
+        clock.elapse(10);
+        if (phase === "headers") clock.jumpWall(1000);
+        return emptyResponse(async () => {
+          bodyReads++;
+          if (phase === "body") clock.jumpWall(1000);
+          return { data: [] };
+        });
+      } },
+    });
+    error(await adapter.fetchPage(page(), context(clock)), "request_timeout", phase === "headers" ? null : 200);
+    assert.equal(clock.monotonicNow(), 10);
+    assert.equal(bodyReads, phase === "headers" ? 0 : 1);
+    assert.equal(clock.timers.size, 0);
+  }
+});
+
+test("backward clock jump cannot extend the initial UTC deadline's shorter monotonic reservation", async () => {
+  const clock = new Clock();
+  const ready = deferred();
+  const adapter = createXAdapter({
+    mode: "demo", clock, endpointRequestCapMs: 100,
+    transport: { kind: "fixture", async send() {
+      clock.advance(30);
+      clock.jumpWall(-500);
+      return emptyResponse(async () => { ready.resolve(); return new Promise(() => {}); });
+    } },
+  });
+  const ctx = context(clock, { deadline: new Date(clock.now() + 50).toISOString() });
+  const result = adapter.fetchPage(page(), ctx);
+  await ready.promise;
+  assert.deepEqual([...clock.timers.values()].map(({ at }) => at), [50]);
+  clock.advance(20);
+  error(await result, "request_timeout", 200);
+  assert.ok(clock.now() < Date.parse(ctx.deadline));
+  assert.equal(clock.timers.size, 0);
+});
+
+test("monotonic cutoff rejects late headers/body after a backward clock jump even before the timer callback", async () => {
+  for (const phase of ["headers", "body"]) {
+    const clock = new Clock();
+    let bodyReads = 0;
+    const expire = () => { clock.jumpWall(-500); clock.elapse(101); };
+    const adapter = createXAdapter({
+      mode: "demo", clock, endpointRequestCapMs: 100,
+      transport: { kind: "fixture", async send() {
+        if (phase === "headers") expire();
+        return emptyResponse(async () => {
+          bodyReads++;
+          if (phase === "body") expire();
+          return { data: [] };
+        });
+      } },
+    });
+    error(await adapter.fetchPage(page(), context(clock)), "request_timeout", phase === "headers" ? null : 200);
+    assert.equal(bodyReads, phase === "headers" ? 0 : 1);
+    assert.equal(clock.timers.size, 0);
+  }
+});
+
+test("Retry-After timestamps remain UTC rather than monotonic after a clock jump", async () => {
+  const clock = new Clock();
+  clock.elapsed = 12_345;
+  const adapter = createXAdapter({
+    mode: "demo", clock, endpointRequestCapMs: 100,
+    transport: { kind: "fixture", async send() {
+      clock.jumpWall(200);
+      return { httpStatus: 429, retryAfterHeader: "120", readBody: async () => null };
+    } },
+  });
+  const result = await adapter.fetchPage(page(), context(clock));
+  error(result, "rate_limited", 429);
+  assert.equal(result.error.retryAfter, "2026-01-01T00:02:00.200Z");
   assert.equal(clock.timers.size, 0);
 });
 

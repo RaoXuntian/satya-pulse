@@ -15,6 +15,11 @@ settings change, X probe, credential acquisition, or real-content collection.
 - Read normative Plan/Design, especially Design 5/7/17/18, shared contracts and
   `docs/st-03-x-mapping.md`. Delivery SHA is reported after commit/push; reproduce
   with `git rev-parse HEAD` on this branch.
+- Review follow-up: original PR #17, review `5812741307` (`COMMENTED` / “Changes
+  recommended”), inline comment `4502082538`, reviewed revision
+  `101a080ad93b727fc8b1eac42d4a696d0b7598b1`. Read both full bodies; the single
+  finding was adjustable wall time incorrectly used for the endpoint elapsed cap.
+  The correction below stays on the same branch/PR.
 
 ## Owned paths
 
@@ -96,22 +101,38 @@ No shared union/DTO is extended. Other invalid method/context inputs return
 - `FixtureTransport`: `{ kind: "fixture"; send(request, signal): Promise<FixtureResponse> }`.
 - `FixtureResponse`: `{ httpStatus; retryAfterHeader: string | null;
   readBody(signal): Promise<unknown> }`.
-- `FixtureClock`: `now(): number` and
-  `schedule(callback, delayMs): () => void` (returns timer cancellation).
-  Inject a valid deterministic clock for scenarios/deadline tests.
-- `systemFixtureClock`: optional default wall clock/timer implementation, **not**
-  a transport or network implementation.
+- `FixtureClock`: `now(): number` returns UTC epoch milliseconds;
+  **required `monotonicNow(): number`** returns monotonically increasing elapsed
+  milliseconds independent of UTC adjustments; `schedule(callback, delayMs):
+  () => void` schedules by elapsed time and returns timer cancellation.
+  **Downstream API change for ST-12/ST-17:** injected clocks must implement the
+  new method and schedule against their elapsed clock. Missing methods fail
+  `invalid_input` at construction; nonfinite initial readings fail before send.
+  No compatibility fallback silently treats `now()` as monotonic.
+- `systemFixtureClock`: UTC uses `Date.now()`, elapsed time uses
+  `performance.now()`, scheduling uses `setTimeout`. It is **not** a transport
+  or network implementation. Adapter timestamps/Retry-After still use UTC.
 - `xCandidateCapabilities`: frozen candidate-only metadata, all six paths, local
   limits, `recentSearchWindow: "unverified"`, `recentSearchWindowDays: null`,
   `backfillClaim: false`, `liveEnabled: false`, `fullArchive: "never_called"`.
 - `XAdapterPreflightError`: exception described above.
 
-The deadline is `min(context.deadline, attemptStart + endpointRequestCapMs)`.
+At attempt start, the elapsed allowance is
+`min(endpointRequestCapMs, context.deadline - utcStart)`. Freeze
+`elapsedCutoff = monotonicStart + allowance` and schedule only its remaining elapsed
+time. Expiry checks before send, after headers and before return reject either
+`monotonicNow() >= elapsedCutoff` **or** `now() >= context.deadline`.
+Forward wall-clock jumps cannot shorten the endpoint cap while the UTC context
+deadline remains future; crossing that UTC deadline still fails conservatively at
+these checks. Backward wall-clock jumps cannot extend the initial UTC allowance
+or the endpoint cap. A wall change is not a reason to restart either timer.
+
 One timer/signal covers send **and complete body consumption**, with no reset at
 headers. Already aborted/expired contexts do not send. Promise racing releases
 the caller even if an injected transport ignores abort; late completions cannot
-become success or start a late body read. Success, failure, timeout and cancellation
-clear the timer/remove the parent listener/abort the attempt's signal.
+become success or start a late body read, including when a timer callback is late.
+Success, failure, timeout and cancellation clear the timer/remove the parent
+listener/abort the attempt's signal.
 
 There is **no default fetch/HTTP client, socket implementation, environment read,
 bearer-header builder, or token loader**. All three adapter/client factories
@@ -281,14 +302,29 @@ npm run typecheck
 git diff --check
 ```
 
-- Adapter: **34 passed**, zero failed/skipped/cancelled.
-- Combined relevant suites: **72 passed** = adapter **34** + ST-03 **25** +
+- Adapter: **43 passed**, zero failed/skipped/cancelled.
+- Combined relevant suites: **81 passed** = adapter **43** + ST-03 **25** +
   contracts **7** + unchanged runtime **6**; zero failed/skipped/cancelled.
 - Full Next route generation + TypeScript check passed; diff whitespace passed.
 - All seven scenarios ran, **38 scripted scenario attempts**; additional tests
   exercise malformed runtime inputs, concurrent freeze conflicts, body/connection
   cancellation, uncooperative transports, late responses, timer cleanup, A30
   target isolation, sparse evidence and missing fields.
+- The review correction adds **9 tests** and augments existing abort/timeout
+  cases with wall jumps: default/injected forward and backward adjustments,
+  unchanged UTC Retry-After timestamps, conservative UTC expiry, shorter initial
+  UTC reservation, unreset body deadlines, late timer callbacks and clock API
+  validation. Four selected new regressions first failed against the reviewed
+  implementation (premature timeout, missed elapsed timeout, rate error masked
+  by timeout), then passed after the monotonic correction. Reproduce the selected
+  regression command:
+
+  ```sh
+  node --conditions=react-server --test \
+    --test-name-pattern='default clock separates|injected forward|monotonic cutoff|Retry-After timestamps' \
+    src/lib/platforms/x/adapter.test.mjs
+  ```
+
 - Network-denial hooks cover module initialization/execution: fetch, HTTP(S),
   HTTP/2, TCP connect/listen, TLS, UDP send/bind, DNS lookup/resolve. Environment
   credential reads are trapped. **0 real network attempts; 0 credential reads.**
@@ -304,5 +340,6 @@ Deadline tests prove the adapter boundary, not a measured hosted runtime.
 ST-12/ST-17 may consume these scripts; collection/runtime integration and
 PostgreSQL/browser/quality acceptance remain separate. E1/E2/E4/E5, ST-19 bounded
 verification, real-content policy, Live acceptance and publication are still
-blocked. Parent owns Draft PR creation/review request. No external review wait
-is part of this assignment.
+blocked. Parent created the original Draft PR; this follow-up is authorized to
+reply and request re-review on that same PR after push, not create another PR.
+No external review wait is part of this assignment.
