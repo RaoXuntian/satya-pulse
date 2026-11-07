@@ -45,6 +45,9 @@
   lane now has its own deadline so early failed discovery cannot silently lend
   its unused time to revisits. `assertRequestActive(permit)` checks the original
   monotonic/wall/host cutoff around awaited root admission.
+  `assertLaneActive(lane)` synchronously checks cancellation, the active phase,
+  and both monotonic/wall lane and work cutoffs inside settlement's existing
+  before/after-write guard. It does not allocate or require another HTTP permit.
 - `src/lib/sync/lease.ts`: optional **Demo-only** final metadata on `finishJob`
   persists counts/orchestration with coverage and owner release in the existing
   finish fence. Metadata is copied, cannot override lease-owned job fields,
@@ -96,7 +99,9 @@ target, real internal UUID map, analyses and coverage; pass this same snapshot
 to all query surfaces. C/U membership remains exclusively the shared classifier.
 `readJob(jobId)` returns the actual persisted record, not a synthetic success.
 During a running job, coverage projects its current admitted stream usage and
-checkpoint. After finish, `readSnapshot().coverage` uses that job's authoritative
+checkpoint. Current-job `rootAdmissions` excludes a root from the unvisited count
+as soon as its attempt fence commits, even while its first request is pending.
+After finish, `readSnapshot().coverage` uses that job's authoritative
 persisted coverage, matching `readJob().coverage` even when the last content
 metadata write ran out of time.
 
@@ -180,7 +185,11 @@ Every shared mutation uses existing `withLease`. Network and analysis calculatio
 remain outside locks. Job metadata spreads the current row on every update,
 preserving ST08 `collectionStreams` and ST09 `ancestorVisits`. Added
 `orchestration` records target, original due count, actual new/revisit root IDs
-and current-run stream results; operational counts distinguish emitted adapter
+and current-run stream results. Optional `DemoJobRecord.rootAdmissions` maps
+`metadataKey(targetId, rootExternalId)` to the actual `RootAttempt`, written in
+the same Demo attempt fence as the global sequence and root timestamp. It is
+job-local, does not mark merely considered roots, and survives subsequent
+metadata updates and finalization. Operational counts distinguish emitted adapter
 calls from conservative admitted page/lookup usage. Counts are observations, not checkpoint/analysis truth. Final
 counts, target association, orchestration, errors and coverage commit atomically
 in the finish fence even if the last normal metadata update missed its deadline.
@@ -265,7 +274,9 @@ rotate only while positive attempt slots/resources exist before expiry.
 
 ## Executed verification
 
-After implementation (2026-11-07), all zero skipped/cancelled:
+Original implementation baseline at
+`b4fae21d28595e9f69184b9c59bdd9eeaef6f8f0` (2026-11-07), all zero
+skipped/cancelled. The later bounded-repair commands/counts are recorded below.
 
 ```text
 npm run test:orchestration    39/39
@@ -346,12 +357,62 @@ The five review corrections were committed/pushed as
 **`3ea1eb424b25f98c2eb6468f9c2707ea73d4e3d7`**. Replied to all five inline
 findings with the fix and failing-before/passing-after evidence. Follow-up
 Copilot review was requested through the API at **16:17:11Z**, with work started
-at **16:17:39Z**. The bounded follow-up check returned no additional substantive
-Copilot review or new findings; the five empty review records associated with
-our inline replies contain no review conclusion. Follow-up remains pending,
-not approved. The later clock-binding regression and final handoff stay on the
-same branch/PR.
+at **16:17:39Z**. At the original handoff, the bounded follow-up check had returned
+no additional substantive review; the five empty review records associated with
+our inline replies contain no review conclusion. The completed follow-up is
+dispositioned below, not treated as approval. The later clock-binding regression
+and final handoff stayed on the same branch/PR.
 
 All corrections remain on the original branch and Draft PR; no extra PR, merge
 or deployment. Do not wait indefinitely for extra review rounds. No unresolved
 correctness finding from the returned review is knowingly left in the code.
+
+### Bounded follow-up: review 5813589031
+
+Repair input: **`b4fae21d28595e9f69184b9c59bdd9eeaef6f8f0`** on the existing
+`copilot/st-12-sync-orchestration` worktree and Draft PR #24. Read Design
+sections 11/12/16, this handoff, all review bodies from
+`gh api repos/RaoXuntian/satya-pulse/pulls/24/reviews --paginate`, and existing
+inline replies. The full review **5813589031** targets
+`3ea1eb424b25f98c2eb6468f9c2707ea73d4e3d7`, state `COMMENTED`, conclusion
+**Needs a closer look**. Despite its “No open issues” banner, its folded body
+contains **two previously missed issues**. Its five resolved findings were
+retained, not reimplemented.
+
+| Folded finding | Correction and regression |
+|---|---|
+| `job.ts:119`, active root counted unvisited | Persist per-job `rootAdmissions` in the same attempt fence as sequence/time, spreading the locked job. Coverage includes these admissions before orchestration is updated. Held first discovery/revisit requests report 2 remaining out of 3 roots; later jobs cannot inherit old admissions. Atomicity, no dirty reads, no admission for failed/merely considered requests, rollback and collector-extension/finalization preservation are covered. |
+| `job.ts:298`, settlement after elapsed budget | Add synchronous `SyncBudget.assertLaneActive("discovery" \| "revisit"): void` and invoke it through the existing settlement guard before/after writes. Quote-metadata await regressions cross work, discovery-lane and reserved-revisit-lane cutoffs while rolling wall time back. Due time, streak and last visit remain unchanged; actual attempt sequence/time and admission metadata survive; `deadline_exceeded` stays explicit. A post-staging expiry regression proves transaction rollback. Cancellation and the five old correction regressions still pass. |
+
+No captured-wall-only admission check or new `Promise.race` was added. Existing
+application/runner/lifecycle signatures, shared HTTP contracts, PostgreSQL APIs
+and ST15 entry points are unchanged. Only the optional Demo job metadata field
+and additive concrete-budget guard are new. No ST15 code, parent integration
+merges, new branch/PR or main changes were pulled into this branch.
+
+Executed against this repair on 2026-11-07, all successful runs zero
+skipped/cancelled:
+
+```text
+node --conditions=react-server --test --test-name-pattern='review follow-up:|two-clock lane guard' src/lib/sync/job.test.mjs src/lib/sync/sync.test.mjs
+  BEFORE production fix: 0 passed / 10 failed (expected red)
+  AFTER production fix: 10/10 passed
+node --conditions=react-server --test src/lib/sync/job.test.mjs src/lib/sync/sync.test.mjs
+  73/73 (47 orchestration + 26 sync; original 39 + 24 retained)
+npm run test:revisit:postgres  11/11, isolated real PostgreSQL 17.11
+npm run typecheck             pass
+npm test                     356/356 (346 original + 10 regressions)
+npm run test:postgres         100/100, isolated real PostgreSQL 17.11
+npm run build                pass, Next.js 16.4.5 production build
+git diff --check             pass
+```
+
+Before the fix, held requests reported **3 instead of 2** unvisited roots, and
+all three quote-metadata expiry cases incorrectly advanced an empty root's due
+time by **12 hours** and streak to **1**. The same assertions pass unchanged
+after repair. Aggregate runs cover the shared collectors, analysis and fencing
+consumers; these are this branch's results, **not** the parent's later ST15/HTTP
+integration totals. Existing isolated PostgreSQL harnesses cleaned up their
+owned containers/volumes. No additional review cycle is requested: delivery is
+the same-branch push and a disposition comment on PR #24; merge-forward and
+full ST15/ST17 integration validation remain with the parent.

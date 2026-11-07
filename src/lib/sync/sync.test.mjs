@@ -346,6 +346,38 @@ test("tail analysis remains success-capped; Demo T11 provenance grants no Live p
     /invalid_store_mode/);
 });
 
+test("two-clock lane guard is synchronous, phase-owned and cancellation-aware without requiring unused HTTP", async () => {
+  const s = await setup();
+  assert.throws(() => s.budget.assertLaneActive("discovery"), (error) => error.code === "deadline_exceeded");
+  s.budget.finishInitialAnalysis(false);
+  assert.equal(s.budget.assertLaneActive("discovery"), undefined);
+  await request(s);
+  await request(s);
+  assert.equal((await s.budget.snapshot(s.token)).discovery.remainingHttpAttempts, 0);
+  assert.doesNotThrow(() => s.budget.assertLaneActive("discovery"));
+  s.budget.finishDiscovery();
+  assert.throws(() => s.budget.assertLaneActive("discovery"), (error) => error.code === "deadline_exceeded");
+  assert.doesNotThrow(() => s.budget.assertLaneActive("revisit"));
+  s.budget.cancel();
+  assert.throws(() => s.budget.assertLaneActive("revisit"), (error) => error.code === "request_cancelled");
+});
+
+test("two-clock lane guard honors independent wall and monotonic work/discovery/revisit cutoffs", async () => {
+  for (const cutoff of ["work", "discovery", "revisit"]) {
+    for (const clock of ["wall", "monotonic"]) {
+      const s = await setup({ due: cutoff === "work" ? 0 : 1 });
+      s.budget.finishInitialAnalysis(false);
+      if (cutoff === "revisit") s.budget.abandonDiscovery();
+      const lane = cutoff === "revisit" ? "revisit" : "discovery";
+      const elapsed = (s.config.maxRuntimeMs - s.config.finalizeReserveMs) / (cutoff === "work" ? 1 : 2);
+      assert.doesNotThrow(() => s.budget.assertLaneActive(lane));
+      if (clock === "wall") s.clocks.wallJump(elapsed);
+      else { s.clocks.advance(elapsed); s.clocks.wallJump(-elapsed); }
+      assert.throws(() => s.budget.assertLaneActive(lane), (error) => error.code === "deadline_exceeded");
+    }
+  }
+});
+
 test("metadata extension preserves ST04 canonical ID validation and valid analyses", async () => {
   const s = await setup();
   const before = s.store.snapshot();
