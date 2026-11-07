@@ -100,7 +100,7 @@ export class SyncBudget implements RequestBudget {
   private wallDeadline(deadline: Deadline): string {
     return iso(Math.min(deadline.wall, this.clocks.wallNow() + deadline.mono - this.clocks.monotonicNow()));
   }
-  private isCancelled() {
+  isCancelled(): boolean {
     return this.cancellation.signal.aborted || this.options.signal?.aborted === true;
   }
   private requireToken(token: LeaseToken) {

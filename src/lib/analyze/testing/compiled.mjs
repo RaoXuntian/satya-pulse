@@ -22,6 +22,7 @@ export const {
   analysisCoverage, RECENT_ANALYSIS_ERRORS,
 } = require(path.join(build, "lib/analyze/catch-up.js"));
 export const { analyze, ANALYZER_VERSION } = require(path.join(build, "lib/analyze/analyzer.js"));
+export const { analysisRows } = require(path.join(build, "lib/analyze/analysis-state.js"));
 export const { DemoLeaseStore, PostgresLeaseStore } = require(path.join(build, "lib/sync/lease.js"));
 export const { SyncBudget } = require(path.join(build, "lib/sync/budget.js"));
 export const { createDemoSyncConfig } = require(path.join(build, "lib/sync/demo-config.js"));

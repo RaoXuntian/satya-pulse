@@ -68,10 +68,18 @@ async function runSlice(options: CatchUpOptions, phase: "initial" | "tail"): Pro
   const report = (code: SanitizedError["code"]) => {
     if (!errors.some((row) => row.code === code)) errors.push({ code, occurredAt: new Date(clocks.wallNow()).toISOString() });
   };
+  const checkCancellation = () => {
+    if (!budget.isCancelled()) return false;
+    reason = "cancelled";
+    report("request_cancelled");
+    return true;
+  };
   while (true) {
+    if (checkCancellation()) break;
     const observedWall = clocks.wallNow();
     const observedMono = clocks.monotonicNow();
     const snapshot = await budget.snapshot(token);
+    if (checkCancellation()) break;
     const sliceMs = snapshot.remainingAnalysisTimeMs;
     const wallEnd = Math.min(Date.parse(snapshot.workDeadline), observedWall + sliceMs);
     const monoEnd = observedMono + sliceMs;
@@ -83,10 +91,17 @@ async function runSlice(options: CatchUpOptions, phase: "initial" | "tail"): Pro
     if (!admission) {
       if (backlog === null) {
         try {
-          const observed = await store.inspect(token, snapshot.workDeadline, targetId);
-          if (observed.kind === "committed") backlog = observed.value;
-          else { reason = observed.kind; report(observed.kind); break; }
-        } catch { reason = "storage_error"; report("transaction_failed"); break; }
+          const observed = await store.inspect(token, deadline, targetId);
+          if (observed.kind !== "committed") {
+            if (!checkCancellation()) { reason = observed.kind; report(observed.kind); }
+            break;
+          }
+          backlog = observed.value;
+          if (checkCancellation()) break;
+        } catch {
+          if (!checkCancellation()) { reason = "storage_error"; report("transaction_failed"); }
+          break;
+        }
       }
       reason = backlog.count === 0 ? "drained" :
         snapshot.remainingAnalysisCount === 0 || attempted > 0 ? "budget_exhausted" : "no_time";
@@ -168,7 +183,7 @@ async function runSlice(options: CatchUpOptions, phase: "initial" | "tail"): Pro
     }
   }
   let collectionReady = false;
-  if (phase === "initial" && ["drained", "budget_exhausted", "no_time"].includes(reason)) {
+  if (!checkCancellation() && phase === "initial" && ["drained", "budget_exhausted", "no_time"].includes(reason)) {
     budget.finishInitialAnalysis((backlog?.count ?? 1) > 0);
     collectionReady = true;
   }

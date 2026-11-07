@@ -257,8 +257,9 @@ export class PostgresAnalysisStore extends AnalysisStore {
            FROM analysis_cursor WHERE watch_target_id=$1`, [target],
         )).rows[0];
         return row && {
-          postedAt: row.postedAt instanceof Date && Number.isFinite(row.postedAt.getTime())
-            ? row.postedAt.toISOString() : null,
+          postedAt: row.postedAt === null ? null :
+            row.postedAt instanceof Date && Number.isFinite(row.postedAt.getTime())
+              ? row.postedAt.toISOString() : undefined,
           externalId: row.externalId,
         };
       },
