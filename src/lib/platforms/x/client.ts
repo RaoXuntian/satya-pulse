@@ -50,12 +50,17 @@ export interface FixtureTransport {
 }
 
 export interface FixtureClock {
+  /** UTC epoch milliseconds, for timestamps and the absolute context deadline. */
   now(): number;
+  /** Monotonically increasing elapsed milliseconds, independent of UTC adjustments. */
+  monotonicNow(): number;
+  /** Schedule using elapsed time, not an adjustable UTC clock. */
   schedule(callback: () => void, delayMs: number): () => void;
 }
 
 export const systemFixtureClock: FixtureClock = Object.freeze<FixtureClock>({
   now: () => Date.now(),
+  monotonicNow: () => performance.now(),
   schedule(callback, delayMs) {
     const timer = setTimeout(callback, delayMs);
     return () => clearTimeout(timer);
@@ -85,7 +90,8 @@ export function createCandidateClient(options: CandidateClientOptions) {
   if (!transport || transport.kind !== "fixture" || typeof transport.send !== "function" ||
       !Number.isSafeInteger(endpointRequestCapMs) || endpointRequestCapMs <= 0 ||
       endpointRequestCapMs > 2_147_483_647 ||
-      !clock || typeof clock.now !== "function" || typeof clock.schedule !== "function") {
+      !clock || typeof clock.now !== "function" || typeof clock.monotonicNow !== "function" ||
+      typeof clock.schedule !== "function") {
     throw new XAdapterPreflightError("invalid_input");
   }
 
@@ -102,12 +108,18 @@ export function createCandidateClient(options: CandidateClientOptions) {
         return failure("invalid_payload");
       }
       const deadline = instantMillis(context.deadline);
-      const now = clock.now();
-      if (deadline === null || !Number.isFinite(now)) return failure("invalid_payload");
+      const monotonicStart = clock.monotonicNow();
+      const utcStart = clock.now();
+      if (deadline === null || !Number.isFinite(utcStart) || !Number.isFinite(monotonicStart)) {
+        return failure("invalid_payload");
+      }
       const parentSignal = context.signal;
       if (parentSignal.aborted) return failure("request_cancelled");
-      const cutoff = Math.min(deadline, now + endpointRequestCapMs);
-      if (cutoff <= now) return failure("request_timeout");
+      const timeoutMs = Math.min(deadline - utcStart, endpointRequestCapMs);
+      if (timeoutMs <= 0) return failure("request_timeout");
+      // Freeze the initial UTC allowance in elapsed time; clock rollback cannot extend it.
+      const elapsedCutoff = monotonicStart + timeoutMs;
+      const hasExpired = () => clock.monotonicNow() >= elapsedCutoff || clock.now() >= deadline;
 
       const controller = new AbortController();
       let httpStatus: number | null = null;
@@ -122,7 +134,10 @@ export function createCandidateClient(options: CandidateClientOptions) {
       };
       const onAbort = () => cancel("request_cancelled");
       parentSignal.addEventListener("abort", onAbort, { once: true });
-      const clearTimer = clock.schedule(() => cancel("request_timeout"), cutoff - now);
+      const clearTimer = clock.schedule(
+        () => cancel("request_timeout"),
+        Math.max(0, elapsedCutoff - clock.monotonicNow()),
+      );
       const snapshot = Object.freeze({
         method: request.method,
         path: request.path,
@@ -132,10 +147,10 @@ export function createCandidateClient(options: CandidateClientOptions) {
       const attempt = async (): Promise<AdapterResult<CandidateHttpResponse>> => {
         let readingBody = false;
         try {
-          if (clock.now() >= cutoff) cancel("request_timeout");
+          if (hasExpired()) cancel("request_timeout");
           if (controller.signal.aborted) return failure(interruption!);
           const response = await transport.send(snapshot, controller.signal);
-          if (clock.now() >= cutoff) cancel("request_timeout");
+          if (hasExpired()) cancel("request_timeout");
           if (controller.signal.aborted) return failure(interruption!, httpStatus);
           if (!record(response) || !Number.isInteger(response.httpStatus) ||
               response.httpStatus < 100 || response.httpStatus > 599 ||
@@ -166,7 +181,7 @@ export function createCandidateClient(options: CandidateClientOptions) {
         const result = await Promise.race([attempt(), interrupted]);
         if (interruption !== null) return failure(interruption, httpStatus);
         if (parentSignal.aborted) return failure("request_cancelled", httpStatus);
-        if (clock.now() >= cutoff) return failure("request_timeout", httpStatus);
+        if (hasExpired()) return failure("request_timeout", httpStatus);
         return result;
       } finally {
         clearTimer();
