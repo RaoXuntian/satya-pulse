@@ -277,3 +277,57 @@ integration tests. This branch's actual PG count is 34; the parent's reported
 dependency or lockfile change is needed. Earlier build evidence above belongs
 to the preceding storage revision; this test-helper-only follow-up did not rerun
 the application build. No main/deploy/Live/X gate changed.
+
+## Failed Docker creation-response cleanup follow-up
+
+Input: `cb99245390a765f5312a46c0be0b672e701eaf65`, still on the original
+ST-04 branch/worktree. Read review `5814436959` and its complete body/inline
+finding `4503312138` on aggregate `14e049b0f2203f9c77776391dd27a268674b7d6a`.
+That aggregate's helper matches this task's input; no integration merge was
+needed. This patch changes only the helper, its existing safety test and handoff.
+No new script/dependency, production code, ST-05 seam or migration change.
+
+**Disposition: fixed with a reproduced regression.** Mark creation as attempted
+before invoking `docker run`, not only after receiving its response. Any failed
+attempt therefore inspects the generated UUID name on the already-pinned local
+daemon, with `--type=container`, and force-removes the container plus anonymous
+volume only after the exact ownership label matches. A positively identified
+not-found response for this generated name is a no-op, not a claimed removal.
+Unknown inspection errors, another name's not-found message, foreign ownership,
+and failed removal are errors, never presumed cleanup success.
+
+Startup failure is always reported: successful cleanup rethrows the original
+error unchanged; failed cleanup throws `AggregateError` with the original error
+as `cause` and `[originalError, cleanupError]` in `errors`. Signal listeners are
+unregistered even when cleanup fails. Public signatures, optional injection
+parameters and `{pool, dispose, database}` return structure are unchanged.
+All 12 existing locality cases, endpoint/env pinning, UUID, timeout and ownership
+guards remain intact.
+
+```text
+npm run test:postgres:safety  # fake CLI + fake Pool, not real PostgreSQL
+  RED:   17 tests; 12 passed; 5 failed; 0 skipped; exit 1
+  GREEN: 17 tests; 17 passed; 0 failed; 0 skipped; exit 0
+npm run test:postgres        # actual UUID-isolated PostgreSQL 17.11
+  34 tests; 34 passed; 0 failed; 0 skipped; exit 0
+  ST04 PostgreSQL container and anonymous volume removed
+npm run typecheck
+  route generation and tsc exit 0
+git diff --check
+  exit 0
+```
+
+The five new fake-CLI cases cover creation followed by timeout/lost response
+(including environment/context drift), no created container, foreign ownership,
+inspection failure and removal failure. They assert pinned routing, exact
+original-error preservation or aggregate diagnostics, no false success log,
+and signal-listener cleanup. No actual remote access or context modification
+was used. Failed-creation simulations do not inflate real PG counts: the guard
+stage is now **17**, while this branch's real PG stage remains **34** and the
+parent's aggregate real PG baseline remains **100**.
+
+No whole-review re-request is made for this precise fix. Parent owns the
+aggregate thread response and the final merged-head pipeline. The parent's
+reported 685/685 + 63/63 verification applies to its prior `14e049b` input,
+not this new patch; it is not claimed as new-head acceptance here. Existing
+002/003 disposition is unchanged and no migration logic was reopened.
