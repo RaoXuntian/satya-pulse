@@ -203,3 +203,26 @@ a new `--report` path for subsequent submissions so an earlier result is not
 silently replaced. The coordinator must keep reports away from annotators.
 No actual authorization, independent quality pass, Live gate, or release is
 claimed. ST19/ST20 are outside this task.
+
+## Draft and review disposition
+
+Draft PR **28** targets `copilot/demo-accepted`. No PR template was present in
+the worktree. The specialized PR tool was attempted after the successful push
+and reported no active client; the permitted `gh` fallback created the draft.
+`gh pr edit --add-reviewer Copilot` could not resolve the login, so the REST
+request for `copilot-pull-request-reviewer[bot]` was used successfully; the
+timeline confirms the Copilot review request at `2026-11-07T18:04:01Z`.
+
+Copilot review **5814163500**, submitted `2026-11-07T18:06:43Z`, reviewed
+implementation head `aee85dc3ebf27027f83508bc26d928b63738a1ab`. Its **entire**
+body, including the folded details, was read. It recommends approval with no
+active issues; the review state is `COMMENTED`, not a formal `APPROVED` vote.
+The REST inline/issue-comment lists and complete GraphQL review-thread list
+were also read: all were empty. No hidden or open findings required a fix or
+regression. Review polling was bounded to four 30-second checks.
+
+The final handoff-only follow-up records this disposition without changing
+the reviewed implementation or frozen inputs. Review JSON is retained under
+`.test-build/quality/pr28-{reviews,review-comments,issue-comments}.json`.
+Code review is **not** independent human labeling or quality authorization;
+ST18 acceptance remains **BLOCKED**.
