@@ -12,12 +12,13 @@ export type DemoMetadataTable =
   | "jobs"
   | "revisitRoots"
   | "ancestorLookups"
+  | "contentEvents"
   | "analyses"
   | "analysisCursors"
   | "analysisAttempts";
 
 export const metadataTables: readonly DemoMetadataTable[] = Object.freeze([
-  "lease", "jobs", "revisitRoots", "ancestorLookups",
+  "lease", "jobs", "revisitRoots", "ancestorLookups", "contentEvents",
   "analyses", "analysisCursors", "analysisAttempts",
 ]);
 
