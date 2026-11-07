@@ -53,7 +53,38 @@ actual-API fixture. Production time limits and the strict success assertion
 must remain unchanged, with deadline/partial cases still separately tested.
 This failed record is retained, not relabeled or retried into acceptance.
 
-The final complete clean-commit pipeline is recorded after that correction.
+### Clean integrated run
+
+`npm run verify:demo` on clean
+`14e049b0f2203f9c77776391dd27a268674b7d6a` passed **685/685** tests and
+**63/63** executed obligations, with zero failed/skipped/cancelled/todo/flaky
+cases. Typecheck and production build also passed.
+
+| Executed stage | Passed |
+|---|---:|
+| Unit | 373 |
+| Cross-module/registry/process/fingerprint | 22 |
+| Quality harness (not human quality acceptance) | 79 |
+| Offline evidence gates | 4 |
+| Docker locality guards (fake CLI) | 12 |
+| Actual HTTP | 12 |
+| Actual isolated PostgreSQL | 100 |
+| UI (65 mocked regressions, 4 actual-route cases) | 69 |
+| Additional actual-API browser matrix | 14 |
+
+Artifact:
+`.test-build/acceptance/62f22a03-dbab-4167-92d5-4f24bbdf82d5/evidence.json`.
+SHA256: `a936ae89ff57080ea4a79d6cd23d9e581458e59955a215ef65570038ac64760f`.
+All-input source fingerprint:
+`9d1b70d4fcf348c5af6a48f3e6af4bede47be0e1c86ceed5d9e79fe287ad50e6`.
+Build ID: `PvNOnOb0MOMavDvAn57rI`; `dirty=false`.
+
+The subsequent aggregate review 5814436959 found one additional failed-Docker-
+creation cleanup path (4503312138). That precise finding is being fixed on
+ST04 with new regressions before final acceptance; this successful run is not
+used to dismiss it. The final clean-head confirmation is published as the
+machine-derived receipt on PR29, avoiding a self-referential commit hash in
+this document.
 
 ## Final aggregate review regressions
 
