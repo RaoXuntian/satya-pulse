@@ -30,10 +30,22 @@ export interface TransactionLimits {
   readonly lockTimeoutMs: number;
   readonly statementTimeoutMs: number;
   readonly idleInTransactionTimeoutMs: number;
+  readonly transactionTimeoutMs?: number;
 }
 
-type TransactionState = { failed: boolean; failure?: unknown };
+type TransactionState = {
+  failed: boolean;
+  failure?: unknown;
+  repositoryFailure?: boolean;
+  limitTime(ms: number): void;
+};
 const activeTransactions = new WeakMap<SqlClient, TransactionState>();
+
+export function limitTransactionTime(client: SqlClient, milliseconds: number): void {
+  const state = activeTransactions.get(client);
+  if (!state) throw new Error("Transaction is closed");
+  state.limitTime(milliseconds);
+}
 
 export function sha256Text(text: string | null, availability: NormalizedPost["availability"]): string | null {
   if (availability !== "available" || text === null) return null;
@@ -48,40 +60,92 @@ export async function inTransaction<T>(
   if (limits && Object.values(limits).some((value) =>
     !Number.isInteger(value) || value <= 0 || value > 2_147_483_647
   )) throw new Error("invalid_transaction_limits");
-  const client = await pool.connect();
-  const state: TransactionState = { failed: false };
+  let timedOut = false;
+  let released = false;
+  let client: SqlClient | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let expires = Infinity;
+  let rejectTimeout!: (error: Error) => void;
+  const timeout = new Promise<never>((_, reject) => {
+    rejectTimeout = reject;
+  });
+  const limitTime = (ms: number) => {
+    if (!Number.isFinite(ms) || ms <= 0 || ms > 2_147_483_647) {
+      throw new Error("invalid_transaction_limits");
+    }
+    expires = Math.min(expires, performance.now() + ms);
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timedOut = true;
+      if (client && !released) {
+        released = true;
+        client.release(true);
+      }
+      rejectTimeout(new Error("transaction_timeout"));
+    }, Math.max(1, expires - performance.now()));
+  };
+  if (limits?.transactionTimeoutMs !== undefined) limitTime(limits.transactionTimeoutMs);
+  const connecting = Promise.resolve().then(() => pool.connect()).then((connected) => {
+    if (timedOut) {
+      connected.release(true);
+      throw new Error("transaction_timeout");
+    }
+    client = connected;
+    return connected;
+  });
+  try { await Promise.race([connecting, timeout]); }
+  catch (error) { clearTimeout(timer); throw error; }
+  const connection = client!;
+  const state: TransactionState = { failed: false, limitTime };
+  let active = true;
+  const scoped: SqlClient = {
+    async query<Row>(text: string, values?: readonly unknown[]) {
+      if (!active || timedOut) throw new Error("Transaction is closed");
+      if (state.failed) throw state.failure;
+      try { return await connection.query<Row>(text, values); }
+      catch (error) { state.failed = true; state.failure = error; throw error; }
+    },
+    release() { throw new Error("Transaction owns its connection"); },
+  };
   let began = false;
   let destroy = false;
   try {
-    await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+    await Promise.race([connection.query("BEGIN ISOLATION LEVEL READ COMMITTED"), timeout]);
     began = true;
-    activeTransactions.set(client, state);
+    activeTransactions.set(scoped, state);
     if (limits) {
-      await client.query(
+      await Promise.race([connection.query(
         `SELECT set_config('lock_timeout', $1, true),
                 set_config('statement_timeout', $2, true),
                 set_config('idle_in_transaction_session_timeout', $3, true)`,
         [limits.lockTimeoutMs, limits.statementTimeoutMs, limits.idleInTransactionTimeoutMs]
           .map((value) => `${value}ms`),
-      );
+      ), timeout]);
     }
-    const result = await operation(client);
-    if (state.failed) throw state.failure;
-    const committed = await client.query("COMMIT");
+    const result = await Promise.race([operation(scoped), timeout]);
+    if (state.failed) {
+      if (state.repositoryFailure) throw state.failure;
+      throw new Error("transaction_aborted", { cause: state.failure });
+    }
+    active = false;
+    const committed = await Promise.race([connection.query("COMMIT"), timeout]);
     if (committed.command === "ROLLBACK") throw new Error("transaction_aborted");
     return result;
   } catch (error) {
-    if (began) {
+    active = false;
+    if (began && !timedOut) {
       try {
-        await client.query("ROLLBACK");
+        await Promise.race([connection.query("ROLLBACK"), timeout]);
       } catch {
         destroy = true;
       }
     }
     throw error;
   } finally {
-    activeTransactions.delete(client);
-    client.release(destroy);
+    active = false;
+    clearTimeout(timer);
+    activeTransactions.delete(scoped);
+    if (!released) { released = true; connection.release(destroy); }
   }
 }
 
@@ -117,6 +181,7 @@ export async function withPostgresRepositories<T>(
     if (state.failed) throw state.failure;
     return result;
   } catch (error) {
+    state.repositoryFailure = true;
     if (!state.failed) {
       state.failed = true;
       state.failure = error;

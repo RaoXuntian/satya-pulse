@@ -4,3 +4,5 @@ export type {
   DemoTarget,
   DemoTransaction,
 } from "./demo";
+export { metadataKey } from "./metadata";
+export type { DemoMetadataTable, DemoMetadataSnapshot, DemoAnalysisRow } from "./metadata";

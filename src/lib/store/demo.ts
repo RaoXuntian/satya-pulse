@@ -1,4 +1,5 @@
 import { randomUUID, createHash } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   classifyAuthorIdentity,
   type EdgeTargetScope,
@@ -8,6 +9,11 @@ import {
   type PostTargetLink,
 } from "../contracts";
 import { validateCheckpoint, validateExternalId } from "./validation";
+import {
+  cloneMetadata, emptyMetadata, immutableRow, metadataKey, snapshotMetadata, validateAnalysisRow,
+  type DemoAnalysisRow,
+  type DemoMetadata, type DemoMetadataSnapshot, type DemoMetadataTable,
+} from "./metadata";
 
 export interface DemoTarget {
   readonly id: string;
@@ -41,12 +47,21 @@ interface DemoState {
   links: Map<string, StoredLink>;
   edges: Map<string, StoredEdge>;
   scopes: Map<string, EdgeTargetScope>;
-  roots: Set<string>;
-  lookups: Set<string>;
+  metadata: DemoMetadata;
   checkpoints: Map<string, PageMutationPlan["nextCheckpoint"]>;
 }
 
 export interface DemoTransaction {
+  limitTime(milliseconds: number): void;
+  snapshot(): DemoStoreSnapshot;
+  metadataGet<T>(table: DemoMetadataTable, key: string): Readonly<T> | undefined;
+  metadataSet<T>(table: DemoMetadataTable, key: string, value: T): void;
+  metadataDelete(table: DemoMetadataTable, key: string): void;
+  metadataEntries<T>(table: DemoMetadataTable): readonly (readonly [string, Readonly<T>])[];
+  commitPage(
+    plan: PageMutationPlan,
+    expectedCheckpoint?: PageMutationPlan["expectedCheckpoint"],
+  ): "committed" | "stale";
   addTarget(target: DemoTarget): void;
   upsertPost(post: NormalizedPost): string;
   upsertTargetLink(link: PostTargetLink): void;
@@ -71,10 +86,16 @@ export interface DemoTransaction {
 
 interface ActiveDemoTransaction extends DemoTransaction {
   assertUsable(): void;
+  abort(error: unknown): void;
   close(): void;
 }
 
 export interface DemoStoreSnapshot {
+  readonly analyses: readonly DemoAnalysisRow[];
+  readonly targets: readonly DemoTarget[];
+  readonly storedPosts: readonly StoredPost[];
+  readonly checkpoints: readonly (readonly [string, PageMutationPlan["nextCheckpoint"]])[];
+  readonly metadata: DemoMetadataSnapshot;
   readonly posts: readonly NormalizedPost[];
   readonly links: readonly {
     readonly postExternalId: string;
@@ -96,8 +117,7 @@ function emptyState(): DemoState {
     links: new Map(),
     edges: new Map(),
     scopes: new Map(),
-    roots: new Set(),
-    lookups: new Set(),
+    metadata: emptyMetadata(),
     checkpoints: new Map(),
   };
 }
@@ -111,8 +131,7 @@ function cloneState(state: DemoState): DemoState {
     ),
     edges: new Map([...state.edges].map(([key, edge]) => [key, { ...edge }])),
     scopes: new Map(state.scopes),
-    roots: new Set(state.roots),
-    lookups: new Set(state.lookups),
+    metadata: cloneMetadata(state.metadata),
     checkpoints: new Map(state.checkpoints),
   };
 }
@@ -289,7 +308,7 @@ function reconcileAuthored(state: DemoState, externalId: string): void {
   }
 }
 
-function makeTransaction(state: DemoState): ActiveDemoTransaction {
+function makeTransaction(state: DemoState, limitTime: (milliseconds: number) => void): ActiveDemoTransaction {
   let active = true;
   let failed = false;
   let failure: unknown;
@@ -298,6 +317,55 @@ function makeTransaction(state: DemoState): ActiveDemoTransaction {
     if (failed) throw failure;
   };
   const transaction: ActiveDemoTransaction = {
+    limitTime(milliseconds) {
+      ensureActive();
+      limitTime(milliseconds);
+    },
+    snapshot() {
+      ensureActive();
+      return snapshotState(state);
+    },
+    metadataGet<T>(table: DemoMetadataTable, key: string) {
+      ensureActive();
+      return state.metadata[table].get(key) as Readonly<T> | undefined;
+    },
+    metadataSet(table, key, value) {
+      ensureActive();
+      if (table === "revisitRoots" || table === "ancestorLookups") {
+        const parts: unknown = JSON.parse(key);
+        const length = table === "revisitRoots" ? 2 : 3;
+        if (!Array.isArray(parts) || parts.length !== length ||
+          parts.some((part) => typeof part !== "string")) throw new Error("invalid_metadata_key");
+        targetIdentity(state, parts[0]);
+        for (const id of parts.slice(1)) validateExternalId(id);
+      }
+      if (table === "analysisCursors") targetIdentity(state, key);
+      if (value !== null && typeof value === "object") {
+        const row = value as Record<string, unknown>;
+        for (const field of ["postExternalId", "rootExternalId", "missingExternalId", "externalId", "lastExternalId"]) {
+          if (row[field] !== undefined && row[field] !== null) validateExternalId(row[field]);
+        }
+      }
+      if (table === "analyses") {
+        validateAnalysisRow(value, key);
+        if (!state.posts.has(value.postExternalId)) throw new Error("Missing analyzed post");
+      }
+      state.metadata[table].set(key, immutableRow(value));
+    },
+    metadataDelete(table, key) {
+      ensureActive();
+      state.metadata[table].delete(key);
+    },
+    metadataEntries<T>(table: DemoMetadataTable) {
+      ensureActive();
+      return Object.freeze([...state.metadata[table]].map(([key, value]) =>
+        Object.freeze([key, value] as const),
+      )) as readonly (readonly [string, Readonly<T>])[];
+    },
+    commitPage(plan, expected = plan.expectedCheckpoint) {
+      ensureActive();
+      return applyPage(transaction, plan, expected);
+    },
     addTarget(target) {
       ensureActive();
       if (target.externalId !== null) validateExternalId(target.externalId);
@@ -430,17 +498,27 @@ function makeTransaction(state: DemoState): ActiveDemoTransaction {
       ensureActive();
       validateExternalId(rootExternalId);
       targetIdentity(state, targetId);
-      state.roots.add(JSON.stringify([targetId, rootExternalId]));
+      const key = metadataKey(targetId, rootExternalId);
+      if (!state.metadata.revisitRoots.has(key)) {
+        state.metadata.revisitRoots.set(key, immutableRow({ targetId, rootExternalId }));
+      }
     },
     addLookup(targetId, rootExternalId, missingExternalId) {
       ensureActive();
       validateExternalId(rootExternalId);
       validateExternalId(missingExternalId);
       targetIdentity(state, targetId);
-      state.lookups.add(JSON.stringify([targetId, rootExternalId, missingExternalId]));
+      const key = metadataKey(targetId, rootExternalId, missingExternalId);
+      if (!state.metadata.ancestorLookups.has(key)) {
+        state.metadata.ancestorLookups.set(key,
+          immutableRow({ targetId, rootExternalId, missingExternalId, state: "open" }));
+      }
     },
     assertUsable() {
       ensureActive();
+    },
+    abort(error) {
+      if (!failed) { failed = true; failure = error; }
     },
     close() {
       active = false;
@@ -468,6 +546,7 @@ function makeTransaction(state: DemoState): ActiveDemoTransaction {
 export class DemoStore {
   private state = emptyState();
   private queue: Promise<void> = Promise.resolve();
+  private readonly context = new AsyncLocalStorage<ActiveDemoTransaction>();
 
   get posts(): readonly NormalizedPost[] {
     return Object.freeze([...this.state.posts.values()].map(({ value }) => value));
@@ -481,24 +560,58 @@ export class DemoStore {
     await this.transaction((transaction) => transaction.addTarget(target));
   }
 
-  async transaction<T>(operation: (transaction: DemoTransaction) => Promise<T> | T): Promise<T> {
+  async transaction<T>(
+    operation: (transaction: DemoTransaction) => Promise<T> | T,
+    timeoutMs?: number,
+  ): Promise<T> {
+    const enclosing = this.context.getStore();
+    if (enclosing) {
+      const error = new Error("nested_demo_transaction");
+      enclosing.abort(error);
+      throw error;
+    }
+    if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs <= 0 ||
+      timeoutMs > 2_147_483_647)) throw new Error("invalid_transaction_limits");
+    let deadline = Infinity;
     const prior = this.queue;
     let release!: () => void;
     this.queue = new Promise<void>((resolve) => {
       release = resolve;
     });
-    await prior;
-    const draft = cloneState(this.state);
-    const transaction = makeTransaction(draft);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let rejectTimeout!: (error: Error) => void;
+    const timeout = new Promise<never>((_, reject) => {
+      rejectTimeout = reject;
+    });
+    const limitTime = (ms: number) => {
+      if (!Number.isFinite(ms) || ms <= 0 || ms > 2_147_483_647) throw new Error("invalid_transaction_limits");
+      deadline = Math.min(deadline, performance.now() + ms);
+      clearTimeout(timer);
+      timer = setTimeout(() => rejectTimeout(new Error("transaction_timeout")),
+        Math.max(1, deadline - performance.now()));
+    };
+    if (timeoutMs !== undefined) limitTime(timeoutMs);
+    let acquired = false;
+    let transaction: ActiveDemoTransaction | undefined;
     try {
-      const result = await operation(transaction);
+      await Promise.race([prior, timeout]);
+      acquired = true;
+      if (performance.now() >= deadline) throw new Error("transaction_timeout");
+      const draft = cloneState(this.state);
+      transaction = makeTransaction(draft, limitTime);
+      const active = transaction;
+      const pending = this.context.run(active, () => Promise.resolve(operation(active)));
+      const result = await Promise.race([pending, timeout]);
+      if (performance.now() >= deadline) throw new Error("transaction_timeout");
       transaction.assertUsable();
       transaction.close();
       this.state = draft;
       return result;
     } finally {
-      transaction.close();
-      release();
+      clearTimeout(timer);
+      transaction?.close();
+      if (acquired) release();
+      else void prior.then(release);
     }
   }
 
@@ -506,7 +619,36 @@ export class DemoStore {
     plan: PageMutationPlan,
     expectedCheckpoint = plan.expectedCheckpoint,
   ): Promise<"committed" | "stale"> {
-    return this.transaction((transaction) => {
+    return this.transaction((transaction) => transaction.commitPage(plan, expectedCheckpoint));
+  }
+
+  async enrichPost(post: NormalizedPost): Promise<void> {
+    await this.transaction((transaction) => transaction.upsertPost(post));
+  }
+
+  async resolveMissingParent(parent: NormalizedPost): Promise<void> {
+    await this.transaction((transaction) => transaction.upsertPost(parent));
+  }
+
+  snapshot(): DemoStoreSnapshot {
+    return snapshotState(this.state);
+  }
+
+  counts(): Readonly<{ posts: number; links: number; edges: number; scopes: number }> {
+    return Object.freeze({
+      posts: this.state.posts.size,
+      links: this.state.links.size,
+      edges: this.state.edges.size,
+      scopes: this.state.scopes.size,
+    });
+  }
+}
+
+function applyPage(
+  transaction: DemoTransaction,
+  plan: PageMutationPlan,
+  expectedCheckpoint: PageMutationPlan["expectedCheckpoint"],
+): "committed" | "stale" {
       if (
         expectedCheckpoint.targetId !== plan.expectedCheckpoint.targetId ||
         expectedCheckpoint.stream !== plan.expectedCheckpoint.stream ||
@@ -545,22 +687,18 @@ export class DemoStore {
         plan.nextCheckpoint,
       );
       return "committed";
-    });
-  }
+}
 
-  async enrichPost(post: NormalizedPost): Promise<void> {
-    await this.transaction((transaction) => transaction.upsertPost(post));
-  }
-
-  async resolveMissingParent(parent: NormalizedPost): Promise<void> {
-    await this.transaction((transaction) => transaction.upsertPost(parent));
-  }
-
-  snapshot(): DemoStoreSnapshot {
+function snapshotState(state: DemoState): DemoStoreSnapshot {
     return Object.freeze({
-      posts: this.posts,
+      analyses: Object.freeze([...state.metadata.analyses.values()] as DemoAnalysisRow[]),
+      targets: Object.freeze([...state.targets.values()]),
+      storedPosts: Object.freeze([...state.posts.values()].map((post) => Object.freeze({ ...post }))),
+      checkpoints: Object.freeze([...state.checkpoints].map((entry) => Object.freeze(entry))),
+      metadata: snapshotMetadata(state.metadata),
+      posts: Object.freeze([...state.posts.values()].map(({ value }) => value)),
       links: Object.freeze(
-        [...this.state.links.values()].map((link) =>
+        [...state.links.values()].map((link) =>
           Object.freeze({
             postExternalId: link.postExternalId,
             targetId: link.targetId,
@@ -569,7 +707,7 @@ export class DemoStore {
         ),
       ),
       edges: Object.freeze(
-        [...this.state.edges.values()].map((edge) =>
+        [...state.edges.values()].map((edge) =>
           Object.freeze({
             edge: edge.value,
             fromPostId: edge.fromPostId,
@@ -577,18 +715,8 @@ export class DemoStore {
           }),
         ),
       ),
-      scopes: Object.freeze([...this.state.scopes.values()]),
+      scopes: Object.freeze([...state.scopes.values()]),
     });
-  }
-
-  counts(): Readonly<{ posts: number; links: number; edges: number; scopes: number }> {
-    return Object.freeze({
-      posts: this.state.posts.size,
-      links: this.state.links.size,
-      edges: this.state.edges.size,
-      scopes: this.state.scopes.size,
-    });
-  }
 }
 
 export function createDemoStore(): DemoStore {
