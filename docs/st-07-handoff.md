@@ -35,3 +35,9 @@ src/lib/collection/classification.test.mjs` **12/12 passed**;
 cover A01/A29/A30/A41/A45/A60, unknown identities, missing/cyclic/safety-capped
 ancestry and cross-root results. Runtime/store integration remains ST-08/ST-17.
 No X requests, credentials, real text, deployment or external-capability claims.
+
+Copilot review of `5f55504` found an off-by-one terminal inspection at the
+safety-hop limit. Fixed in the same branch: inspect the last loaded node's
+terminal state, but never follow an extra edge. Added limit-1 and limit-30
+regressions; `npm run test:classification` passed **13/13**, and
+`npm run typecheck` passed.

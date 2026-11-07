@@ -81,3 +81,15 @@ test("A45/A60 identity remains shared, target-relative and stronger IDs override
   assert.equal(validateResolvedIdentity(target, "1"), null);
   assert.equal(validateResolvedIdentity({ ...target, externalId: null }, "2"), null);
 });
+test("Safety boundary inspects the last loaded terminal node without traversing another edge", () => {
+  assert.equal(classifyFocal(posts.get("1300"), focal, posts, { ...limits, parentSafetyHops: 1 }).classification, "out_of_focal");
+  assert.equal(classifyFocal(posts.get("1202"), focal, posts, { ...limits, parentSafetyHops: 1 }).reason, "safety_limit");
+  const chain = new Map(Array.from({ length: 31 }, (_, index) => {
+    const externalId = String(2000 + index);
+    return [externalId, { ...focal, externalId, references: index === 30 ? [] : [{ type: "replied_to", externalId: String(2001 + index) }] }];
+  }));
+  assert.equal(classifyFocal(chain.get("2000"), focal, chain, limits).classification, "out_of_focal");
+  assert.equal(classifyFocal(chain.get("2000"), focal, chain, { ...limits, parentSafetyHops: 29 }).reason, "safety_limit");
+  chain.set("2030", { ...chain.get("2030"), references: [{ type: "replied_to", externalId: focal.externalId }] });
+  assert.equal(classifyFocal(chain.get("2000"), focal, chain, limits).reason, "safety_limit");
+});
