@@ -326,3 +326,56 @@ Push this bounded patch and request one Copilot review on PR 18; inspect its
 complete body/folded findings/threads and record the result in the PR follow-up,
 without an indefinite re-review loop. Parent owns PR 29 and final real-route
 verification.
+
+## Detail review follow-up — 2026-11-07
+
+Input head: `77b97dde5ab101158ccfdb082b2d8a158280f46e`. Read the complete returned
+review `5814333949`, including its folded body and all four inline comments:
+`4503246660`, `4503246674`, `4503246685`, `4503246702`. The parent reports that the
+preceding theme change is integrated, with its separate real-API theme scenario
+passing **1/1** and search-boundary scenarios **2/2**. Those are parent-reported
+results, not tests run from this original UI-only branch.
+
+| Finding | Fix and regression |
+|---|---|
+| Feed → Details → Back loses scope | Both navigation directions reuse `scopeLink`, retaining target/membership/relation/sentiment/theme/date/search and dropping Feed and Detail cursors. Nested thread Details links retain the same origin scope. Detail API requests remain filter-free. Browser round trips exercise ordinary and unknown-identity membership, Detail pagination, reload and return-query assertions. |
+| One relationship's debt obscures another | Zero labels depend on the exact relationship stream and root, its status/reasons/truncation, matching structural scopes and applicable errors. Target-wide debt, another root/stream, or analysis-only diagnostics cannot overwrite a completed empty relationship. Unscoped collection failures remain conservative; ancestor-lookup errors without a stream concern replies, not direct quotes. Malformed diagnostic scope cannot establish a zero. Eleven subcases cover these combinations. |
+| `find` hides a second scope | Render an accessible relationship list containing every matching scope for the focal root and post, including each depth and attribution, with one PostCard. Reversed server edge order retains both a pending reply and in-focal quote; foreign-root scopes are excluded. Supplied counts of 7 and 9 stay unchanged with one displayed thread post. |
+| Authored/mention coverage implies empty thread | Established empty wording requires both this root's reply and quote streams to be complete and structurally established. Seven subcases cover missing one/both streams, mismatched roots, not-run, truncation and window-gap reasons. The existing genuine-empty positive assertion remains. |
+
+The shared query supplies in-focal relationship counts and the sync coverage
+supplies retained per-stream scope totals. A larger supplied stream total keeps
+unseen non-focal scopes conservative even when bounded `scopedEdges` omit them.
+This is a completeness guard, not client aggregation: no shared count,
+classification, C/U rule or DTO is recomputed or replaced. Aggregate diagnostic
+numbers remain displayed unchanged in the coverage/notice UI.
+
+Only dashboard `detail.tsx`, `post-card.tsx`, `tests/ui/dashboard.spec.ts` and this
+handoff changed. The previous canonical Theme selector and 200-character search
+cap are untouched. No parent/aggregate files, production API, shared contracts,
+store, collection, analyzer, sync, dependencies or repository settings changed.
+The established-empty fixture now supplies zero retained stream counts instead
+of contradicting its empty response; all its existing assertions remain.
+
+Actual commands/results:
+
+- One targeted pre-fix run, `npx playwright test --grep 'review5'`:
+  **4 failed / 0 passed**, one reproduction for each finding.
+- One `npm run typecheck`: **passed**.
+- One `npm run build`: **passed**.
+- One `npm run test:ui`: **65 passed / 0 failed** (1.3 min, two Chromium workers),
+  retaining all prior 61 tests and adding four regressions.
+- Both browser runs used `flock ../ui-ports.lock` with the original worktree's
+  local TMPDIR/browser cache. No port-kills or existing-server reuse.
+- `git diff --check`: **passed**. No installation or backend-wide test rerun.
+
+No existing test registry names changed. Exact new names:
+
+- `review5 detail navigation preserves originating Feed scope without either pagination cursor`
+- `review5 relationship zero evidence is scoped to its stream and root including paginated ancestry`
+- `review5 a dual-scope thread post exposes every focal relationship with one PostCard`
+- `review5 established empty thread requires both complete relationship streams for this root`
+
+Push to the original branch/PR, reply to these four findings and request one
+bounded fix review. Do not iterate review requests merely to obtain a clean body.
+Parent owns aggregate PR 29 and final integrated acceptance.

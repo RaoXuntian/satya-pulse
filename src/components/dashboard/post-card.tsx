@@ -1,10 +1,17 @@
+"use client";
+
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { ArrowUpRight, CircleHelp, FileQuestion, LockKeyhole, MessageSquare, PenLine } from "lucide-react";
 import type { TargetPostDto } from "@/lib/contracts/read-models";
 import { Badge } from "@/components/ui/badge";
 import { timestamp } from "./coverage";
+import { scopeLink } from "./filters";
 
 export function PostCard({ post, targetId, root = false }: { post: TargetPostDto; targetId: string; root?: boolean }) {
+  const params = useSearchParams();
+  const scope = new URLSearchParams(params);
+  scope.set("targetId", targetId);
   const analysis = post.availability === "available" && post.text !== null ? post.effectiveAnalysis : null;
   const invalidAnalysis = analysis?.validity === "ok" && analysis.sentiment === "uncertain";
   const author = post.authorIdentity === "target" ? "Target account" : post.authorIdentity === "other" ? "Other author" : "Unknown author identity";
@@ -16,7 +23,7 @@ export function PostCard({ post, targetId, root = false }: { post: TargetPostDto
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <h3 className="text-sm font-semibold">{author}</h3>
             <span className="font-mono text-[11px] text-muted-foreground">{post.postedAt ? timestamp(post.postedAt) : "Source date unknown"}</span>
-            {!root && <Link href={`/posts/${encodeURIComponent(post.externalId)}?targetId=${encodeURIComponent(targetId)}`} className="ml-auto inline-flex items-center gap-1 rounded px-1 text-xs text-teal-800" aria-label={`Open observation ${post.externalId}`}>Details<ArrowUpRight className="size-3.5" /></Link>}
+            {!root && <Link href={scopeLink(`/posts/${encodeURIComponent(post.externalId)}`, scope)} className="ml-auto inline-flex items-center gap-1 rounded px-1 text-xs text-teal-800" aria-label={`Open observation ${post.externalId}`}>Details<ArrowUpRight className="size-3.5" /></Link>}
           </div>
           <div className="mt-2 flex flex-wrap gap-1.5">
             {post.relations.map((relation) => <Badge key={relation}>{relation}</Badge>)}
