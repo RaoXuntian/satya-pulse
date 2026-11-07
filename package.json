@@ -15,6 +15,7 @@
     "test:classification": "node --conditions=react-server --test src/lib/collection/classification.test.mjs",
     "test:analyzer": "node --conditions=react-server --test src/lib/analyze/analyzer.test.mjs",
     "test:runtime": "node --conditions=react-server --test src/lib/runtime/runtime.test.mjs",
+    "test:adapter": "node --conditions=react-server --test src/lib/platforms/x/adapter.test.mjs",
     "test:postgres": "node --test --test-concurrency=1 src/lib/db/postgres.test.mjs"
   },
   "dependencies": {
