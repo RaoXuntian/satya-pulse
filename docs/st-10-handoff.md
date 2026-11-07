@@ -1,0 +1,32 @@
+# ST-10: Versioned synthetic text analyzer
+
+- Input: main `dc708c74e3eaa5a254e8528efcbef2144942c491` (ST-01/ST-02).
+- Owner: Copilot, GPT-6 Astra. No Cursor task or external request.
+- Paths: `src/lib/analyze/analyzer.ts`, its test, `package.json`, this handoff.
+- Interface: `analyze(text, {now, deadline}) -> EffectiveAnalysisDto`, using the
+  shared contract. `now` and `deadline` are in the same monotonic clock domain.
+- Version: `heuristic-lexicon-1`. English whole-word lexicons, three following
+  English words for negation (punctuation ends the window), immediate Chinese
+  character negation, explicit polarity emoji, fixed theme patterns. Changes to
+  these rules require a new version.
+- No score calibration is claimed; score is null. Conflicting polarity,
+  praise-plus-failure/waiting/layoffs and reported speech abstain. Empty and
+  unsupported text are separate from neutral. Themes are deduplicated.
+- Complexity: input beyond 100,000 UTF-16 code units explicitly fails, never
+  truncates. The synchronous scanner checks its injected deadline at each token,
+  between theme scans and before returning. An error retains analysis debt;
+  ST-11 owns fenced hash/version persistence and error recording.
+
+## Executed evidence
+
+On this implementation, `npm test` passed **35/35**, including **22** analyzer
+cases; `npm run typecheck` passed. The first baseline invocation failed because
+TypeScript/node_modules were absent; `npm ci --no-audit --no-fund` restored the
+lockfile dependencies before the successful run. No dependencies were added.
+
+Synthetic cases exercise A24's pure recomputation seam, A32, theme uniqueness,
+immutability, deterministic repeat results and CPU deadline failure. Hash-match
+write protection and integrated A24 evidence remain ST-04/ST-11/ST-17 obligations.
+These assertions are **not independent quality evaluation**. Human labeling,
+preregistered thresholds, host limits, real X capabilities and release remain
+unapproved. No real text was processed.

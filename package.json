@@ -10,7 +10,8 @@
     "build": "NEXT_TELEMETRY_DISABLED=1 next build",
     "start": "NEXT_TELEMETRY_DISABLED=1 next start",
     "typecheck": "NEXT_TELEMETRY_DISABLED=1 next typegen && tsc --noEmit",
-    "test": "node --conditions=react-server --test src/lib/contracts/contracts.test.mjs src/lib/runtime/runtime.test.mjs",
+    "test": "node --conditions=react-server --test src/lib/contracts/contracts.test.mjs src/lib/runtime/runtime.test.mjs src/lib/analyze/analyzer.test.mjs",
+    "test:analyzer": "node --conditions=react-server --test src/lib/analyze/analyzer.test.mjs",
     "test:runtime": "node --conditions=react-server --test src/lib/runtime/runtime.test.mjs"
   },
   "dependencies": {
