@@ -10,8 +10,8 @@ No main merge is authorized by this runbook.
 
 ## Start and operate
 
-Recorded verification uses Linux, Node **26.12.1**, npm, local Docker and
-Chromium. The application declares Node >=20.9, but other versions are not the
+Recorded verification uses Linux, Node **26.12.1**, Python **3.12.3**, npm, local
+Docker and Chromium. The application declares Node >=20.9, but other versions are not the
 recorded complete-run evidence. No database or X credential is needed to run
 the Demo.
 
@@ -110,6 +110,7 @@ rename partial as success to make a demonstration look complete.
 ## Complete repeatable verification
 
 ```sh
+python3 --version  # verification supervisor; not needed to run the Demo
 mkdir -p .test-build/tmp
 export TMPDIR="$PWD/.test-build/tmp"
 export PLAYWRIGHT_BROWSERS_PATH="$PWD/.test-build/browsers"
@@ -119,8 +120,9 @@ npm run verify:demo
 
 The single runner now includes typecheck, unit, cross-module/process/registry,
 quality-harness, offline-evidence and Docker-locality guard tests; one production build; actual HTTP;
-real PostgreSQL; 60 inherited browser cases; and 14 additional actual-API browser
-cases. It requires the complete executed A01-A63 join, not just a static list.
+real PostgreSQL; inherited UI regressions and actual-route search/theme/sync;
+and 14 additional actual-API browser cases. It requires the complete executed
+A01-A63 join, not just a static list.
 No skip, retry, flaky success or reduced suite is accepted.
 
 The final runner fingerprints **all nonignored inputs**, including the Markdown
@@ -129,6 +131,11 @@ after every stage, including the last. Do not edit the checkout or rebuild it
 during verification. Failed runs remain failures and retain distinct evidence.
 An interrupted run retaining its lock requires inspecting its recorded owned
 processes and stopping only those specific processes before removing that lock.
+Verification requires Linux `/proc` and `python3` with standard-library
+`ctypes`/libc `prctl`; no pip packages or native compilation are needed. Its
+test-only supervisor registers `PR_SET_CHILD_SUBREAPER` before launching work,
+retains detached orphans after a launcher exits, then waits for termination,
+reaping and stdio closure. Failure to verify cleanup keeps the lock held.
 
 Machine evidence: `.test-build/acceptance/latest.json` points to the exact
 `evidence.json`, with head SHA, dirty flag, source hash, build ID, commands,
@@ -201,8 +208,8 @@ All follow-up work was Copilot-owned. Closed experimental work was not restored.
 | 13 | `9a2d7e3` | #16 | One C/U read model; [handoff](st-13-handoff.md) |
 | 14 | `cea6eeb` | #20 | Local access gates; deployed host blocked; [handoff](st14-host-gates.md) |
 | 15 | `9c09273` | #25 | Real HTTP and shared process instance; [handoff](st15-handoff.md) |
-| 16 | `bc0f7ff` | #18 | Four-page UI; actual API acceptance in ST17; [handoff](st16-handoff.md) |
-| 17 | `ef7139f` | #26 | Executed A01-A63 plus actual browser matrix; [handoff](st17-handoff.md) |
+| 16 | `77b97dd` | #18 | Four-page UI and canonical themes; Detail follow-up pending; [handoff](st16-handoff.md) |
+| 17 | `8884a9d` | #26 | Executed A01-A63, deterministic UI and retained orphan ownership; [handoff](st17-handoff.md) |
 | 18 | `0920646` | #28 | Harness delivered; human quality acceptance **blocked**; [handoff](st18-handoff.md) |
 | 19 | `b94b631` | #27 | Offline evidence delivered; external verification **blocked**; [handoff](st19-evidence-register.md) |
 | 20 | This branch's clean verified head | #29 | Demo delivery; Live/release **blocked**; [handoff](st20-handoff.md) |

@@ -32,7 +32,7 @@ const evidence = {
   limitations: [
     "Synthetic only: no Live/quality/host/X-capability/publication acceptance.",
     "New real-browser success cases and the inherited actual manual-sync smoke use injected frozen clocks, not measured host performance; explicit deadline case fails.",
-    "Existing 60 UI cases include 57 mocked regressions and 3 actual product UI tests; new matrix uses actual Next APIs without route mocking.",
+    "UI stage combines mocked regressions with actual product routes; the separate browser matrix uses actual Next APIs without response mocking.",
     "Real PostgreSQL uses existing UUID-isolated local Docker databases, not ambient DATABASE_URL; no full Live provider exists.",
     "Demo process restart resets memory. Actual backend termination and worker SIGKILL durability evidence is PostgreSQL only.",
   ],

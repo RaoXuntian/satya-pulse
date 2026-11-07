@@ -86,6 +86,22 @@ Docker locality fix source: `cb99245390a765f5312a46c0be0b672e701eaf65`
 The guard suite is a separate required verification stage, not inflated PG
 integration evidence. Package merging retained every existing test command.
 
+ST17 correction source: `8884a9db56b6b7b161196a7199bdcc501ba5a41a`.
+Its owner ran a clean complete **579/579 + 63/63** verification; review
+5814352576 requests the very full-run evidence subsequently supplied in replies
+4503268540/4503268547. Parent integration `25f4b31` independently passed
+**22/22** acceptance tests (including five process regressions and two input
+fingerprint cases), typecheck, and **4/4** actual-route browser cases for
+search boundaries, canonical themes and strict successful persisted sync.
+The failed real-clock smoke is now deterministic; production timing, explicit
+deadline/partial cases and the success assertion are unchanged.
+
+The test-only supervisor requires Linux `/proc`, Python 3 (tested 3.12.3) and
+standard-library `ctypes`/libc `prctl`. It establishes subreaper ownership before
+launch, then retains/reaps detached descendants and waits for stdio closure
+before reporting successful cleanup. Unverified cleanup retains the lock.
+No new package, native compilation or production runtime dependency is added.
+
 ## Gates and audit
 
 Demo acceptance is distinct from Q2 quality, E1/E2 X capabilities/window, E4
