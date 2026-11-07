@@ -9,10 +9,11 @@
 - Implementation SHA: `08c916264637663a96d0b2348d1bc87a477d36f0`;
   Draft PR **#21**, base `copilot/demo-core`. Copilot review requested via the
   requested-reviewers API on 2026-11-07. No PR template was present.
-- **Acceptance pending ST05 review correction:** the owner reported pre-COMMIT
-  synchronous CPU deadline, crash-test false positive, and request-admission
-  cancellation defects. Initial passing counts below do not waive those defects.
-  Merge the owner's corrected SHA and rerun before starting ST09.
+- **Synthetic ST08 acceptance passed after prerequisite correction.** Merged
+  ST05 `37e3132d59daf10631ac40102accf0f80e8d7262` without changing its public APIs;
+  integrated tested revision `ba4fe9c948c50b70f58a9f2edc85787ac9d05b24`.
+  Full corrected unit/PG suites and typecheck passed before starting ST09.
+  The earlier crash-test false positive is explicitly superseded, not waived.
 - Concurrency/crash reasoning required; no independently verifiable model/effort
   setting is exposed, so no claimed setting change.
 
@@ -113,8 +114,24 @@ After adding sparse validated-author discovery coverage, `npm run
 test:collection` passed **20/20** and typecheck passed before the implementation
 commit above. This does not substitute for the required post-ST05-merge run.
 
-Final post-ST05-merge results and delivery references must replace pending
-acceptance above. Initial missing `next` dependency failure was followed by
+Final post-ST05-merge verification (2026-11-07):
+
+```text
+npm test                     223/223 (200 inherited + 23 ST08), no skips
+npm run test:postgres         56/56 (51 corrected inherited + 5 ST08), no skips
+npm run typecheck            pass
+git diff --check             pass
+```
+
+The corrected real PG run asserts staged writes, owned backend termination,
+expected connection failure (not TypeError), missing PID, rollback and replay;
+it also asserts CPU-expired transactions send no COMMIT and request admission
+cannot spend commit/finish reserve. All isolated containers/volumes were cleaned.
+No ST08 review had returned at this bounded acceptance check; review was requested,
+not claimed approved. Additional ST08 tests reject Live mode, stale same-window
+Demo token plans and pure repost enrollment.
+
+Initial missing `next` dependency failure was followed by
 `npm ci --no-audit --no-fund --quiet`; lockfile/manifests dependencies unchanged.
 
 Tests cover A03–10/35/37/38/39/40/41/50/51: exact opaque-token resume, BigInt,
