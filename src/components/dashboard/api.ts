@@ -38,6 +38,12 @@ function nullableBoundary(value: unknown): value is Boundary | null {
     stringEnum(value.kind, ["snowflake", "time"]) && nullableString(value.value));
 }
 
+function utcDay(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const timestamp = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === value;
+}
+
 function coverage(value: unknown): value is CoverageDto {
   return record(value) && Array.isArray(value.streams) &&
     value.streams.every((stream) => record(stream) && typeof stream.stream === "string" &&
@@ -66,7 +72,7 @@ export const isOverview = (value: unknown): value is OverviewData =>
   ["withheld", "unknown_availability", "missing", "empty", "unsupported_lang", "low_confidence", "invalid_analysis"].every((key) => count((value.unscoredCounts as Record<string, unknown>)[key])) &&
   counts(value.sentimentCounts) && ["positive", "neutral", "negative"].every((key) => count((value.sentimentCounts as Record<string, unknown>)[key])) &&
   counts(value.themeCounts) && Array.isArray(value.dailyFeedback) &&
-  value.dailyFeedback.every((bucket) => record(bucket) && typeof bucket.utcDay === "string" && count(bucket.count));
+  value.dailyFeedback.every((bucket) => record(bucket) && utcDay(bucket.utcDay) && count(bucket.count));
 
 function post(value: unknown): value is TargetPostDto {
   return record(value) && typeof value.id === "string" && typeof value.externalId === "string" &&
@@ -133,7 +139,7 @@ export async function readApi<T>(
   };
 }
 
-export const errorDescription: Record<string, string> = {
+const errorMessages: Readonly<Record<string, string>> = {
   route_unavailable: "This product API is not connected yet. No sample results have been substituted.",
   live_unavailable: "Live dependencies or authorization are not enabled. No sample data is substituted.",
   database_unavailable: "The data store is unavailable. This is not an empty result.",
@@ -146,3 +152,7 @@ export const errorDescription: Record<string, string> = {
   invalid_input: "The API rejected these filters or this cursor. Reset filters and try again.",
   target_unavailable: "No enabled Satya target was returned. Configure the shared target API before loading observations.",
 };
+
+export function errorDescription(code: string): string | undefined {
+  return Object.hasOwn(errorMessages, code) ? errorMessages[code] : undefined;
+}

@@ -173,3 +173,44 @@ this UI-only follow-up deliberately does not merge that branch. Replace the
 temporary target projections during final shared integration, as coordinated.
 The prior ST-15/ST-17 integration limitations remain unchanged. After pushing,
 request another Copilot review on the existing draft PR; do not create a new PR.
+
+## PR 18 second review follow-up — 2026-11-07
+
+Read the complete review `5812817510` against input
+`58596c61fdbf2234c989e7a1cf3b8bb1671a19f6`. Its “No open issues” heading referred
+to the three prior resolved comments, not acceptance: six previously missed
+findings were present in the body and are all addressed in this follow-up.
+
+| Finding | Implementation and regression evidence |
+|---|---|
+| Placeholder contrast | Use `--muted-foreground` and explicit opacity 1. Browser-computed search, theme and job-ID placeholder colors are `rgb(92, 110, 128)` on `rgb(255, 255, 255)`: **5.253760467179877:1**, above the 4.5:1 AA text threshold. This is not a full accessibility audit. |
+| Clipped mobile sync panel | Below the mobile breakpoint, use a viewport-inset fixed panel with bounded dynamic-viewport height and internal scrolling. Expanded panel/recovery controls are tested at 320×640, 360×640, 390×844, 760×800 and 390×320, including working status reads and no document horizontal overflow. |
+| Inherited error-message keys | Both read errors and sync errors call an own-property-checked message lookup. `__proto__` and `constructor` now render ordinary fallback text, retaining Retry/job recovery without uncaught errors. |
+| Undated feedback mislabeled empty | Positive confirmed feedback with no daily buckets displays **No dated feedback**, including in partial coverage. Counts without source timestamps stay explicit; no day or zero volume is fabricated. |
+| Sparse dates plotted at equal spacing | Chart/table project supplied buckets in chronological UTC order; x positions use elapsed UTC time. Three synthetic dates (Oct 31, Nov 1, Nov 6) produce a **1:5** distance ratio even in an America/New_York browser spanning DST, with exactly three plotted/table buckets. Missing dates have no inferred counts. Single-date geometry stays finite; malformed source-day strings fail the response guard before plotting. |
+| Sync state lost on navigation | `use-sync.ts`, mounted once by `DashboardShell`, owns the in-flight lock, pending/result/error, recovery job ID and panel state. Page-local controls only consume that context. Navigation during a pending POST retains disabled state and receives the eventual result; failures received while on Targets retain their job ID for later Feed/Overview status recovery. Status recovery remains GET-only and no duplicate POST is sent. |
+
+Sync continuity is intentionally in-memory for client-side navigation. It is not
+durable storage across a full reload or a new browser session, and it does not
+queue/background work or bypass mode/target authorization.
+
+Changed paths: `src/app/globals.css`, dashboard `api.ts`, `overview.tsx`,
+`states.tsx`, `shell.tsx`, `sync-control.tsx`, new `use-sync.ts`, appended browser
+regressions, README and this handoff. No shared/core/API modules, dependencies,
+real-data access, repository settings, deployments or other branches changed.
+
+Actual commands for this round:
+
+- One targeted pre-fix browser run: **6 failed / 0 passed**, one reproduction
+  for each finding against the previous production build.
+- One `npm run typecheck`: **passed**.
+- One `npm run build`: **passed**.
+- One `npm run test:ui`: **48 passed / 0 failed** (58.4 s, two Chromium workers).
+  All prior 38 tests remain unchanged; 10 new scenarios cover the six findings
+  and coupled UTC validation/single-date edge cases.
+- `git diff --check`: **passed**. No installation or backend-wide rerun.
+
+Push this follow-up to the original branch/PR and request one further review,
+without waiting indefinitely. Shared target/job imports and real ST-15/ST-17
+integration remain deferred as previously coordinated; these mocked browser
+passes do not claim integrated or Live acceptance.
