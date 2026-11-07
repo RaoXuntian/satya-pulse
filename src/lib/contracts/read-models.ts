@@ -111,6 +111,18 @@ export interface ScopedData {
   readonly unknownIdentityCount: number;
 }
 
+export interface TargetDto {
+  readonly id: string;
+  readonly externalId: ExternalId | null;
+  readonly handle: string;
+  readonly displayName: string;
+  readonly enabled: boolean;
+}
+
+export interface TargetsData {
+  readonly targets: readonly TargetDto[];
+}
+
 export type UnscoredCategory =
   | "withheld"
   | "unknown_availability"
