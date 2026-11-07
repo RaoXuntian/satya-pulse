@@ -6,6 +6,7 @@ import { timestamp } from "./coverage";
 
 export function PostCard({ post, targetId, root = false }: { post: TargetPostDto; targetId: string; root?: boolean }) {
   const analysis = post.availability === "available" && post.text !== null ? post.effectiveAnalysis : null;
+  const invalidAnalysis = analysis?.validity === "ok" && analysis.sentiment === "uncertain";
   const author = post.authorIdentity === "target" ? "Target account" : post.authorIdentity === "other" ? "Other author" : "Unknown author identity";
   return (
     <article aria-label={`Observation ${post.externalId}`} className={root ? "post-card post-root" : "post-card"}>
@@ -29,10 +30,15 @@ export function PostCard({ post, targetId, root = false }: { post: TargetPostDto
             <p className="mt-4 flex items-center gap-2 text-sm text-muted-foreground"><FileQuestion className="size-4" />Empty text · no emotion inferred</p>
           ) : <p className="post-body">{post.text}</p>}
           {post.availability === "available" && <div className="mt-4 flex flex-wrap items-center gap-2">
-            {analysis ? <Badge tone={analysis.validity !== "ok" || analysis.sentiment === "uncertain" ? "amber" : analysis.sentiment === "positive" ? "teal" : analysis.sentiment === "negative" ? "rose" : "slate"}>Heuristic · {analysis.validity === "ok" ? analysis.sentiment : `unscored: ${analysis.validity.replaceAll("_", " ")}`}</Badge> : <span className="text-xs text-muted-foreground">Analysis not available</span>}
-            {analysis && (analysis.validity === "ok" || analysis.validity === "low_confidence") && analysis.themes.map((theme) => <span key={theme} className="text-xs text-muted-foreground">#{theme.replaceAll(" ", "_")}</span>)}
+            {invalidAnalysis ? (
+              <div role="alert" className="w-full rounded-md border border-rose-200 bg-rose-50 p-3 text-xs leading-5 text-rose-900">
+                <p className="font-medium">Analysis integrity issue · invalid_analysis</p>
+                <p>Validity ok with uncertain sentiment; this observation is unscored.</p>
+              </div>
+            ) : analysis ? <Badge tone={analysis.validity !== "ok" ? "amber" : analysis.sentiment === "positive" ? "teal" : analysis.sentiment === "negative" ? "rose" : "slate"}>Heuristic · {analysis.validity === "ok" ? analysis.sentiment : `unscored: ${analysis.validity.replaceAll("_", " ")}`}</Badge> : <span className="text-xs text-muted-foreground">Analysis not available</span>}
+            {analysis && !invalidAnalysis && (analysis.validity === "ok" || analysis.validity === "low_confidence") && analysis.themes.map((theme) => <span key={theme} className="text-xs text-muted-foreground">#{theme.replaceAll(" ", "_")}</span>)}
           </div>}
-          <p className="mt-3 break-all font-mono text-[10px] text-slate-400">POST {post.externalId}{analysis ? ` · ${analysis.analyzerVersion}` : ""}</p>
+          <p className="mt-3 break-all font-mono text-[10px] text-muted-foreground">POST {post.externalId}{analysis ? ` · ${analysis.analyzerVersion}` : ""}</p>
         </div>
       </div>
     </article>

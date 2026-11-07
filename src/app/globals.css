@@ -59,7 +59,7 @@
   .mode-banner.live { border-color: #fecdd3; background: #fff1f2; color: #9f1239; }
   .main-content { width: 100%; max-width: 1600px; flex: 1; align-self: center; padding: 34px 36px 40px; outline: none; }
   .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 26px; }
-  .eyebrow { margin-bottom: 12px; color: #758596; font-family: var(--font-mono); font-size: 9px; font-weight: 500; letter-spacing: 1.7px; text-transform: uppercase; }
+  .eyebrow { margin-bottom: 12px; color: var(--muted-foreground); font-family: var(--font-mono); font-size: 9px; font-weight: 500; letter-spacing: 1.7px; text-transform: uppercase; }
   .page-heading h1 { font-size: clamp(26px, 2.5vw, 36px); font-weight: 500; line-height: 1.2; letter-spacing: -1.2px; }
   .workspace-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 0 36px; border-top: 1px solid var(--border); padding: 18px 0 22px; color: var(--muted-foreground); font-size: 10px; }
   .section-title { font-size: 14px; font-weight: 600; }

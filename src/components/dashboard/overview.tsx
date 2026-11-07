@@ -74,7 +74,7 @@ export function OverviewView({ response }: { response: ModeReadSuccessDto<Overvi
               {(["positive", "neutral", "negative"] as const).map((sentiment) => <div key={sentiment} className={`sentiment-${sentiment}`} style={{ width: `${data.sentimentCounts[sentiment] / scored * 100}%` }} />)}
             </div>
             <dl className="grid grid-cols-3 gap-3">
-              {(["positive", "neutral", "negative"] as const).map((sentiment) => <div key={sentiment}><dt className="flex items-center gap-1.5 text-xs capitalize text-muted-foreground"><span className={`size-2 rounded-full sentiment-${sentiment}`} />{sentiment}</dt><dd className="mt-2 font-mono text-2xl">{(data.sentimentCounts[sentiment] / scored * 100).toFixed(1)}<span className="text-sm text-slate-400">%</span></dd><dd className="mt-1 text-xs text-muted-foreground">{data.sentimentCounts[sentiment]} posts</dd></div>)}
+              {(["positive", "neutral", "negative"] as const).map((sentiment) => <div key={sentiment}><dt className="flex items-center gap-1.5 text-xs capitalize text-muted-foreground"><span className={`size-2 rounded-full sentiment-${sentiment}`} />{sentiment}</dt><dd className="mt-2 font-mono text-2xl">{(data.sentimentCounts[sentiment] / scored * 100).toFixed(1)}<span className="text-sm text-muted-foreground">%</span></dd><dd className="mt-1 text-xs text-muted-foreground">{data.sentimentCounts[sentiment]} posts</dd></div>)}
             </dl>
           </>}
           <p className="mt-5 border-t border-border pt-3 text-xs leading-5 text-muted-foreground">Denominator: {scored} scorable feedback posts only. Unknown authors and unscored categories are excluded. “Uncertain” is not an extra additive bucket.</p>
