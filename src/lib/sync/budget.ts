@@ -324,6 +324,15 @@ export class SyncBudget implements RequestBudget {
     }
   }
 
+  /** Recheck admission's original two-clock cutoff while a request is running. */
+  assertRequestActive(permit: RequestPermit): void {
+    const state = this.permits.get(permit);
+    if (!state || state.state !== "running" || this.phase !== permit.lane) throw new BudgetFailure("deadline_exceeded");
+    if (this.isCancelled() || state.signal?.aborted) throw new BudgetFailure("request_cancelled");
+    if (Math.min(this.remaining(state.end), this.remaining(state.host), this.remaining(this.work),
+      this.remaining(this.laneDeadline(permit.lane))) <= 0) throw new BudgetFailure("deadline_exceeded");
+  }
+
   /** Recheck cancellation/time inside the fenced callback before it returns to COMMIT. */
   assertResponseActive(permit: RequestPermit): string {
     const state = this.permits.get(permit);

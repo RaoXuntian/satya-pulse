@@ -92,7 +92,7 @@ export function createDemoApplication(options: DemoApplicationOptions = {}) {
       return {
         mode: "demo", target, store: snapshot, analyzerVersion: config.analyzerVersion,
         postIds: new Map(snapshot.storedPosts.map((row) => [row.value.externalId, row.id])),
-        analyses: snapshot.analyses, coverage: demoCoverage(snapshot, targetId, config, iso(clocks.wallNow()), job),
+        analyses: snapshot.analyses, coverage: job?.coverage ?? demoCoverage(snapshot, targetId, config, iso(clocks.wallNow()), job),
       };
     },
     readJob,

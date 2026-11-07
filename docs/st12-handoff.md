@@ -6,7 +6,8 @@
   ST03/04/05/06/07/08/09/10/11/13/14/16 on `copilot/demo-services`.
 - Assigned worktree: session `files/st12`; branch
   `copilot/st-12-sync-orchestration`; one Draft PR targeting
-  `copilot/demo-services`. No PR template exists in this revision.
+  `copilot/demo-services`, **Draft PR #24**. No PR template exists in this revision.
+  Initial implementation: `04dd2da24d8a22e7258b9fca5cbaa34302086354`.
 - Copilot only, no nested agents/Cursor. Current owner assignment supersedes
   older routing prose in Plan/Design. Read current Plan/Design, ST05/06/08/09/11
   handoffs and their accepted source contracts.
@@ -33,11 +34,22 @@
 - `src/lib/collection/page-commit.ts`: delegate existing enrollment to the
   lifecycle helpers; lazy expiry precedes enrollment, still in the page fence.
   Lifecycle-only observations and checkpoint-last behavior are retained.
+- `src/lib/collection/streams.ts`: optional
+  `beforeRequest(context, guard)` admission hook after the fresh permit/owner
+  check and before adapter emission. It stamps root attempts, not considered
+  candidates; persisted page usage now includes `lastAttemptAt` for honest
+  in-flight coverage. Existing page/ancestor caps and contract are unchanged.
 - `src/lib/sync/budget.ts`: `abandonDiscovery()` for incomplete discovery,
   discarding unused discovery HTTP/time rather than transferring them. Existing
   `finishDiscovery()` transfers only after legitimate completion. The revisit
   lane now has its own deadline so early failed discovery cannot silently lend
-  its unused time to revisits.
+  its unused time to revisits. `assertRequestActive(permit)` checks the original
+  monotonic/wall/host cutoff around awaited root admission.
+- `src/lib/sync/lease.ts`: optional **Demo-only** final metadata on `finishJob`
+  persists counts/orchestration with coverage and owner release in the existing
+  finish fence. Metadata is copied, cannot override lease-owned job fields,
+  preserves collector extensions, and cannot perform content work in reserve.
+  The PostgreSQL finish API remains unchanged.
 - `src/lib/store/demo.ts`: one transaction primitive,
   `freezeTargetIdentity(targetId, externalId, handle)`. It validates canonical
   ID and normalized handle, refuses frozen-ID/cross-target conflicts and
@@ -83,6 +95,10 @@ Reads never initialize, begin a lease, analyze, collect, or restart a job.
 target, real internal UUID map, analyses and coverage; pass this same snapshot
 to all query surfaces. C/U membership remains exclusively the shared classifier.
 `readJob(jobId)` returns the actual persisted record, not a synthetic success.
+During a running job, coverage projects its current admitted stream usage and
+checkpoint. After finish, `readSnapshot().coverage` uses that job's authoritative
+persisted coverage, matching `readJob().coverage` even when the last content
+metadata write ran out of time.
 
 `runSync` returns internal orchestration results (not a second HTTP DTO):
 
@@ -165,9 +181,9 @@ remain outside locks. Job metadata spreads the current row on every update,
 preserving ST08 `collectionStreams` and ST09 `ancestorVisits`. Added
 `orchestration` records target, original due count, actual new/revisit root IDs
 and current-run stream results; operational counts distinguish emitted adapter
-calls from conservative admitted page/lookup usage. Counts are observations, not
-checkpoint/analysis truth; a last-minute failed content write can leave counts
-at the last acknowledged update while fenced final coverage records the outcome.
+calls from conservative admitted page/lookup usage. Counts are observations, not checkpoint/analysis truth. Final
+counts, target association, orchestration, errors and coverage commit atomically
+in the finish fence even if the last normal metadata update missed its deadline.
 
 Coverage exposes not-run versus completed-empty, failed/truncated/recovery
 streams, unvisited roots, expired membership reasons, pending/depth and open
@@ -187,9 +203,9 @@ new PostgresRevisitStore(lease: PostgresLeaseStore)
 
 store.select(token, writeDeadline, targetId, cap, excludedRootIds?)
   // FencedWriteResult<readonly RevisitRootRow[]>
-store.attempt(token, writeDeadline, {targetId, rootExternalId})
+store.attempt(token, writeDeadline, {targetId, rootExternalId}, guard?)
   // FencedWriteResult<RootAttempt | null>
-store.settle(token, writeDeadline, attempt, "engagement" | "empty" | "incomplete")
+store.settle(token, writeDeadline, attempt, "engagement" | "empty" | "incomplete", guard?)
   // FencedWriteResult<boolean>
 ```
 
@@ -209,13 +225,35 @@ selection use advancing database time. SQL order is sequence, decimal ID length,
 then C-collation ID, matching BigInt order without floating-point narrowing.
 
 Selection does not allocate sequence. Immediately before a root visit, the
-runner checks positive lane opportunity, then atomically increments the singleton
-sequence and stamps that eligible root. Missing-conversation visits count as
+runner checks positive lane opportunity and obtains actual request admission,
+then atomically increments the singleton sequence and stamps that eligible root
+immediately before adapter invocation. Request guards run before/after stamping
+under the fence and after the await; failed admission does not allocate a root
+sequence. Missing-conversation visits count as
 attempts; unselected/zero-resource roots do not. Incomplete visits keep due time
 and streak. Successful empty visits schedule 12/24/48 hours, never retire or slide
 expiry. New retained posts/scopes reset streak and schedule 12 hours; text,
 metrics, attribution enrichment and discarded side branches are not new
-retention. Settlement matches the attempt sequence/time and is replay-safe.
+retention. Settlement requires a non-null actual attempt timestamp, matches the
+attempt sequence/time and is replay-safe. Optional synchronous guards run inside
+the same fence and roll mutations back on cancellation/deadline failure.
+
+The Demo-only finalization extension is:
+
+```ts
+type DemoFinishMetadata = {
+  readonly counts?: Readonly<Record<string, number>>;
+  readonly extensions?: Readonly<Record<string, unknown>>;
+};
+// Optional fourth argument on DemoLeaseStore only:
+lease.finishJob(token, finalStatus, coverage, metadata);
+```
+
+The runner supplies only `extensions.orchestration`. Existing `collectionStreams`
+and `ancestorVisits` come from the current locked job, not a stale read snapshot.
+Reserved core job keys are rejected, and caller mutation after invocation cannot
+change the copied metadata. No finalization callback can fetch, analyze or mutate
+posts.
 
 These are complete production **PG lifecycle/selection** methods, not a claimed
 full PG/Live HTTP runner. Actual PG transaction persistence survives a recreated
@@ -230,10 +268,12 @@ rotate only while positive attempt slots/resources exist before expiry.
 After implementation (2026-11-07), all zero skipped/cancelled:
 
 ```text
-npm run test:orchestration    29/29
-npm run test:revisit:postgres  9/9, PostgreSQL 17.11
-npm test                    336/336 (307 accepted + 29 ST12)
-npm run test:postgres         98/98  (89 accepted + 9 ST12)
+npm run test:orchestration    38/38
+npm run test:revisit:postgres 11/11, PostgreSQL 17.11
+npm run test:collection      54/54
+npm run test:sync            24/24
+npm test                    345/345 (307 accepted + 38 ST12)
+npm run test:postgres        100/100 (89 accepted + 11 ST12)
 npm run typecheck            pass
 npm run build                pass, Next.js 16.4.5 production build
 git diff --check             pass
@@ -271,5 +311,35 @@ acceptance and publication remain unpassed/not authorized. Demo T11 timings are
 explicit synthetic configuration, not X or host evidence. No real-body policy,
 endpoint entitlement, host deployment or acceptance publication is invented.
 
-Draft PR creation/review IDs and any returned findings are recorded below after
-the push/review loop. No approval is claimed merely because tests pass.
+### Complete returned review and same-branch corrections
+
+Copilot review requested through the requested-reviewers API on 2026-11-07;
+timeline recorded `review_requested` at 16:00:38Z and work started at 16:01:08Z.
+Read the **entire** returned review **5813483943**, including both `<details>`
+sections and all five full inline comments, against
+`04dd2da24d8a22e7258b9fca5cbaa34302086354`. State was `COMMENTED`, conclusion
+**Changes recommended**, not approval. There was no additional folded
+"previously missed" finding in this returned body.
+
+| Comment | Correction and regression |
+|---|---|
+| `4502641036` | Reject null/unallocated attempt timestamps in both stores; selected membership cannot settle as empty. Demo and real PG tests prove unchanged sequence, row and due time. |
+| `4502641065` | Persist admitted page timestamp; use current job usage/checkpoint to project in-progress coverage while a second page is held. No false not-run/not-visited or missing attempt time. |
+| `4502641072` | Drop provisional slice-level `analysis_backlog`; final snapshot decides remaining debt. Tail-drained job succeeds; a separate computation-failure case still retains `invalid_analysis` and remains partial. |
+| `4502641084` | Cancellation invalidates complete visit settlement and is guarded inside the fence. Aborting during quote metadata persistence leaves skipped ancestor work due with unchanged streak. |
+| `4502641099` | Atomically finalize target/orchestration/counts with coverage in the existing finish fence; finished snapshot reads use persisted coverage. Work-deadline rollback and total absence of prior orchestration metadata are covered; collector extension preservation, copied input and stale owner rejection are tested. |
+
+Before these five fixes, their five targeted Demo regressions all failed and
+the real PG unattempted-settlement regression failed. After correction all
+38 targeted Demo and 11 real PG tests pass, followed by the full **345/345** and
+**100/100** runs plus typecheck/build above. Assertions were not weakened.
+
+Independent admission tightening additionally ensures a root merely considered
+before failed HTTP admission does not consume an attempt sequence. Both stores
+roll back a guard failure after actual staged sequence writes. A delayed hook
+with monotonic expiry/wall rollback emits zero adapter requests.
+
+All corrections remain on the original branch and Draft PR. Additional external
+review may be requested after push, but is not treated as an approval or a reason
+to wait indefinitely. No unresolved correctness finding from the returned
+review is knowingly left open in the implementation.

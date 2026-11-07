@@ -10,7 +10,7 @@ import type { RevisitRootRow } from "./page-commit";
 const HOUR = 3_600_000;
 export const REVISIT_TTL_MS = 14 * 24 * HOUR;
 type RootIdentity = Pick<RevisitRootRow, "targetId" | "rootExternalId">;
-export type RootAttempt = RootIdentity & Pick<RevisitRootRow, "lastAttemptSequence" | "lastAttemptAt">;
+export type RootAttempt = RootIdentity & { readonly lastAttemptSequence: string; readonly lastAttemptAt: string };
 export type VisitOutcome = "engagement" | "empty" | "incomplete";
 
 function eligible(row: RevisitRootRow, now: string): boolean {
@@ -42,9 +42,9 @@ function newMembership(root: RootIdentity, now: string, sequence: string): Revis
 }
 
 function completed(row: RevisitRootRow, attempt: RootAttempt, outcome: VisitOutcome, now: string) {
-  if (outcome === "incomplete" || !eligible(row, now) ||
+  if (outcome === "incomplete" || row.lastAttemptAt === null || attempt.lastAttemptAt == null || !eligible(row, now) ||
       row.lastAttemptSequence !== attempt.lastAttemptSequence || row.lastAttemptAt !== attempt.lastAttemptAt ||
-      (row.lastVisitAt !== null && Date.parse(row.lastVisitAt) >= Date.parse(row.lastAttemptAt!))) return null;
+      (row.lastVisitAt !== null && Date.parse(row.lastVisitAt) >= Date.parse(row.lastAttemptAt))) return null;
   const emptyStreak = outcome === "engagement" ? 0 : row.emptyStreak + 1;
   return {
     ...row, emptyStreak, lastVisitAt: now,
@@ -116,8 +116,9 @@ export class DemoRevisitStore {
     });
   }
 
-  attempt(token: LeaseToken, deadline: string, root: RootIdentity) {
+  attempt(token: LeaseToken, deadline: string, root: RootIdentity, guard?: () => void) {
     return this.lease.withLease(token, deadline, async (tx): Promise<RootAttempt | null> => {
+      guard?.();
       const now = iso(this.clocks.wallNow());
       expireDemoRoots(tx, now);
       const key = metadataKey(root.targetId, root.rootExternalId);
@@ -129,18 +130,21 @@ export class DemoRevisitStore {
         lastAttemptSequence: sequence, lastAttemptAt: now };
       tx.repositories.metadataSet("lease", "singleton", { ...lease, revisitAttemptSequence: sequence });
       tx.repositories.metadataSet("revisitRoots", key, { ...row, ...attempt });
+      guard?.();
       return attempt;
     });
   }
 
-  settle(token: LeaseToken, deadline: string, attempt: RootAttempt, outcome: VisitOutcome) {
+  settle(token: LeaseToken, deadline: string, attempt: RootAttempt, outcome: VisitOutcome, guard?: () => void) {
     return this.lease.withLease(token, deadline, async (tx) => {
+      guard?.();
       const now = iso(this.clocks.wallNow());
       expireDemoRoots(tx, now);
       const key = metadataKey(attempt.targetId, attempt.rootExternalId);
       const row = tx.repositories.metadataGet<RevisitRootRow>("revisitRoots", key);
       const next = row && completed(row, attempt, outcome, now);
       if (next) tx.repositories.metadataSet("revisitRoots", key, next);
+      guard?.();
       return !!next;
     });
   }
@@ -181,8 +185,9 @@ export class PostgresRevisitStore {
     });
   }
 
-  attempt(token: LeaseToken, deadline: string, root: RootIdentity) {
+  attempt(token: LeaseToken, deadline: string, root: RootIdentity, guard?: () => void) {
     return this.lease.withLease(token, deadline, async (tx): Promise<RootAttempt | null> => {
+      guard?.();
       const now = await databaseNow(tx);
       await expirePostgresRoots(tx, now);
       const found = await tx.query(
@@ -195,13 +200,15 @@ export class PostgresRevisitStore {
       )).rows[0].seq;
       await tx.query(`UPDATE revisit_roots SET last_attempt_seq=$3,last_attempt_at=$4
         WHERE watch_target_id=$1 AND root_external_id=$2`, [root.targetId, root.rootExternalId, sequence, now]);
+      guard?.();
       return { targetId: root.targetId, rootExternalId: root.rootExternalId,
         lastAttemptSequence: sequence, lastAttemptAt: now };
     });
   }
 
-  settle(token: LeaseToken, deadline: string, attempt: RootAttempt, outcome: VisitOutcome) {
+  settle(token: LeaseToken, deadline: string, attempt: RootAttempt, outcome: VisitOutcome, guard?: () => void) {
     return this.lease.withLease(token, deadline, async (tx) => {
+      guard?.();
       const now = await databaseNow(tx);
       await expirePostgresRoots(tx, now);
       const row = (await tx.query<PgRoot>(`SELECT ${columns} FROM revisit_roots
@@ -211,6 +218,7 @@ export class PostgresRevisitStore {
       await tx.query(`UPDATE revisit_roots SET due_at=$3,empty_streak=$4,last_visit_at=$5,last_engagement_at=$6
         WHERE watch_target_id=$1 AND root_external_id=$2`,
       [attempt.targetId, attempt.rootExternalId, next.dueAt, next.emptyStreak, next.lastVisitAt, next.lastEngagementAt]);
+      guard?.();
       return true;
     });
   }

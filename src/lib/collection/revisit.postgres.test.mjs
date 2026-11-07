@@ -177,3 +177,20 @@ test("expired write deadline cannot select/expire or allocate attempts", async (
   assert.equal((await lifecycle.attempt(token, past, identity("100"))).kind, "deadline_exceeded");
   assert.deepEqual(await snapshot(), before);
 });
+
+test("review: real PG cannot settle a selected membership without allocating an actual attempt", async () => {
+  await enroll(["100"]);
+  const selected = (await lifecycle.select(token, deadline(), targetId, 1)).value[0];
+  const before = await snapshot();
+  assert.equal((await lifecycle.settle(token, deadline(), selected, "empty")).value, false);
+  assert.deepEqual(await snapshot(), before);
+});
+
+test("request guard failure after real PG sequence allocation rolls both staged writes back", async () => {
+  await enroll(["100"]);
+  const before = await snapshot();
+  let checks = 0;
+  await assert.rejects(lifecycle.attempt(token, deadline(), identity("100"),
+    () => { if (++checks === 2) throw new Error("synthetic_admission_cancelled"); }), /synthetic_admission_cancelled/);
+  assert.deepEqual(await snapshot(), before);
+});

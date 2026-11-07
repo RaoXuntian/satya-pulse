@@ -8,7 +8,7 @@ import { analysisRows, describeBacklog } from "../analyze/analysis-state";
 import { DemoAnalysisStore, runInitialAnalysis, runTailAnalysis, type CatchUpOptions } from "../analyze/catch-up";
 import { DemoStreamCollector } from "../collection/streams";
 import { DemoAncestorCollector } from "../collection/ancestors";
-import { DemoRevisitStore, expireDemoRoots, orderDueRoots, REVISIT_TTL_MS } from "../collection/revisit";
+import { DemoRevisitStore, expireDemoRoots, orderDueRoots, REVISIT_TTL_MS, type RootAttempt } from "../collection/revisit";
 import type { AncestorLookupRow, RevisitRootRow } from "../collection/page-commit";
 import { metadataKey, type DemoStore, type DemoStoreSnapshot } from "../store";
 import { BudgetFailure, SyncBudget } from "./budget";
@@ -22,6 +22,10 @@ interface StreamRun {
   readonly at: string;
 }
 export interface DemoJobRecord extends SyncJobRecord {
+  readonly collectionStreams?: Readonly<Record<string, {
+    readonly attempts: number;
+    readonly lastAttemptAt?: string;
+  }>>;
   readonly orchestration?: {
     readonly targetId: string;
     readonly originalDueRootCount: number;
@@ -80,11 +84,13 @@ export function demoCoverage(
     const root = roots.find((row) => row.rootExternalId === rootId);
     const checkpoint = checkpoints.get(metadataKey(targetId, stream));
     const run = runs[stream];
+    const usage = job?.collectionStreams?.[metadataKey(targetId, stream)];
+    const active = job?.status === "running" && !run && (usage?.attempts ?? 0) > 0;
     const expired = root && (root.status === "expired" || Date.parse(root.expiresAt) <= Date.parse(now));
     const reasons: StreamCoverage["reasons"][number][] = [];
     if (expired) reasons.push({ code: "expired_root" });
     if (root?.gapWarning) reasons.push({ code: "window_gap" });
-    if (!run) reasons.push({ code: "not_visited" });
+    if (!run && !active) reasons.push({ code: "not_visited" });
     if (run?.reason) reasons.push({ code: run.reason === "truncated" ? "truncated" : safeCode(run.reason) });
     const ids = new Set(rootId === null
       ? snapshot.links.filter((link) => link.targetId === targetId &&
@@ -93,13 +99,13 @@ export function demoCoverage(
         scope.type === (stream.startsWith("replies:") ? "replied_to" : "quoted")).map((scope) => scope.fromExternalId));
     return {
       stream, rootExternalId: rootId, reasons,
-      status: !run ? "not_run" : run.completed ? "complete" :
+      status: active ? checkpoint?.status ?? "in_progress" : !run ? "not_run" : run.completed ? "complete" :
         run.reason === "truncated" ? "truncated" : run.reason === "recovery_required" ? "recovery_required" : "failed",
       windowId: checkpoint?.openWindow?.windowId ?? null,
       lowerBound: checkpoint?.openWindow?.lowerBound ?? null,
       completedThrough: checkpoint?.completedThrough ?? null,
-      lastAttemptAt: run?.attempts ? run.at : null,
-      lastCompletedAt: run?.completed ? run.at : null,
+      lastAttemptAt: usage?.lastAttemptAt ?? (run?.attempts ? run.at : active ? checkpoint?.updatedAt ?? null : null),
+      lastCompletedAt: run?.completed ? run.at : active && checkpoint?.status === "complete" ? checkpoint.updatedAt : null,
       collectedCount: ids.size, truncated: run?.reason === "truncated",
     };
   });
@@ -217,7 +223,7 @@ export class DemoSyncRunner {
         const recordAnalysis = (outcome: Awaited<ReturnType<typeof runInitialAnalysis>>) => {
           counts.analysisAttempts += outcome.attempted;
           counts.analysesPersisted += outcome.persisted;
-          errors.push(...outcome.errors);
+          errors.push(...outcome.errors.filter((error) => error.code !== "analysis_backlog"));
           if (outcome.reason === "lease_lost") lost = "lease_lost";
         };
         const analysis = await runInitialAnalysis(analysisOptions);
@@ -233,9 +239,9 @@ export class DemoSyncRunner {
             return !lost && !activeBudget.isCancelled() && phase.remainingHttpAttempts > 0 &&
               Date.parse(phase.deadline) - this.clocks.wallNow() > config.t11.commitGuardMs;
           };
-          const collect = async (stream: StreamKey, lane: "discovery" | "revisit") => {
+          const collect = async (stream: StreamKey, lane: "discovery" | "revisit", consumer = collector) => {
             if (lost || activeBudget.isCancelled()) return false;
-            const result = await collector.collect({
+            const result = await consumer.collect({
               targetId, stream, lane, manualRecovery: true,
               initialBoundary: { kind: stream.startsWith("replies:") ? "time" : "snowflake", value: null },
             });
@@ -249,14 +255,28 @@ export class DemoSyncRunner {
           const visit = async (rootExternalId: string, lane: "discovery" | "revisit") => {
             if (!await canAttempt(lane)) return false;
             const deadline = (await activeBudget.snapshot(token))[lane].deadline;
-            const admission = await revisits.attempt(token, deadline, { targetId, rootExternalId });
-            if (admission.kind !== "committed") { report(admission.kind); return false; }
-            if (!admission.value) return false;
-            (lane === "discovery" ? newRootIds : revisitRootIds).push(rootExternalId);
+            let attempt: RootAttempt | null = null;
+            const admit = async (cutoff: string, guard?: () => void) => {
+              if (attempt) return;
+              const admission = await revisits.attempt(token, cutoff, { targetId, rootExternalId }, guard);
+              if (admission.kind !== "committed") throw new BudgetFailure(admission.kind);
+              if (!admission.value) throw new BudgetFailure("invalid_input");
+              attempt = admission.value;
+              (lane === "discovery" ? newRootIds : revisitRootIds).push(rootExternalId);
+            };
+            const consumer = new DemoStreamCollector({
+              ...options, beforeRequest: (context, guard) => admit(context.deadline, guard),
+            });
+            // Missing conversation is an actual local root failure, even without HTTP.
+            if (!store.snapshot().posts.find((post) => post.externalId === rootExternalId)?.conversationId) {
+              try { await admit(deadline); }
+              catch (error) { report(exceptionCode(error)); return false; }
+            }
             const before = retained(store.snapshot(), targetId, rootExternalId);
-            let complete = await collect(`replies:${rootExternalId}`, lane);
-            const quotes = await collect(`quotes:${rootExternalId}`, lane);
+            let complete = await collect(`replies:${rootExternalId}`, lane, consumer);
+            const quotes = await collect(`quotes:${rootExternalId}`, lane, consumer);
             complete = complete && quotes;
+            if (!attempt) return false;
             if (lane === "revisit" && !lost && !activeBudget.isCancelled()) {
               const lookup = await ancestors.visit(targetId, rootExternalId);
               counts.httpAttempts += lookup.attempts;
@@ -271,8 +291,11 @@ export class DemoSyncRunner {
               const row = value as unknown as AncestorLookupRow;
               return row.targetId === targetId && row.rootExternalId === rootExternalId && row.state === "open";
             });
-            const settled = await revisits.settle(token, deadline, admission.value,
-              complete && !deferredLookup ? engagement ? "engagement" : "empty" : "incomplete");
+            complete = complete && !activeBudget.isCancelled() && !lost;
+            const settled = await revisits.settle(token, deadline, attempt,
+              complete && !deferredLookup ? engagement ? "engagement" : "empty" : "incomplete", () => {
+                if (activeBudget.isCancelled()) throw new BudgetFailure("request_cancelled");
+              });
             if (settled.kind !== "committed") report(settled.kind);
             await persist(deadline);
             return complete;
@@ -354,7 +377,10 @@ export class DemoSyncRunner {
       successful === 0 ? "failed" :
       errors.length || Object.values(runs).some((row) => !row?.completed) || coverage.analysisBacklogCount ? "partial" : "succeeded";
     coverage = { ...coverage, jobStatus: status, errors: [...errors] };
-    const finished = await lease.finishJob(token, status, coverage);
+    const finished = await lease.finishJob(token, status, coverage, {
+      counts: { ...counts, newRootAttempts: newRootIds.length, revisitRootAttempts: revisitRootIds.length },
+      extensions: { orchestration: state() },
+    });
     if (finished.kind !== "committed") return { kind: finished.kind, jobId: token.jobId };
     return { kind: "finished", job: store.snapshot().metadata.jobs.find(([id]) => id === token.jobId)![1] as unknown as DemoJobRecord };
   }
