@@ -49,6 +49,13 @@ empty metadata inventory in the PG classifier projection. It now reuses
 `snapshotMetadata(emptyMetadata())`, preserving the storage-owned table list
 without coupling ST11 to downstream audit fields.
 
+The later HTTP-integrated PostgreSQL run exposed a crash-harness startup race:
+its two-second operation deadline was issued before the worker loaded. The
+worker now acknowledges readiness before receiving a fresh operation deadline.
+The regression deliberately waits 2.1 seconds after readiness; it still requires
+the actual cursor COMMIT, SIGKILL, absent analysis and successor recovery.
+Production lease, transaction and analysis deadlines are unchanged.
+
 Import from `src/lib/analyze/catch-up.ts`:
 
 ```ts

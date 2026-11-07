@@ -161,17 +161,31 @@ test("PG actual SIGKILL after acknowledged cursor commit preserves debt and resu
   child.stderr.on("data", (chunk) => { stderr += chunk; });
   const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
   t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await exited; });
-  const message = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("worker_did_not_commit_cursor")), 10_000);
-    child.once("message", (row) => { clearTimeout(timer); resolve(row); });
-    child.once("error", (error) => { clearTimeout(timer); reject(error); });
-    child.once("exit", () => { clearTimeout(timer); reject(new Error("worker_exited_before_cursor_ack")); });
+  const message = () => new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.off("message", received);
+      child.off("error", failed);
+      child.off("exit", ended);
+    };
+    const received = (row) => { cleanup(); resolve(row); };
+    const failed = (error) => { cleanup(); reject(error); };
+    const ended = () => failed(new Error("worker_exited_before_ack"));
+    const timer = setTimeout(() => failed(new Error("worker_ack_timeout")), 10_000);
+    child.once("message", received);
+    child.once("error", failed);
+    child.once("exit", ended);
   });
   const { host, port, user, password, database } = pool.options;
+  const ready = message();
   child.send({ connection: { host, port, user, password, database, max: 1 }, build, token,
-    deadline: deadline(), targetId, limits });
-  const ack = await message;
-  assert.equal(ack.kind, "cursor_committed");
+    targetId, limits });
+  assert.equal((await ready).kind, "worker_ready");
+  await delay(2_100);
+  const committed = message();
+  child.send({ deadline: deadline() });
+  const ack = await committed;
+  assert.equal(ack.kind, "cursor_committed", JSON.stringify(ack));
   const pending = (await pool.query("SELECT * FROM analysis_attempts WHERE id=$1", [ack.attemptId])).rows[0];
   assert.equal(pending.error_code, "analysis_not_run");
   assert.equal((await pool.query("SELECT last_external_id FROM analysis_cursor")).rows[0].last_external_id, "99");
