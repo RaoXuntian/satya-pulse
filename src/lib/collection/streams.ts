@@ -101,6 +101,7 @@ export class DemoStreamCollector {
   private running = false;
   private readonly clocks: SyncClocks;
   constructor(private readonly options: DemoStreamOptions) {
+    if (options.config.mode !== "demo") throw new Error("live_unavailable");
     this.clocks = options.clocks ?? systemClocks;
   }
 

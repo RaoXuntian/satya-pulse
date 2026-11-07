@@ -270,3 +270,37 @@ test("sparse discovery retains validated authored identity using ST07", async ()
   assert.equal(h.store.posts[0].authorExternalId, "500");
   assert.deepEqual(h.store.snapshot().links[0].relations, ["authored"]);
 });
+
+test("Demo consumer refuses Live mode without invoking adapter", async () => {
+  const h = await harness();
+  assert.throws(() => new streams.DemoStreamCollector({
+    store: h.store, lease: h.lease, budget: h.budget, token: h.token,
+    config: { ...h.config, mode: "live" }, adapter: h.adapter,
+    clocks: h.clocks, verifiedHostDeadline: null,
+  }), /live_unavailable/);
+  assert.equal(h.calls.length, 0);
+});
+
+test("same-window Demo CAS rejects an older token before any metadata mutation", async () => {
+  const h = await harness([ok([post()], "T", "100"), fail("transport_error")]);
+  await h.collect();
+  const previous = checkpoint(h);
+  const stale = { ...previous, openWindow: { ...previous.openWindow, pageToken: "old" } };
+  const before = h.store.snapshot();
+  const plan = {
+    ...pages.emptyPagePlan(targetId, "mentions", stale, { ...previous, status: "complete", openWindow: null }),
+    rootEnrollments: [{ targetId, rootExternalId: "999" }],
+  };
+  const result = await h.lease.withLease(h.token, "2026-01-01T00:00:01Z",
+    async (tx) => pages.commitDemoPage(tx, plan, stale, h.clocks.iso()));
+  assert.equal(result.value, "stale");
+  assert.deepEqual(h.store.snapshot(), before);
+});
+
+test("excluded pure repost does not become a root but source boundary completes", async () => {
+  const h = await harness([ok([post({ references: [{ type: "retweeted", externalId: "50" }] })], null, "100")]);
+  assert.equal((await h.collect()).reason, null);
+  assert.equal(checkpoint(h).completedThrough.value, "100");
+  assert.equal(h.store.posts.length, 0);
+  assert.equal(roots(h).length, 0);
+});

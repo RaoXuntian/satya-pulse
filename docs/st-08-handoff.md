@@ -6,6 +6,9 @@
 - Input: `copilot/demo-core`, `27d1d3331b1a2b6f5130a74bbfc553227add9d4e`.
 - Read current Plan, Design §§7–12/18, frozen contracts and ST04/05/06/07 handoffs.
 - Worktree: session `files/st08`; branch `copilot/st-08-page-recovery`.
+- Implementation SHA: `08c916264637663a96d0b2348d1bc87a477d36f0`;
+  Draft PR **#21**, base `copilot/demo-core`. Copilot review requested via the
+  requested-reviewers API on 2026-11-07. No PR template was present.
 - **Acceptance pending ST05 review correction:** the owner reported pre-COMMIT
   synchronous CPU deadline, crash-test false positive, and request-admission
   cancellation defects. Initial passing counts below do not waive those defects.
@@ -105,6 +108,10 @@ npm run test:postgres         54/54 (49 inherited + 5 ST08), PostgreSQL 17.11
 npm run typecheck            pass
 git diff --check             pass
 ```
+
+After adding sparse validated-author discovery coverage, `npm run
+test:collection` passed **20/20** and typecheck passed before the implementation
+commit above. This does not substitute for the required post-ST05-merge run.
 
 Final post-ST05-merge results and delivery references must replace pending
 acceptance above. Initial missing `next` dependency failure was followed by
