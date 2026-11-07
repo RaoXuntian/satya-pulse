@@ -28,6 +28,7 @@
 - `src/lib/store/demo.ts`, `src/lib/store/validation.ts`, `src/lib/store/store.test.mjs`
 - `src/lib/db/postgres.test.mjs`
 - `src/lib/db/testing/postgres-cluster.mjs`, `src/lib/db/testing/lease-contract.mjs`
+- `src/lib/db/testing/postgres-cluster.test.mjs` (separate fake-CLI safety suite)
 - `package.json`, `package-lock.json` (`pg` is a test-only dev dependency)
 - `docs/st04-handoff.md`
 
@@ -202,3 +203,77 @@ T11 production limits, quality evaluation and Live/release approvals remain
 separate gates. Final SHA and the requested review status are recorded in the
 original PR body; external review latency does not block this bounded local
 ST-04 handoff.
+
+## Final integration Docker-safety follow-up
+
+Input on the original ST-04 branch/worktree: `80cba8b96b33c5ef53cc9cf22bf277ba4cf252dc`.
+Read aggregate review `5814231515` in full (including its collapsed overview and
+all three inline findings). This task owns only high finding `4503195874`;
+process-group ownership and theme-filter findings remain with their respective
+owners. Parent will reply to the aggregate thread.
+
+Compared the helper using `git show` at integration input
+`11e069dbdeedca10f90237ffb9494471cbf65b6a` and aggregate head
+`959d6c0cada5211df56fac195c6a3c96f8a7298b`: both match the original ST-04 helper.
+No integration commits were merged back into this branch. This follow-up changes
+only the helper, its new safety test, this handoff, and one additive package script.
+
+### Disposition and environment semantics
+
+The reported defect was reproduced with injected fake commands: the old helper
+contacted `info` before checking locality and let a remote `DOCKER_CONTEXT` plus
+a Unix `DOCKER_HOST` pass. **Fixed**, without creating or changing any real
+context and without contacting any remote daemon:
+
+1. Snapshot the input environment. Run only local CLI metadata commands,
+   `docker context show` then `docker context inspect <resolved-name>`, before
+   any daemon command. Docker resolves its own selector precedence: explicit
+   named context, host override, saved context, including default-context endpoint
+   semantics. The inspected context name is explicit, not reselected.
+2. Reject unresolved, malformed and non-Unix endpoints. Require an absolute
+   `unix:///...` socket address before even `info`.
+3. Pin **every** subsequent command to `docker --host <validated-endpoint>`,
+   including `info`, `run`, `port`, ownership `inspect` and `rm`. Remove
+   `DOCKER_CONTEXT`, `DOCKER_HOST`, `DOCKER_CONFIG`, `DOCKER_TLS`,
+   `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH` from their frozen environment.
+   Later selector/config changes cannot redirect cleanup.
+
+`createIsolatedPostgres()` retains its zero-argument behavior and
+`{ pool, dispose, database }` result. Optional `{ command, environment, Pool }`
+dependency injection is used only by the fake-CLI tests; defaults remain
+`execFileSync`, `process.env`, and `pg.Pool`. No repository or ST-05 API changes.
+The 120-second command timeout, UUID names/database/credentials, pinned image,
+loopback-only ephemeral publication, readiness/SQL/pool timeouts, ownership-label
+check, failure/signal cleanup and anonymous-volume removal are preserved.
+
+### Separately accounted execution evidence
+
+```text
+npm run test:postgres:safety   # fake CLI + fake Pool; no daemon or DB access
+  RED before the guard fix: 12 tests; 0 passed; 12 failed; 0 skipped; exit 1
+  GREEN after the fix:      12 tests; 12 passed; 0 failed; 0 skipped; exit 0
+npm run test:postgres         # actual UUID-isolated PostgreSQL 17.11
+  34 tests; 34 passed; 0 failed; 0 skipped; exit 0
+  ST04 PostgreSQL container and anonymous volume removed
+npm test                     # original-branch contracts/runtime/store tests
+  36 tests; 36 passed; 0 failed; 0 skipped; exit 0
+npm run typecheck
+  route generation and tsc exit 0
+git diff --check
+  exit 0
+```
+
+The red suite used only the injection seam with the old guard behavior; no real
+Docker commands, remote sockets, or context/config changes were involved.
+The 12 safety cases separately cover remote context + Unix host, saved remote
+context, explicit Unix host, remote host, named/default context precedence,
+metadata failure, malformed endpoint, no pre-validation daemon access, selection
+drift, pinned normal/failure cleanup and ownership mismatch.
+
+**Parent verification addition:** include `npm run test:postgres:safety` in the
+unit stage or its own stage. Do not count these 12 fake-CLI tests as PostgreSQL
+integration tests. This branch's actual PG count is 34; the parent's reported
+100-real-PG baseline remains a separate aggregate result, not 112. No new
+dependency or lockfile change is needed. Earlier build evidence above belongs
+to the preceding storage revision; this test-helper-only follow-up did not rerun
+the application build. No main/deploy/Live/X gate changed.

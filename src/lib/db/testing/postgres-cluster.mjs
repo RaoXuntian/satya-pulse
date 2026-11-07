@@ -5,14 +5,34 @@ import pg from "pg";
 
 const image = "postgres:17-alpine@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac";
 
-export async function createIsolatedPostgres() {
-  const docker = (...args) => execFileSync("docker", args, {
-    encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"],
+export async function createIsolatedPostgres({
+  command = execFileSync,
+  environment = process.env,
+  Pool = pg.Pool,
+} = {}) {
+  const cliEnvironment = Object.freeze({ ...environment });
+  const execute = (args, env) => command("docker", args, {
+    encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"], env,
   }).trim();
+  // Both commands read local CLI metadata only; let Docker resolve selector precedence.
+  const context = execute(["context", "show"], cliEnvironment);
+  if (!context) throw new Error("Could not resolve the local Docker context");
+  const endpoint = execute(
+    ["context", "inspect", context, "--format", "{{.Endpoints.docker.Host}}"],
+    cliEnvironment,
+  );
+  if (!/^unix:\/\/\/[^\0\r\n]+$/.test(endpoint)) {
+    throw new Error("ST04 tests require a local Docker daemon");
+  }
+  const daemonEnvironment = { ...cliEnvironment };
+  for (const key of ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG",
+    "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"]) {
+    delete daemonEnvironment[key];
+  }
+  Object.freeze(daemonEnvironment);
+  // Pin discovery, creation and cleanup; later context/env changes cannot reroute them.
+  const docker = (...args) => execute(["--host", endpoint, ...args], daemonEnvironment);
   docker("info", "--format", "{{.ServerVersion}}");
-  const endpoint = process.env.DOCKER_HOST ||
-    docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}");
-  if (!endpoint.startsWith("unix://")) throw new Error("ST04 tests require a local Docker daemon");
   const nonce = randomUUID().replaceAll("-", "");
   const name = `st04-pg-${nonce}`;
   const database = `st04_${nonce}`;
@@ -49,7 +69,7 @@ export async function createIsolatedPostgres() {
     created = true;
     const portBinding = docker("port", name, "5432/tcp");
     if (!/^127\.0\.0\.1:\d+$/.test(portBinding)) throw new Error("Unexpected test port binding");
-    pool = new pg.Pool({
+    pool = new Pool({
       host: "127.0.0.1", port: Number(portBinding.split(":")[1]),
       user: "st04_test", password: nonce, database, ssl: false,
       application_name: name, connectionTimeoutMillis: 2_000, max: 12,

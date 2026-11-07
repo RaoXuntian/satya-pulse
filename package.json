@@ -37,7 +37,8 @@
     "test:orchestration": "node --conditions=react-server --test src/lib/sync/job.test.mjs",
     "test:revisit:postgres": "node --conditions=react-server --test src/lib/collection/revisit.postgres.test.mjs",
     "test:access": "node --conditions=react-server --test src/lib/access/access.test.mjs",
-    "test:postgres": "node --conditions=react-server --test --test-concurrency=1 src/lib/db/postgres.test.mjs src/lib/sync/lease.postgres.test.mjs src/lib/analyze/catch-up.postgres.test.mjs src/lib/collection/pages.postgres.test.mjs src/lib/collection/ancestors.postgres.test.mjs src/lib/collection/revisit.postgres.test.mjs"
+    "test:postgres": "node --conditions=react-server --test --test-concurrency=1 src/lib/db/postgres.test.mjs src/lib/sync/lease.postgres.test.mjs src/lib/analyze/catch-up.postgres.test.mjs src/lib/collection/pages.postgres.test.mjs src/lib/collection/ancestors.postgres.test.mjs src/lib/collection/revisit.postgres.test.mjs",
+    "test:postgres:safety": "node --test src/lib/db/testing/postgres-cluster.test.mjs"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "^5.2.6",
