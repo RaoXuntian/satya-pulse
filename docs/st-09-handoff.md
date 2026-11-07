@@ -7,8 +7,8 @@
   `copilot/st-09-ancestor-lifecycle`.
 - Implementation SHA **`3894c646252430a2bb3012cee7c697dfbe1244cd`**;
   independent Draft PR **#23**, base `copilot/st-08-page-recovery`, Copilot
-  review requested on 2026-11-07. Subsequent evidence-only commits are recorded
-  by the branch head; no PR/main merge is authorized.
+  review requested on 2026-11-07. Review-correction input is
+  **`71e0fc933671284112830246611693f2b1fceabf`**. No PR/main merge is authorized.
 - Initial input **`fe6e4f3f460baa00b67c6f9a5f5d54c5d3a29018`**: accepted ST08
   after ST05 correction `37e3132d59daf10631ac40102accf0f80e8d7262`.
   ST08 had passed 223 unit/56 real-PG tests and typecheck before this branch began.
@@ -31,16 +31,21 @@
 - `src/lib/collection/{ancestors,content-lifecycle}.ts`
 - `src/lib/collection/ancestors{,.postgres}.test.mjs`
 - `src/lib/collection/page-commit.ts`: add same-transaction body-free audit for
-  retained unavailable/deleted page observations; keep checkpoint last.
+  retained and lifecycle-only unavailable/deleted page observations; keep checkpoint
+  last. Page and continuation enqueue share history-preserving lookup reopening.
 - `src/lib/collection/testing/compiled.mjs`, package test selectors.
 - `src/lib/db/repositories.ts`: expose existing edge/scope/reconciliation helpers
   as one minimal `applyRelationships` transaction primitive (29 added lines);
   no lease/budget/transaction-control refactor.
 - `src/lib/store/metadata.ts`: add `contentEvents` to the same copy-on-write state.
+- `src/lib/contracts/storage.ts`: optional `PageMutationPlan.lifecycleObservations`
+  extension for the review correction, notified before implementation.
+- `src/lib/store/demo.ts` and `src/lib/db/repositories.ts`: reject unconsumed
+  lifecycle observations on raw page writes rather than silently ignoring them.
 - `db/migrations/004_content_events.sql`: additive body-free first-observation audit.
 - `src/lib/db/postgres.test.mjs`: include the new table in exact schema inventory,
   rollback snapshots and cleanup; additionally assert exact table names.
-- This handoff. No shared DTOs, analysis, queries, UI or scheduler implementation.
+- This handoff. No parallel DTOs, analysis, queries, UI or scheduler implementation.
 
 The need for the generic primitive/audit storage was reported before implementation.
 Apply 001–004 in order for synthetic PG consumers. Only isolated test databases
@@ -135,6 +140,8 @@ PG caller scheduling/budget/whole-visit ID accounting are not claimed implemente
 - `applyPostgresContent(tx, posts, now): Promise<void>`
 - `auditDemoContent(tx, posts, now): void`
 - `auditPostgresContent(tx, posts, now): Promise<void>`
+- `applyDemoLifecycleObservations(tx, observations, now): void`
+- `applyPostgresLifecycleObservations(tx, observations, now): Promise<void>`
 - Internal stored `ContentEvent`:
   `{postExternalId,availability:"unavailable"|"deleted",observedAt,jobId,leaseEpoch}`.
 
@@ -144,6 +151,36 @@ observations clear body/hash and stale available/unknown payloads cannot resurre
 them. Audit is in the same fence/transaction and contains no body, raw response,
 token or content hash. Page composition calls `audit*` before its existing final
 repository commit; continuation calls `apply*`.
+
+The shared `PageMutationPlan` now has one **optional, additive** field:
+
+```ts
+readonly lifecycleObservations?: readonly {
+  readonly externalId: ExternalId;
+  readonly availability: "unavailable" | "deleted";
+}[];
+```
+
+`buildPagePlan` carries verified unavailable/deleted observations for already-stored
+candidates excluded from the current focal plan in that separate body-free field.
+`posts` remains retained content only. Existing `buildPagePlan`, `commitDemoPage`
+and `commitPostgresPage` signatures and return types are unchanged. Consumers must
+preserve the optional field when passing/serializing the shared plan.
+
+Fenced page composition first checks the semantic checkpoint, then rechecks
+observation IDs against stored content in the same transaction. It uses sparse
+ST04 lifecycle updates to clear body/hash without adopting excluded candidate
+references/identity, creating posts for unseen side branches, or introducing
+target/root memberships. It audits only existing rows. Unknown/available signals
+are not deletion evidence. Clearing/audit/relationships/checkpoint commit or roll
+back together; stale plans change nothing and stale bodies cannot revive content.
+
+The composition consumes this field before calling the raw repository. Calling
+raw `DemoStore`/`DemoTransaction`/`PostgresTransaction.commitPage` with a **nonempty**
+field throws `lifecycle_requires_fenced_page_commit`, preventing silent data loss
+from older forwarding code. Use the existing fenced collection composition.
+Invalid observation availability throws `invalid_lifecycle_observation`.
+Plans omitting the new field retain their prior behavior.
 
 Demo event key is `metadataKey(postExternalId,availability)` in `contentEvents`;
 PG equivalent is `(post_external_id,availability)` in `content_events`, with
@@ -161,15 +198,25 @@ are revoked after closure. `PostgresRepositories` exposes its ordinary standalon
 wrapper for offline composition, **not** for use inside a fenced callback.
 Demo already had every needed primitive; no second mutex/side-map was added.
 
+`page-commit.ts` additionally exports
+`ensureDemoOpenLookup(tx, lookup, now): void` and
+`ensurePostgresOpenLookup(tx, lookup, now): Promise<void>`, where `lookup` is the
+existing `PageMutationPlan["ancestorLookups"][number]`. Both page-created work and
+continuation next hops use them. Absent rows use `newLookup`; resolved rows become
+open while preserving creation time, last-attempt time/count and last error;
+already-open rows remain unchanged. Actual subsequent requests stamp/increment
+attempt history as before. Reopening does not reset per-job distinct-ID/permit
+accounting. PG takes the shared repair lock before this upsert.
+
 ## Executed evidence
 
 Final commands from this worktree on 2026-11-07:
 
 ```text
-npm test                     249/249, failed/cancelled/skipped 0
-                             = 200 inherited + 27 ST08 + 22 ST09
-npm run test:postgres         PostgreSQL 17.11, 67/67, failed/cancelled/skipped 0
-                             = 35 ST04 + 16 production ST05 + 8 ST08 + 8 ST09
+npm test                     254/254, failed/cancelled/skipped 0
+                             = 200 inherited + 27 ST08 + 27 ST09
+npm run test:postgres         PostgreSQL 17.11, 72/72, failed/cancelled/skipped 0
+                             = 35 ST04 + 16 production ST05 + 8 ST08 + 13 ST09
 npm run typecheck            pass
 git diff --check             pass
 ```
@@ -188,9 +235,9 @@ exact opaque token, persists first/second invalidations, manual generation reset
 frozen lower bound and terminal completion without leaking the old pass's BigInt
 candidate. The generic-poisoning assertion now requires SQLSTATE **23514**, not
 an arbitrary rejection. The whole PG suite was rerun again: **67/67**.
-No new dependency/install was needed by ST09. At the final bounded review check,
-ST09 had no returned review/inline comments; a review was requested, not claimed
-approved. No waiting loop or auto-merge was started.
+No new dependency/install was needed by ST09. The original delivery had no
+returned ST09 review at its bounded check; the later returned review and executed
+correction are recorded below. No waiting loop or auto-merge was started.
 
 A17/A28/A52/A53/A59 evidence includes scope/target isolation, partial/mismatched
 response handling, unavailable no-parent debt, verified unavailable ancestry,
@@ -203,6 +250,26 @@ full rollback, replay, missing responses, body-free audits, stale epochs and
 poisoned/closed relationship handles. Corrected ST05 real backend termination,
 CPU deadline/no-COMMIT and admission-cancellation tests remain included.
 
+## PR23 returned review correction
+
+Read full **5813287980** (`COMMENTED`, reviewing `3894c646...`) and exact comments
+**4502493102** / **4502493129**, including the complete review's folded sections.
+Fixed on the same ST09 branch/PR; no new PR, unrelated integration or ST12 startup.
+
+| Finding | Correction and actual evidence |
+|---|---|
+| Excluded stored unavailable/deleted post loses body clearing/audit | Add the optional shared lifecycle field above, separate from memberships. Demo and PG tests stage cleared body/hash, audit and terminal checkpoint, inject a named crash, verify the entire prior snapshot, then replay successfully. Both unavailable and deleted signals are tested; unrelated target/root scopes and links remain unchanged, unseen side-branch content stays absent, stale refetch cannot resurrect. Additional tests reject raw forwarding and invalid observations, reject stale plans, and recheck nonexistence under the fence. |
+| Resolved next-hop lookup cannot retry | Shared collection enqueue helpers reopen only state and preserve full history. Tests seed an available terminal 125 with resolved history, observe it unavailable, then continue 150→125. Demo and PG assert atomic reopen/current resolution/parent/scope updates, whole rollback on a named crash, preserved history on replay and a real subsequent attempt resolving ancestry. New-page pending ancestry uses the same helpers and also reopens historical work. |
+
+Before production changes, the three new selected Demo and three new real-PG
+cases **all failed** on their actual state assertions: old body/hash/availability
+remained present, or lookup state remained `resolved`. These were not arbitrary
+rejections accepted as crash evidence. After fixing, both complete ancestor suites
+passed **40/40** (27 Demo + 13 real PG). Final **full** commands passed **254/254**
+unit and **72/72** PostgreSQL, plus typecheck and diff whitespace. Isolated
+container/volume cleanup completed. Requested re-review does not imply approval
+or require an unbounded wait.
+
 ## Limits and stop point
 
 No background deletion detector: deletion never fetched again remains unknown.
@@ -212,6 +279,7 @@ tombstone/backup retention and deletion deadlines require P11/E5/ST19 before any
 real-body storage. No invented retention horizon or automated deletion sweep.
 
 No X request/token/real body, deployment, production migration, settings or main
-write, branch deletion, quality evaluation or Live-capability claim. Shared DTOs
-unchanged. No complete Live provider/runtime enabled. ST12 must wait for ST11 and
+write, branch deletion, quality evaluation or Live-capability claim. The only shared
+contract change is the optional lifecycle field above; no parallel DTO or complete
+Live provider/runtime was added. ST12 must wait for ST11 and
 is **not started** by this task. Bounded review follow-up does not waive these gates.

@@ -7,7 +7,7 @@ import type { DemoLeaseTransaction, PostgresLeaseTransaction } from "../sync/lea
 import { classifyFocal, replyParent } from "./classify-focal";
 import { isPureRepost } from "./identity";
 import { applyDemoContent, applyPostgresContent } from "./content-lifecycle";
-import { knownEdges, newLookup, type AncestorLookupRow } from "./page-commit";
+import { ensureDemoOpenLookup, ensurePostgresOpenLookup, knownEdges, type AncestorLookupRow } from "./page-commit";
 import type { DemoStreamOptions } from "./streams";
 
 type Limits = Pick<ValidatedConfigSnapshot, "maxReplyDepth" | "parentSafetyHops">;
@@ -107,10 +107,7 @@ export function applyDemoLookupContinuation(
   for (const scope of relationships.scopes) repo.upsertScope(scope);
   for (const removal of relationships.pendingScopeRemovals) repo.removePendingScope(removal);
   for (const missingExternalId of relationships.nextIds) {
-    const key = metadataKey(targetId, rootExternalId, missingExternalId);
-    if (!repo.metadataGet("ancestorLookups", key)) {
-      repo.metadataSet("ancestorLookups", key, newLookup({ targetId, rootExternalId, missingExternalId }, now));
-    }
+    ensureDemoOpenLookup(tx, { targetId, rootExternalId, missingExternalId }, now);
   }
   let continued = false;
   for (const row of open) {
@@ -211,10 +208,9 @@ export async function applyPostgresLookupContinuation(
   const storedParents = accepted.map((post) => posts.find((saved) => saved.externalId === post.externalId)!);
   const relationships = reclassify(targetId, rootExternalId, posts, scopes, storedParents, limits);
   await tx.repositories.applyRelationships(relationships);
-  for (const id of relationships.nextIds) await tx.query(
-    `INSERT INTO ancestor_lookups(watch_target_id,root_external_id,missing_external_id,state,created_at)
-     VALUES($1,$2,$3,'open',$4) ON CONFLICT DO NOTHING`, [targetId, rootExternalId, id, now],
-  );
+  for (const missingExternalId of relationships.nextIds) {
+    await ensurePostgresOpenLookup(tx, { targetId, rootExternalId, missingExternalId }, now);
+  }
   let continued = false;
   for (const id of open) {
     const parent = storedParents.find((post) => post.externalId === id);

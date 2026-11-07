@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ancestors, lifecycle, pages, metadataKey } from "./testing/compiled.mjs";
+import { ancestors, lifecycle, pages, streams, metadataKey } from "./testing/compiled.mjs";
 import { harness, post, targetId, ok, fail, coverage } from "./testing/fixtures.mjs";
 
 const parent = (id, to, extra = {}) => post({
@@ -288,4 +288,127 @@ test("discovery-page unavailable observation shares the lifecycle audit transact
   assert.equal(h.store.posts[0].availability, "unavailable");
   assert.equal(h.store.posts[0].text, null);
   assert.equal(h.store.snapshot().metadata.contentEvents.length, 1);
+});
+
+for (const availability of ["unavailable", "deleted"]) {
+  test(`review lifecycle-only ${availability}: excluded stored branch clears atomically, unseen side branch stays absent`, async () => {
+    const h = await setup();
+    const otherTarget = "00000000-0000-4000-8000-000000000002";
+    await fence(h, async ({ repositories: tx }) => {
+      tx.addTarget({ id: otherTarget, externalId: "600", handle: "other" });
+      tx.upsertPost(parent("1", null));
+      tx.upsertPost(parent("300", "1"));
+      tx.upsertTargetLink({ targetId: otherTarget, postExternalId: "300", relations: ["mention"], discoveredVia: "mentions" });
+      tx.upsertScope({ targetId: otherTarget, rootExternalId: "1", fromExternalId: "300", toExternalId: "1",
+        type: "replied_to", attribution: "in_focal", depth: 1 });
+    });
+    const before = h.store.snapshot();
+    const previous = streams.openStreamWindow(null, { kind: "time", value: null }, h.clocks.iso(), h.config.searchOverlapMs);
+    const response = ok([
+      parent("300", "1", { availability, text: null }),
+      parent("400", "1", { availability, text: null }),
+    ], null, "2026-01-02T00:00:00Z", "time").value;
+    const plan = {
+      ...pages.buildPagePlan({
+        target: before.targets[0], stream: "replies:100", rootExternalId: "100", snapshot: before,
+        page: response, previous, next: streams.pageCheckpoint(previous, response, h.clocks.iso()), limits: h.config,
+      }),
+      expectedCheckpoint: pages.checkpointExpectation(targetId, "replies:100", null),
+    };
+    assert.deepEqual(plan.posts, []);
+    assert.deepEqual(plan.scopes, []);
+    await assert.rejects(fence(h, async (tx) => {
+      pages.commitDemoPage(tx, plan, null, h.clocks.iso());
+      assert.equal(tx.repositories.snapshot().posts.find((p) => p.externalId === "300").text, null);
+      assert.equal(tx.repositories.snapshot().metadata.contentEvents.length, 1);
+      throw new Error("excluded_lifecycle_crash");
+    }), /excluded_lifecycle_crash/);
+    assert.deepEqual(h.store.snapshot(), before);
+    assert.equal((await fence(h, async (tx) => pages.commitDemoPage(tx, plan, null, h.clocks.iso()))).value, "committed");
+    assert.equal(h.store.posts.find((p) => p.externalId === "300").text, null);
+    assert.equal(h.store.textHash("300"), null);
+    assert.equal(h.store.posts.find((p) => p.externalId === "300").availability, availability);
+    assert.equal(h.store.posts.some((p) => p.externalId === "400"), false);
+    assert.deepEqual(plan.lifecycleObservations, [{ externalId: "300", availability }]);
+    assert.deepEqual(h.store.snapshot().links, before.links);
+    assert.deepEqual(h.store.snapshot().scopes, before.scopes);
+    assert.deepEqual(h.store.snapshot().edges, before.edges);
+    assert.deepEqual(h.store.snapshot().metadata.revisitRoots, before.metadata.revisitRoots);
+    assert.equal(h.store.snapshot().metadata.contentEvents.length, 1);
+    assert.equal(h.store.snapshot().checkpoints.find(([key]) => key === metadataKey(targetId, "replies:100"))[1].status, "complete");
+    await h.store.enrichPost(parent("300", "1"));
+    assert.equal(h.store.posts.find((p) => p.externalId === "300").text, null);
+  });
+}
+
+test("review next-hop reopening preserves creation/attempt history, rolls back with current resolution and can retry", async () => {
+  const h = await setup();
+  const history = {
+    ...pages.newLookup({ targetId, rootExternalId: "100", missingExternalId: "125" }, "2025-12-01T00:00:00Z"),
+    state: "resolved", lastAttemptAt: "2025-12-02T00:00:00Z", attemptCount: 3, lastErrorCode: "request_timeout",
+  };
+  await fence(h, async (tx) => {
+    tx.repositories.upsertPost(parent("125", null));
+    tx.repositories.metadataSet("ancestorLookups", metadataKey(targetId, "100", "125"), history);
+    lifecycle.applyDemoContent(tx, [parent("125", null, { availability: "unavailable", text: null })], h.clocks.iso());
+  });
+  const before = h.store.snapshot();
+  await assert.rejects(fence(h, async (tx) => {
+    ancestors.applyDemoLookupContinuation(tx, targetId, "100", ["150"], [parent("150", "125")], h.clocks.iso(), h.config);
+    assert.equal(tx.repositories.metadataGet("ancestorLookups", metadataKey(targetId, "100", "125")).state, "open");
+    throw new Error("reopen_crash");
+  }), /reopen_crash/);
+  assert.deepEqual(h.store.snapshot(), before);
+  await apply(h, [parent("150", "125")]);
+  assert.deepEqual(row(h, "125"), { ...history, state: "open" });
+  assert.equal(row(h).state, "resolved");
+  const collector = await revisits(h);
+  h.adapter.lookupPosts = async (ids) => {
+    assert.deepEqual(ids, ["125"]);
+    return { ok: true, value: [parent("125", "100", { availability: "unavailable", text: null })] };
+  };
+  assert.equal((await collector.visit(targetId, "100")).reason, null);
+  assert.equal(row(h, "125").state, "resolved");
+  assert.equal(row(h, "125").createdAt, history.createdAt);
+  assert.equal(row(h, "125").attemptCount, history.attemptCount + 1);
+  assert.equal(h.store.snapshot().scopes.find((s) => s.fromExternalId === "200").attribution, "in_focal");
+});
+
+test("review page discovery also reopens resolved missing ancestry without resetting history", async () => {
+  const h = await setup();
+  const history = {
+    ...pages.newLookup({ targetId, rootExternalId: "100", missingExternalId: "125" }, "2025-12-01T00:00:00Z"),
+    state: "resolved", lastAttemptAt: "2025-12-02T00:00:00Z", attemptCount: 3, lastErrorCode: "request_timeout",
+  };
+  await fence(h, async ({ repositories: tx }) => {
+    tx.upsertPost(parent("125", null, { availability: "unavailable", text: null }));
+    tx.metadataSet("ancestorLookups", metadataKey(targetId, "100", "125"), history);
+  });
+  h.steps.push(ok([parent("201", "125")], null, "2026-01-02T00:00:00Z", "time"));
+  assert.equal((await h.collect({ stream: "replies:100", initialBoundary: { kind: "time", value: null } })).reason, null);
+  assert.deepEqual(row(h, "125"), { ...history, state: "open" });
+  assert.equal(h.store.snapshot().scopes.find((s) => s.fromExternalId === "201").attribution, "pending_ancestor");
+});
+
+test("review lifecycle field cannot be silently ignored, clear on stale page, or create unseen content", async () => {
+  const h = await setup();
+  const previous = h.store.snapshot().checkpoints.find(([key]) => key === metadataKey(targetId, "mentions"))[1];
+  const plan = {
+    ...pages.emptyPagePlan(targetId, "mentions", previous, previous),
+    lifecycleObservations: [{ externalId: "100", availability: "deleted" }, { externalId: "999", availability: "deleted" }],
+  };
+  const before = h.store.snapshot();
+  await assert.rejects(h.store.commitPage(plan), /lifecycle_requires_fenced_page_commit/);
+  assert.deepEqual(h.store.snapshot(), before);
+  assert.equal((await fence(h, async (tx) => pages.commitDemoPage(tx, plan,
+    { ...previous, status: "failed" }, h.clocks.iso()))).value, "stale");
+  assert.deepEqual(h.store.snapshot(), before);
+  await assert.rejects(fence(h, async (tx) => pages.commitDemoPage(tx, {
+    ...plan, lifecycleObservations: [{ externalId: "100", availability: "available" }],
+  }, previous, h.clocks.iso())), /invalid_lifecycle_observation/);
+  assert.deepEqual(h.store.snapshot(), before);
+  await fence(h, async (tx) => pages.commitDemoPage(tx, plan, previous, h.clocks.iso()));
+  assert.equal(h.store.posts.find((p) => p.externalId === "100").text, null);
+  assert.equal(h.store.posts.some((p) => p.externalId === "999"), false);
+  assert.deepEqual(h.store.snapshot().metadata.contentEvents.map(([, event]) => event.postExternalId), ["100"]);
 });
