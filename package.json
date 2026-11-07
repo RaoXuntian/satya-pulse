@@ -10,7 +10,9 @@
     "build": "NEXT_TELEMETRY_DISABLED=1 next build",
     "start": "node scripts/local-server.mjs start",
     "typecheck": "NEXT_TELEMETRY_DISABLED=1 next typegen && tsc --noEmit",
-    "test": "node --conditions=react-server --test src/lib/contracts/contracts.test.mjs src/lib/runtime/runtime.test.mjs src/lib/analyze/analyzer.test.mjs src/lib/store/store.test.mjs src/lib/platforms/x/fixtures/fixtures.test.mjs src/lib/collection/classification.test.mjs src/lib/queries/queries.test.mjs src/lib/platforms/x/adapter.test.mjs src/lib/sync/sync.test.mjs src/lib/access/access.test.mjs",
+    "test": "node --conditions=react-server --test src/lib/contracts/contracts.test.mjs src/lib/runtime/runtime.test.mjs src/lib/analyze/analyzer.test.mjs src/lib/store/store.test.mjs src/lib/platforms/x/fixtures/fixtures.test.mjs src/lib/collection/classification.test.mjs src/lib/queries/queries.test.mjs src/lib/platforms/x/adapter.test.mjs src/lib/sync/sync.test.mjs src/lib/access/access.test.mjs src/lib/analyze/catch-up.test.mjs",
+    "test:catch-up": "node --test src/lib/analyze/catch-up.test.mjs",
+    "test:catch-up:postgres": "node --test --test-concurrency=1 src/lib/analyze/catch-up.postgres.test.mjs",
     "test:queries": "node --conditions=react-server --test src/lib/queries/queries.test.mjs",
     "test:classification": "node --conditions=react-server --test src/lib/collection/classification.test.mjs",
     "test:analyzer": "node --conditions=react-server --test src/lib/analyze/analyzer.test.mjs",
@@ -19,7 +21,7 @@
     "test:ui": "playwright test",
     "test:sync": "node --test src/lib/sync/sync.test.mjs",
     "test:access": "node --conditions=react-server --test src/lib/access/access.test.mjs",
-    "test:postgres": "node --test --test-concurrency=1 src/lib/db/postgres.test.mjs src/lib/sync/lease.postgres.test.mjs"
+    "test:postgres": "node --test --test-concurrency=1 src/lib/db/postgres.test.mjs src/lib/sync/lease.postgres.test.mjs src/lib/analyze/catch-up.postgres.test.mjs"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "^5.2.6",
