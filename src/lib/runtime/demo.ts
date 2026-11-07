@@ -2,12 +2,10 @@ import "server-only";
 
 import type { PlatformAdapter } from "../contracts/adapter";
 import type { NormalizedPost } from "../contracts/domain";
+import { createDemoStore } from "../store";
 
 export function createDemoBootstrap() {
-  // Empty, immutable bootstrap only; ST-04 owns the transactional SyncStore.
-  const store = Object.freeze({
-    posts: Object.freeze([] as NormalizedPost[]),
-  });
+  const store = createDemoStore();
   const adapter = Object.freeze<PlatformAdapter>({
     async resolveTarget() {
       // There is no target fixture yet; do not invent a real external identity.
