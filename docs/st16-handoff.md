@@ -1,0 +1,141 @@
+# ST-16 dashboard handoff
+
+## Scope and inputs
+
+- Owner: Copilot, no delegated subagents.
+- Worktree: `files/st16`; branch: `copilot/st-16-dashboard`.
+- Input base: `d3e05417a47bba0e71abed28265092ade8b99fda` (`copilot/demo-foundation`).
+- Accepted ST-02 runtime input: `322cf25`; accepted ST-03 input:
+  `7494103c53fc96ffef3626285a6ebbe65dfa24df`.
+- Authority: Plan ST-16 and Design sections 14, 15, 18. Existing shared contracts,
+  runtime, store, analyzer, collection, sync, and API implementations are untouched.
+- Delivery is a bounded UI implementation, **not completed ST-17 integration**.
+  No X requests, credentials, real post bodies, deployment, settings changes, or
+  Live enablement were used. Only synthetic browser DTO responses were served.
+
+## Paths and behavior
+
+- `src/app/{page,layout,globals,error,not-found}` and page wrappers under
+  `feed/`, `posts/[id]/`, `targets/`.
+- `src/components/dashboard/`: API consumers/guards, mode shell, query controls,
+  Overview, Feed, detail, Targets, coverage, post presentation, manual sync.
+- `src/components/ui/`, `components.json`, `postcss.config.mjs`: Tailwind and local
+  shadcn/ui-style Button/Card/Badge primitives; Radix Slot button composition.
+- IBM Plex Sans/Mono come from locked Fontsource packages; font files are emitted
+  as local build assets. No build-time remote font download or browser font CDN.
+- `tests/ui/fixtures.ts`, `tests/ui/dashboard.spec.ts`, `playwright.config.ts`:
+  deterministic production-browser harness. Fixtures never enter app imports.
+- `package.json`, lockfile, `tsconfig.json`, README: dependencies, test command,
+  test typechecking and operational documentation.
+
+Overview presents supplied authored, confirmed-feedback and unknown-identity
+counts separately. Its chart uses supplied UTC feedback buckets only; the shared
+DTO has no authored daily series, so no fake authored trend is synthesized.
+Sentiment percentages are display math over supplied scorable counts. Theme
+bars scale supplied values. All membership, categorization, deduplication,
+filtering and totals remain exclusively server/read-model responsibilities.
+
+Feed exposes URL-backed filter, relation, sentiment, theme, UTC date and search
+controls. Applying filters resets the opaque cursor. Feed/thread requests cap
+`pageSize=20`, reject oversized successful arrays, and expose next/first navigation.
+Unknown identity remains separate from unknown availability and unscored feedback.
+Refresh and navigation reload the server snapshot; no client reclassification occurs.
+
+Detail links use **`post.externalId`**, never the internal UUID `post.id`.
+Missing parents show scoped-edge `toExternalId` without fabricated bodies.
+The flat, server-bounded thread has focusable missing-parent notes, depth badges,
+unknown identities, withheld-body states, and separate collected/source metrics.
+Not-run/failed/pending/missing-conversation coverage never becomes “0 collected”.
+Only a completed bounded relationship stream can establish zero collected items;
+this is still not a platform-wide absence claim.
+
+Mode identification is sticky on every page. An unavailable Live runtime prevents
+all product API reads/writes. Response mode mismatch, malformed success, transport
+failure and absent routes render explicit failures, not successful empty charts.
+Targets is read-only and allows navigation only for enabled Satya configuration;
+all other cards remain disabled placeholders. No account is activated by UI.
+
+## API consumer agreement
+
+All successful replies use the existing `ModeReadSuccessDto<T>` envelope:
+`mode`, correctly paired `usedSampleData`, `data`, `coverage`, and `nextCursor`
+where applicable. Failure responses are non-2xx shared `FailureDto`; HTML 404
+from an unimplemented product route becomes `route_unavailable` in the UI.
+Fetches use same-origin credentials, `cache: no-store`, no upstream URLs/tokens,
+and a server-selected runtime mode. Query strings cannot enable Live.
+
+| Consumer | Expected HTTP contract |
+|---|---|
+| Workspace/Targets | `GET /api/targets?mode=demo|live`; `data={targets:[{id,externalId,handle,displayName,enabled}]}` |
+| Overview | `GET /api/overview?mode&targetId&from&through&search`; consumes shared `OverviewData` (query builder also accepts shared filter fields) |
+| Feed | `GET /api/posts?mode&targetId&filter&relation&sentiment&theme&from&through&search&pageSize=20&cursor`; shared `FeedData` |
+| Detail | `GET /api/posts/[externalId]?mode&targetId&pageSize=20&cursor`; shared `DetailData` |
+| Manual sync | `POST /api/sync`, JSON body **only** `{mode,targetId}`; `data={jobId,status}`, full shared coverage |
+| Job check | `GET /api/sync/[jobId]?mode&targetId`; same job data/coverage; no restart and no automatic POST |
+
+`relation` values are the shared contract values (`authored`, `mention`,
+`replied_to`, `quoted`), not UI labels. Date controls send `YYYY-MM-DD` in UTC;
+ST-15 must apply the agreed inclusive-through semantics and validate the interval.
+The configured target ID comes from `/api/targets`; tests use the agreed synthetic
+Satya UUID `11111111-1111-4111-8111-111111111111`. Post fixture internal IDs are
+synthetic UUIDs; external post IDs are canonical decimal strings.
+
+409 `active_lease` and 502 failure job IDs are retained for manual persisted-status
+reads. `running`, `partial`, `failed`, `interrupted`, and `succeeded` stay distinct.
+The UI never calls a partial job full success or claims full coverage after success.
+Reads do not start collection. No automatic job polling or background sync exists.
+
+**Shared type follow-up:** this input revision lacks shared TargetsData/TargetDto
+and sync response data. Parent coordination approved temporary structural
+projections in `components/dashboard/api.ts`: `TargetsPayload` uses the existing
+`DemoTarget` plus `displayName/enabled`; `SyncPayload` uses `LeaseToken.jobId` and
+shared `JobStatus`. Replace these imports/projections with the ST-13/ST-15 shared
+types when available. They are transport-shape glue, not alternative read models.
+
+## Verification
+
+Executed on the ST-16 worktree with local `.test-build` scratch/browser paths:
+
+- Dependency manifest changed first, then `npm install`: succeeded.
+- First `npm run typecheck`: found one unsafe generic envelope cast; replaced it
+  with an explicitly constructed validated envelope. Subsequent typecheck passed.
+- `npm run build`: passed; five dynamic UI routes (including not-found) plus
+  the existing `/api/status`. No planned product API was silently introduced.
+- Initial Chromium harness could not launch because the browser was absent.
+  After the confirmed missing-tool failure, installed Chromium locally.
+- First launched harness: **12 passed / 6 failed**. Failures were strict locator
+  ambiguity with Next's route announcer and a label-vs-combobox locator; fixed
+  selectors to target the actual accessible controls / main content.
+- Next `npm run test:ui`: **18 passed / 0 failed** (Chromium, two workers).
+- Final expanded run after UI refinements: **21 passed / 0 failed** (18.3 s).
+  Immediately preceding final `npm run typecheck` and `npm run build` both passed.
+- `npm run test:runtime`: **6 passed / 0 failed** (existing A27 boundary checks).
+- Local production visual server checked responsive via `/api/status`; inspected
+  full-page Overview and detail previews from mocked synthetic responses, and
+  captured all four views locally. No screenshots were published.
+- `git diff --check`: passed.
+
+Command counts: one dependency install; three typecheck invocations (one initial
+failure, two passes); two successful production builds; four full UI invocations
+(first browser-missing, then 12/6, 18/0, 21/0 pass/fail) plus one targeted
+browser-missing diagnostic; one browser installation; one runtime invocation
+(6/0). No backend-wide, Postgres, Live, or ST-17 integration suite was claimed.
+
+Browser scenarios cover loading, explicit errors, genuine empty vs not-run,
+unknown identity and refresh enrichment, withheld content, all four pages,
+URL filters/cursors, manual sync and conflict recovery, mode-mismatch rejection,
+page cap enforcement, keyboard access, mobile overflow, locally served fonts,
+and real unimplemented-route/Live-fail-closed behavior.
+
+## Pending integration and ownership
+
+ST-15 must supply real target/read/sync routes and align the shared target/job
+types. ST-17 must execute these UI interactions against the real shared query and
+sync implementations, validate consistent snapshots and A01–A63, validate actual
+authorization/CSRF behavior, and provide database/concurrency evidence. Mocked
+responses cannot prove any of those results. Capability, quality, historical
+completeness and deletion detection remain visibly unverified.
+
+Keep the original ST-16 branch for ST-15/ST-17 integration follow-up. Parent owns
+the ST-16 draft PR and review request; this task creates no PR, merges no main
+branch, deploys nothing and changes no repository/environment settings.
