@@ -332,9 +332,9 @@ test("Demo rejects invalid metric counts and scope depths without partial page c
     await assert.rejects(
       store.commitPage(plan({
         posts: [
-          post({ externalId: `valid-${likeCount}` }),
+          post({ externalId: "1" }),
           post({
-            externalId: `invalid-${likeCount}`,
+            externalId: "2",
             metrics: { likeCount, repostCount: null, replyCount: null, quoteCount: null },
           }),
         ],
@@ -347,9 +347,9 @@ test("Demo rejects invalid metric counts and scope depths without partial page c
   for (const depth of [-1, 0.5, 2_147_483_648]) {
     await assert.rejects(
       store.commitPage(plan({
-        posts: [post({ externalId: `staged-${depth}` })],
+        posts: [post({ externalId: "1" })],
         scopes: [{
-          fromExternalId: `staged-${depth}`,
+          fromExternalId: "1",
           toExternalId: "2",
           type: "replied_to",
           targetId: "target-a",
@@ -362,6 +362,55 @@ test("Demo rejects invalid metric counts and scope depths without partial page c
     );
     assert.deepEqual(store.counts(), { posts: 0, links: 0, edges: 0, scopes: 0 });
   }
+});
+
+test("Demo rejects noncanonical external IDs at every mutation boundary and rolls back", async () => {
+  const store = createDemoStore();
+  await store.addTarget({ id: "target-a", externalId: "500", handle: "alpha" });
+  await store.enrichPost(post({ externalId: "1" }));
+  const edge = { fromExternalId: "1", toExternalId: "2", type: "replied_to" };
+  const scope = { ...edge, targetId: "target-a", rootExternalId: "3", attribution: "pending_ancestor", depth: null };
+  const operations = [
+    ["target", (tx, id) => tx.addTarget({ id: "target-b", externalId: id, handle: "beta" })],
+    ["post", (tx, id) => tx.upsertPost(post({ externalId: id }))],
+    ["author", (tx, id) => tx.upsertPost(post({ authorExternalId: id }))],
+    ["conversation", (tx, id) => tx.upsertPost(post({ conversationId: id }))],
+    ["link", (tx, id) => tx.upsertTargetLink({
+      postExternalId: id, targetId: "target-a", relations: ["mention"], discoveredVia: "mentions",
+    })],
+    ...["fromExternalId", "toExternalId"].map((key) =>
+      [`edge ${key}`, (tx, id) => tx.upsertEdge({ ...edge, [key]: id })]),
+    ...["fromExternalId", "toExternalId", "rootExternalId"].flatMap((key) => [
+      [`scope ${key}`, (tx, id) => tx.upsertScope({ ...scope, [key]: id })],
+      [`removal ${key}`, (tx, id) => tx.removePendingScope({ ...scope, [key]: id })],
+    ]),
+    ["enrollment", (tx, id) => tx.enrollRoot("target-a", id)],
+    ["lookup root", (tx, id) => tx.addLookup("target-a", id, "2")],
+    ["lookup missing", (tx, id) => tx.addLookup("target-a", "3", id)],
+  ];
+  const before = store.snapshot();
+  for (const id of ["01", "00", "-1", "1.5", "1e2", "+1", " 1", "1 ", "1\n", "1\r", "", "١", 1, undefined]) {
+    for (const [label, operation] of operations) {
+      await assert.rejects(store.transaction((tx) => {
+        tx.upsertPost(post({ externalId: "99" }));
+        operation(tx, id);
+      }), /invalid_external_id/, `${label}: ${JSON.stringify(id)}`);
+      assert.deepEqual(store.snapshot(), before);
+    }
+  }
+  assert.deepEqual(store.posts.map(({ externalId }) => externalId), ["1"]);
+});
+
+test("Demo accepts zero, large canonical decimals and nullable IDs without numeric coercion", async () => {
+  const store = createDemoStore();
+  await store.addTarget({ id: "target-a", externalId: null, handle: "alpha" });
+  const ids = ["0", "1", "9007199254740993123456789"];
+  for (const externalId of ids) {
+    await store.enrichPost(post({ externalId, authorExternalId: externalId, conversationId: externalId }));
+    await store.enrichPost(post({ externalId, authorExternalId: null, conversationId: null }));
+  }
+  assert.deepEqual(store.posts.map(({ externalId }) => externalId), ids);
+  assert.deepEqual(store.posts.map(({ authorExternalId }) => authorExternalId), ids);
 });
 
 test("lookup observations preserve established authored-link provenance", async () => {

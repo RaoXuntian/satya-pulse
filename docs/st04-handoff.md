@@ -4,6 +4,8 @@
 
 - Owner: Copilot only; no Cursor or subagents.
 - Input branch revision: `a095787f656f8e600f7ab2fcad273e5f303cc60d`.
+- Latest review follow-up input: `8fb859b89524e7395769356d9205068548eef554`;
+  complete review `5812454341` and all three inline comments were read.
 - Main / shared contracts / runtime baseline: `dc708c74e3eaa5a254e8528efcbef2144942c491`.
   Main is already an ancestor; no merge or shared-contract modification was needed.
 - Worktree: `/root/.copilot/session-state/7fdca0d8a5f74646b2f77d6b9ac2d6b0/files/st04`.
@@ -22,6 +24,7 @@
 
 - `src/lib/db/repositories.ts`
 - `db/migrations/002_persistence_integrity.sql` (apply after `001_initial.sql`)
+- `db/migrations/003_checkpoint_candidate_boundary.sql` (additive upgrade after 002)
 - `src/lib/store/demo.ts`, `src/lib/store/validation.ts`, `src/lib/store/store.test.mjs`
 - `src/lib/db/postgres.test.mjs`
 - `src/lib/db/testing/postgres-cluster.mjs`, `src/lib/db/testing/lease-contract.mjs`
@@ -92,6 +95,8 @@ repairs, including scope/link-only writes; throughput is not benchmarked.
 Timeout values in tests (2s lock, 3s statement/idle, with shorter fault cases)
 are synthetic test values, not T11/E4 production values. Statement/idle timeouts
 are not a replacement for ST-05's whole-operation deadline checks.
+The review follow-up changes no transaction API/signature or transaction metadata
+seam from `8fb859b`, and does not touch `src/lib/sync/` or the ST-05 worktree.
 
 `beginJob`, `withLease`, heartbeat/finish, lookup-continuation orchestration,
 due-root selection, analysis selection/writes and target read models are **not**
@@ -109,6 +114,28 @@ target/stream/window/generation; ST-08 must serialize pages within a window.
 | Sparse `references: []` | Both stores preserve prior reply + quote references, identity, body/hash and reported metrics; PostgreSQL now persists normalized references in `posts.post_references` |
 | Demo negative/fractional metrics | Each of four metrics tested with -1, 0.5, NaN, Infinity, bigint overflow; expected PostgreSQL SQLSTATE and Demo error, unchanged complete DB snapshot/checkpoint |
 | Demo depth validation | -1, 0.5, int32 overflow, NaN, Infinity roll back; null, 0 and int32 maximum accepted in both stores |
+
+### Review 5812454341 follow-up
+
+| Finding | Fix and executed regression |
+|---|---|
+| Incomplete/mismatched `candidateHighWater` accepted by SQL | Additive migration 003 enforces an object with matching kind and a present null/string value, or a null candidate; snowflake strings must also be canonical decimals. Direct SQL and Demo reject empty objects, absent/null/mismatched kinds, absent/non-string values and noncanonical snowflakes. Null candidates, null values, canonical IDs and valid time strings pass. |
+| Blank author names block enrichment | Bind JavaScript-trim-empty incoming names as SQL NULL; preserve usable display names exactly, matching Demo. The upsert also repairs legacy trim-empty stored names. Test all 25 ECMAScript whitespace characters, empty/null names, later usable enrichment, sparse updates and preservation of an existing usable name. |
+| Demo accepts malformed external IDs | Validate post IDs, nullable author/conversation IDs, nullable target external IDs, edge endpoints, scope roots/endpoints, enrollment IDs, lookup root/missing IDs, target-link IDs and removal keys before mutation. Invalid writes poison/roll back their transaction. Real PostgreSQL CHECK failures and Demo failures leave page/checkpoint state unchanged. Zero and arbitrarily large decimal strings round-trip without numeric coercion; `01` cannot coexist with `1`. |
+
+Metric/depth rollback fixtures now use canonical IDs so they still reach and
+assert `invalid_metric_count` / `invalid_scope_depth`, not the new ID guard.
+The JavaScript canonical check requires a full match, including rejection of
+trailing line breaks that JavaScript's `$` anchor alone can overlook.
+
+Apply migrations in filename order, including **003**, before using this revision.
+003 deliberately supplements 002 rather than silently editing an already-applied
+constraint: the real upgrade test removes only the new constraint, inserts a
+row allowed by 002, verifies 003 refuses that invalid existing row atomically,
+then verifies valid upgrade/replay and direct-SQL rejection. Existing malformed
+checkpoints require explicit repair; no destructive automatic repair or
+production migration was performed. Time-boundary SQL validation here enforces
+kind/value structure; timestamp parsing remains in shared repository validation.
 
 Also executed: migration replay and failed-DDL rollback; PK/FK/enum/body/hash/
 analysis constraints; exact UTF-8 and empty hashes; sparse author evidence and
@@ -141,9 +168,9 @@ Run from the assigned worktree:
 
 ```text
 npm test
-  tests 34; pass 34; fail 0; cancelled 0; skipped 0
+  tests 36; pass 36; fail 0; cancelled 0; skipped 0
 npm run test:postgres
-  PostgreSQL 17.11; tests 29; pass 29; fail 0; cancelled 0; skipped 0
+  PostgreSQL 17.11; tests 34; pass 34; fail 0; cancelled 0; skipped 0
   ST04 PostgreSQL container and anonymous volume removed
 npm run typecheck
   Types generated successfully; tsc exit 0

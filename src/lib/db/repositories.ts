@@ -330,12 +330,17 @@ async function upsertPost(client: SqlClient, post: NormalizedPost): Promise<Post
        (platform, external_id, author_external_id, author_handle, author_name,
         text_body, text_hash, lang, url, posted_at, conversation_id, availability,
         like_count, repost_count, reply_count, quote_count, post_references)
-     VALUES ('x', $1, $2, $3, NULLIF(btrim($4), ''),
+     VALUES ('x', $1, $2, $3, $4,
              $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb)
      ON CONFLICT (platform, external_id) DO UPDATE SET
        author_external_id = COALESCE(posts.author_external_id, EXCLUDED.author_external_id),
        author_handle = COALESCE(EXCLUDED.author_handle, posts.author_handle),
-       author_name = COALESCE(posts.author_name, EXCLUDED.author_name),
+       author_name = CASE
+         WHEN btrim(COALESCE(posts.author_name, ''),
+           U&'\\0009\\000A\\000B\\000C\\000D\\0020\\00A0\\1680\\2000\\2001\\2002\\2003\\2004\\2005\\2006\\2007\\2008\\2009\\200A\\2028\\2029\\202F\\205F\\3000\\FEFF') = ''
+           THEN EXCLUDED.author_name
+         ELSE posts.author_name
+       END,
        text_body = CASE
          WHEN EXCLUDED.availability = 'available'
               AND posts.availability NOT IN ('unavailable', 'deleted')
@@ -374,7 +379,7 @@ async function upsertPost(client: SqlClient, post: NormalizedPost): Promise<Post
       post.externalId,
       post.authorExternalId,
       post.authorHandle?.trim() || null,
-      post.authorName,
+      post.authorName?.trim() ? post.authorName : null,
       post.availability === "available" ? post.text : null,
       sha256Text(post.text, post.availability),
       post.lang,
