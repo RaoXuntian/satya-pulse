@@ -22,6 +22,8 @@ test("ST19 offline index is complete, referenced, blocked and never an authoriza
 
 test("ST19 index rejects invented approvals, policy, activity, scope and omitted gaps", () => {
   const mutations = [
+    (row) => { row.inputRevision = [row.inputRevision]; },
+    (row) => { row.records[0].id = ["E1"]; },
     (row) => { row.records[0].status = "passed"; },
     (row) => { row.records[0].approval = { approved: true }; },
     (row) => { row.records[2].status = "passed"; },

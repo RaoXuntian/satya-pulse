@@ -29,7 +29,7 @@ function referenceExists(reference) {
 export function checkOfflineEvidence(index, exists = referenceExists) {
   exact(index, ["schemaVersion", "inputRevision", "kind", "scope", "runtimePermissions",
     "sessionObservations", "records", "retentionPolicy"], "shape");
-  if (index.schemaVersion !== 1 || index.kind !== "offline_gap_index" ||
+  if (index.schemaVersion !== 1 || index.kind !== "offline_gap_index" || typeof index.inputRevision !== "string" ||
       !/^[a-f0-9]{40}$/.test(index.inputRevision)) invalid("provenance");
   exact(index.scope, scopeKeys, "scope");
   if (scopeKeys.some((key) => index.scope[key] !== null)) invalid("unverified_scope");
@@ -44,7 +44,7 @@ export function checkOfflineEvidence(index, exists = referenceExists) {
   const seen = new Set();
   for (const record of index.records) {
     exact(record, ["id", "status", "approval", "missing", "references"], "record_shape");
-    if (!Object.hasOwn(statuses, record.id) || seen.has(record.id) ||
+    if (typeof record.id !== "string" || !Object.hasOwn(statuses, record.id) || seen.has(record.id) ||
         record.status !== statuses[record.id] || record.approval !== null) invalid("record_status");
     seen.add(record.id);
     if (typeof record.missing !== "string" || !record.missing.trim() ||

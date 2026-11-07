@@ -129,7 +129,10 @@ existing database. PG tests use only their owned disposable database/container.
 
 Tests reject invented approvals/retention, nonzero external activity, guessed
 scope, omitted/duplicate records, missing/escaping references and unknown
-authorization-shaped fields. They call the **actual** shared gate for every
+authorization-shaped fields. A direct hardening regression first reproduced
+array-valued revision/record IDs being implicitly coerced; explicit string
+guards reject them. The suite passed **4/4** again after the fix.
+Tests call the **actual** shared gate for every
 Live activity with both empty and synthetic evidence, and assert denial even
 when token/send flags are true. The actual candidate client rejects Live before
 touching its transport; its capability flags/window remain unverified.
