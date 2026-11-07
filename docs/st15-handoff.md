@@ -251,3 +251,16 @@ Regression evidence:
 The correction is pushed on the same branch/Draft PR, with an inline reply.
 One follow-up Copilot review is requested; no bounded wait loop or approval
 claim is made. ST-17 and external authorization gates remain separate.
+
+### Returned folded search-boundary finding
+
+The full follow-up review **5813806859** contained one previously missed issue,
+despite its “No open issues” banner: the client accepted 500 search characters
+while both shared queries and HTTP accept 200. Input `maxLength` and client
+validation now both enforce 200; the server limit is unchanged.
+
+Two actual browser regressions failed before the fix. On both Overview and Feed,
+200 characters now receive a real 200 API response, while a 201-character URL is
+rejected locally without sending the invalid product request. The input reports
+`maxlength=200`. Rebuilt focused HTTP browser tests **3/3**, typecheck and build
+passed. No extra review loop or whole-matrix claim.

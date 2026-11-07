@@ -32,7 +32,7 @@ export function filtersValid(params: URLSearchParams) {
     if (value && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value)) return false;
   }
   if (params.get("from") && params.get("through") && params.get("from")! > params.get("through")!) return false;
-  return (params.get("search")?.length ?? 0) <= 500 && (params.get("theme")?.length ?? 0) <= 100 && (params.get("cursor")?.length ?? 0) <= 4096;
+  return (params.get("search")?.length ?? 0) <= 200 && (params.get("theme")?.length ?? 0) <= 100 && (params.get("cursor")?.length ?? 0) <= 4096;
 }
 
 export function Filters({ compact = false }: { compact?: boolean }) {
@@ -65,7 +65,7 @@ export function Filters({ compact = false }: { compact?: boolean }) {
       </>}
       <label className="filter-field"><span>From · UTC</span><input type="date" name="from" className="input" defaultValue={params.get("from") ?? ""} /></label>
       <label className="filter-field"><span>Through · UTC</span><input type="date" name="through" className="input" defaultValue={params.get("through") ?? ""} /></label>
-      <label className="filter-field min-w-40 flex-1"><span>Search observations</span><span className="relative block"><Search className="pointer-events-none absolute top-3 left-3 size-4 text-slate-400" /><input name="search" className="input w-full pl-9" placeholder="Search collected text…" maxLength={500} defaultValue={params.get("search") ?? ""} /></span></label>
+      <label className="filter-field min-w-40 flex-1"><span>Search observations</span><span className="relative block"><Search className="pointer-events-none absolute top-3 left-3 size-4 text-slate-400" /><input name="search" className="input w-full pl-9" placeholder="Search collected text…" maxLength={200} defaultValue={params.get("search") ?? ""} /></span></label>
       <Button type="submit" variant="outline"><SlidersHorizontal />Apply</Button>
       {hasFilters && <Button asChild variant="ghost" size="icon"><Link aria-label="Reset filters" href={pathname + (target ? `?targetId=${encodeURIComponent(target.id)}` : "")}><X /></Link></Button>}
     </form>
