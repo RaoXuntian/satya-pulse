@@ -37,13 +37,27 @@ export async function createIsolatedPostgres({
   const name = `st04-pg-${nonce}`;
   const database = `st04_${nonce}`;
   let pool;
-  let created = false;
+  let creationAttempted = false;
   const removeContainer = () => {
-    if (!created) return;
-    const owner = docker("inspect", "--format", '{{index .Config.Labels "satya-pulse.st04-test"}}', name);
+    if (!creationAttempted) return;
+    let owner;
+    try {
+      owner = docker("inspect", "--type=container", "--format", '{{index .Config.Labels "satya-pulse.st04-test"}}', name);
+    } catch (error) {
+      const absent = [
+        `Error: No such object: ${name}`,
+        `Error: No such container: ${name}`,
+        `Error response from daemon: No such container: ${name}`,
+      ];
+      if (error.status === 1 && !error.signal && absent.includes(String(error.stderr ?? "").trim())) {
+        creationAttempted = false;
+        return;
+      }
+      throw error;
+    }
     if (owner !== nonce) throw new Error("Refusing to remove a container not owned by this test");
     docker("rm", "--force", "--volumes", name);
-    created = false;
+    creationAttempted = false;
     console.log("ST04 PostgreSQL container and anonymous volume removed");
   };
   const interrupt = () => { try { removeContainer(); } finally { process.exit(130); } };
@@ -54,19 +68,23 @@ export async function createIsolatedPostgres({
     try {
       if (pool) { await pool.end(); pool = null; }
     } finally {
-      removeContainer();
-      process.removeListener("SIGINT", interrupt);
-      process.removeListener("SIGTERM", terminate);
+      try {
+        removeContainer();
+      } finally {
+        process.removeListener("SIGINT", interrupt);
+        process.removeListener("SIGTERM", terminate);
+      }
     }
   };
   try {
+    // A timed-out CLI can leave a running container even without returning its ID.
+    creationAttempted = true;
     docker("run", "--detach", "--rm", "--name", name,
       "--label", `satya-pulse.st04-test=${nonce}`,
       "--publish", "127.0.0.1::5432",
       "--env", `POSTGRES_DB=${database}`, "--env", "POSTGRES_USER=st04_test",
       "--env", `POSTGRES_PASSWORD=${nonce}`,
       image, "-c", "listen_addresses=*", "-c", "log_statement=none");
-    created = true;
     const portBinding = docker("port", name, "5432/tcp");
     if (!/^127\.0\.0\.1:\d+$/.test(portBinding)) throw new Error("Unexpected test port binding");
     pool = new Pool({
@@ -91,7 +109,11 @@ export async function createIsolatedPostgres({
     if (!ready) throw new Error("Isolated PostgreSQL did not become ready");
     return { pool, dispose, database };
   } catch (error) {
-    await dispose();
+    try {
+      await dispose();
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], "PostgreSQL startup failed and cleanup failed", { cause: error });
+    }
     throw error;
   }
 }

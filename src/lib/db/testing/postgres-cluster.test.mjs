@@ -45,12 +45,24 @@ function fixture({ environment = {}, selected = "default", contexts = {}, port =
         assert.ok(action.includes("--rm"));
         assert.equal(action[action.indexOf("--publish") + 1], "127.0.0.1::5432");
         assert.ok(action.some((value) => value.includes("@sha256:")));
+        state.containerExists = state.createOnRun !== false;
+        state.afterRun?.();
+        if (state.runError) throw state.runError;
         return "fake-container-id\n";
       }
       case "port": return `${state.port}\n`;
-      case "inspect": return `${state.ownerOverride ?? state.nonce}\n`;
+      case "inspect":
+        assert.equal(action.at(-1), state.name);
+        if (state.inspectError) throw state.inspectError;
+        if (!state.containerExists) throw Object.assign(new Error("Docker inspect failed"), {
+          status: 1, signal: null,
+          stderr: Buffer.from(`Error: No such ${state.missingKind ?? "object"}: ${state.name}\n`),
+        });
+        return `${state.ownerOverride ?? state.nonce}\n`;
       case "rm":
         assert.deepEqual(action, ["rm", "--force", "--volumes", state.name]);
+        if (state.removeError) throw state.removeError;
+        state.containerExists = false;
         state.removed = true;
         return `${state.name}\n`;
       default: throw new Error(`Unexpected fake command: ${action.join(" ")}`);
@@ -198,4 +210,101 @@ test("pinned cleanup refuses a mismatched container ownership label", async () =
     await cluster.dispose();
   }
   assertPinned(subject, local);
+});
+
+test("creation followed by a lost CLI response removes the owned container on the pinned daemon", async () => {
+  for (const code of ["ETIMEDOUT", "ECONNRESET"]) {
+    const subject = fixture({ environment: { DOCKER_CONTEXT: "local" } });
+    const original = Object.assign(new Error(`run response lost: ${code}`), { code });
+    subject.state.runError = original;
+    subject.state.afterRun = () => {
+      subject.environment.DOCKER_CONTEXT = "remote";
+      subject.state.contexts.local = remote;
+      subject.state.selected = "remote";
+    };
+    await assert.rejects(subject.start(), (error) => error === original);
+    assertPinned(subject, local);
+    assert.deepEqual(daemonCalls(subject).map(({ action }) => action[0]), ["info", "run", "inspect", "rm"]);
+    assert.equal(subject.state.containerExists, false);
+    assert.equal(subject.state.removed, true);
+  }
+});
+
+test("failed creation with an absent container preserves the original error without claiming removal", async (t) => {
+  const logs = [];
+  t.mock.method(console, "log", (...args) => logs.push(args.join(" ")));
+  for (const missingKind of ["object", "container"]) {
+    const subject = fixture();
+    const original = new Error("creation did not complete");
+    Object.assign(subject.state, { runError: original, createOnRun: false, missingKind });
+    await assert.rejects(subject.start(), (error) => error === original);
+    assertPinned(subject, local);
+    assert.deepEqual(daemonCalls(subject).map(({ action }) => action[0]), ["info", "run", "inspect"]);
+    assert.equal(subject.state.removed, undefined);
+  }
+  assert.deepEqual(logs, []);
+});
+
+test("failed creation never removes a foreign owner and reports both startup and cleanup errors", async (t) => {
+  const logs = [];
+  t.mock.method(console, "log", (...args) => logs.push(args.join(" ")));
+  const subject = fixture();
+  const original = new Error("run response lost");
+  Object.assign(subject.state, { runError: original, ownerOverride: "foreign-owner" });
+  const listeners = ["SIGINT", "SIGTERM"].map((signal) => process.listenerCount(signal));
+  await assert.rejects(subject.start(), (error) => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.cause, original);
+    assert.equal(error.errors[0], original);
+    assert.match(error.errors[1].message, /not owned by this test/);
+    return true;
+  });
+  assertPinned(subject, local);
+  assert.deepEqual(daemonCalls(subject).map(({ action }) => action[0]), ["info", "run", "inspect"]);
+  assert.equal(subject.state.containerExists, true);
+  assert.deepEqual(["SIGINT", "SIGTERM"].map((signal) => process.listenerCount(signal)), listeners);
+  assert.deepEqual(logs, []);
+});
+
+test("failed creation with inspection failure cannot mistake unknown ownership for absence", async (t) => {
+  const logs = [];
+  t.mock.method(console, "log", (...args) => logs.push(args.join(" ")));
+  for (const stderr of ["daemon unavailable", "Error: No such object: some-other-container"]) {
+    const subject = fixture();
+    const original = new Error("run response lost");
+    const cleanup = Object.assign(new Error("inspection failed"), { status: 1, stderr: Buffer.from(stderr) });
+    Object.assign(subject.state, { runError: original, inspectError: cleanup });
+    await assert.rejects(subject.start(), (error) => {
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.cause, original);
+      assert.deepEqual(error.errors, [original, cleanup]);
+      return true;
+    });
+    assertPinned(subject, local);
+    assert.deepEqual(daemonCalls(subject).map(({ action }) => action[0]), ["info", "run", "inspect"]);
+    assert.equal(subject.state.containerExists, true);
+  }
+  assert.deepEqual(logs, []);
+});
+
+test("failed creation with failed removal exposes the original and cleanup failures, never success", async (t) => {
+  const logs = [];
+  t.mock.method(console, "log", (...args) => logs.push(args.join(" ")));
+  const subject = fixture();
+  const original = new Error("run response lost");
+  const cleanup = new Error("removal failed");
+  Object.assign(subject.state, { runError: original, removeError: cleanup });
+  const listeners = ["SIGINT", "SIGTERM"].map((signal) => process.listenerCount(signal));
+  await assert.rejects(subject.start(), (error) => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.cause, original);
+    assert.deepEqual(error.errors, [original, cleanup]);
+    return true;
+  });
+  assertPinned(subject, local);
+  assert.deepEqual(daemonCalls(subject).map(({ action }) => action[0]), ["info", "run", "inspect", "rm"]);
+  assert.equal(subject.state.containerExists, true);
+  assert.equal(subject.state.removed, undefined);
+  assert.deepEqual(["SIGINT", "SIGTERM"].map((signal) => process.listenerCount(signal)), listeners);
+  assert.deepEqual(logs, []);
 });
