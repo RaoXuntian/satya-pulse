@@ -1,5 +1,26 @@
 import { expect, test } from "@playwright/test";
 
+for (const [view, endpoint] of [["/", "/api/overview"], ["/feed", "/api/posts"]]) {
+  test(`200-character search boundary is shared by form and API on ${view}`, async ({ page }) => {
+    const requests: string[] = [];
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === endpoint) requests.push(request.url());
+    });
+    const boundary = "s".repeat(200);
+    const response = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === endpoint &&
+      new URL(response.url()).searchParams.get("search") === boundary);
+    await page.goto(`${view}?search=${boundary}`);
+    expect((await response).status()).toBe(200);
+    await expect(page.getByRole("textbox", { name: "Search observations" })).toHaveAttribute("maxlength", "200");
+    await expect(page.getByRole("heading", { name: "We couldn’t load this view" })).toHaveCount(0);
+    requests.length = 0;
+    await page.goto(`${view}?search=${boundary}s`);
+    await expect(page.getByRole("heading", { name: "We couldn’t load this view" })).toBeVisible();
+    expect(requests).toEqual([]);
+  });
+}
+
 test("real Demo routes drive all four pages and manual persisted sync", async ({ page }) => {
   const requests: string[] = [];
   page.on("request", (request) => { if (request.method() === "POST") requests.push(new URL(request.url()).pathname); });
