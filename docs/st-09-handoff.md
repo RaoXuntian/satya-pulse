@@ -5,6 +5,10 @@
 - Owner: Copilot only, no Cursor or subagents.
 - Worktree: session `files/st08`; independent branch
   `copilot/st-09-ancestor-lifecycle`.
+- Implementation SHA **`3894c646252430a2bb3012cee7c697dfbe1244cd`**;
+  independent Draft PR **#23**, base `copilot/st-08-page-recovery`, Copilot
+  review requested on 2026-11-07. Subsequent evidence-only commits are recorded
+  by the branch head; no PR/main merge is authorized.
 - Initial input **`fe6e4f3f460baa00b67c6f9a5f5d54c5d3a29018`**: accepted ST08
   after ST05 correction `37e3132d59daf10631ac40102accf0f80e8d7262`.
   ST08 had passed 223 unit/56 real-PG tests and typecheck before this branch began.
@@ -164,8 +168,8 @@ Final commands from this worktree on 2026-11-07:
 ```text
 npm test                     249/249, failed/cancelled/skipped 0
                              = 200 inherited + 27 ST08 + 22 ST09
-npm run test:postgres         PostgreSQL 17.11, 66/66, failed/cancelled/skipped 0
-                             = 35 ST04 + 16 production ST05 + 8 ST08 + 7 ST09
+npm run test:postgres         PostgreSQL 17.11, 67/67, failed/cancelled/skipped 0
+                             = 35 ST04 + 16 production ST05 + 8 ST08 + 8 ST09
 npm run typecheck            pass
 git diff --check             pass
 ```
@@ -179,7 +183,14 @@ run was **65/66**, correctly rejecting the old 13-table expectation after adding
 the 14th audit table. The inventory and complete rollback snapshots now include
 the actual new table, with an additional exact-name assertion; the full run was
 repeated **66/66**. No assertion was weakened or failure recast as success.
-No new dependency/install was needed by ST09.
+An additional real PG persistence regression recreates the consumer, reloads the
+exact opaque token, persists first/second invalidations, manual generation reset,
+frozen lower bound and terminal completion without leaking the old pass's BigInt
+candidate. The generic-poisoning assertion now requires SQLSTATE **23514**, not
+an arbitrary rejection. The whole PG suite was rerun again: **67/67**.
+No new dependency/install was needed by ST09. At the final bounded review check,
+ST09 had no returned review/inline comments; a review was requested, not claimed
+approved. No waiting loop or auto-merge was started.
 
 A17/A28/A52/A53/A59 evidence includes scope/target isolation, partial/mismatched
 response handling, unavailable no-parent debt, verified unavailable ancestry,
@@ -203,5 +214,4 @@ real-body storage. No invented retention horizon or automated deletion sweep.
 No X request/token/real body, deployment, production migration, settings or main
 write, branch deletion, quality evaluation or Live-capability claim. Shared DTOs
 unchanged. No complete Live provider/runtime enabled. ST12 must wait for ST11 and
-is **not started** by this task. PR number/delivery SHA are recorded after push;
-bounded review follow-up does not waive these gates.
+is **not started** by this task. Bounded review follow-up does not waive these gates.

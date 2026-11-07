@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import test, { after, before, beforeEach } from "node:test";
 import { createIsolatedPostgres } from "../db/testing/postgres-cluster.mjs";
-import { PostgresLeaseStore, createDemoSyncConfig, inTransaction, root, pages, ancestors, lifecycle } from "./testing/compiled.mjs";
+import { PostgresLeaseStore, createDemoSyncConfig, inTransaction, root, pages, streams, ancestors, lifecycle } from "./testing/compiled.mjs";
 import { targetId, post } from "./testing/fixtures.mjs";
 
 const limits = { lockTimeoutMs: 1000, statementTimeoutMs: 1500, idleInTransactionTimeoutMs: 1500, transactionTimeoutMs: 2000 };
@@ -158,8 +158,48 @@ test("generic relationship primitive poisons caught domain errors and revokes cl
           type: "replied_to", attribution: "in_focal", depth: -1 }],
         pendingScopeRemovals: [],
       });
-    } catch {}
-  }));
+    } catch (error) { assert.equal(error.code, "23514"); }
+  }), { code: "23514" });
   assert.deepEqual(await snapshot(), before);
   await assert.rejects(closed.applyRelationships({ edges: [], scopes: [], pendingScopeRemovals: [] }), /closed/);
+});
+
+test("real persisted recovery survives recreated PG consumer: exact token, rescan, manual generation, terminal", async () => {
+  const resumedLease = new PostgresLeaseStore(pool, limits);
+  const read = async () => (await resumedLease.withLease(token, deadline(),
+    (tx) => pages.readPostgresCheckpoint(tx, targetId, "mentions"))).value;
+  const write = async (previous, next) => {
+    const result = await resumedLease.withLease(token, deadline(), (tx) => pages.commitPostgresPage(
+      tx, pages.emptyPagePlan(targetId, "mentions", previous, next), previous, now()));
+    assert.equal(result.value, "committed");
+    return read();
+  };
+  let cp = await read();
+  cp = await write(cp, streams.openStreamWindow(cp, cp.completedThrough, now(), 1800000));
+  const frozen = cp.openWindow.lowerBound;
+  const windowId = cp.openWindow.windowId;
+  cp = await write(cp, streams.pageCheckpoint(cp, {
+    posts: [], nextToken: "opaque+/saved", candidateBoundary: { kind: "snowflake", value: "90071992547409930" },
+  }, now()));
+  assert.equal((await read()).openWindow.pageToken, "opaque+/saved");
+  assert.equal(cp.completedThrough.value, "100");
+  cp = await write(cp, streams.invalidTokenCheckpoint(cp, now()));
+  assert.equal(cp.openWindow.candidateHighWater.value, "100");
+  assert.equal(cp.openWindow.pageToken, null);
+  cp = await write(cp, streams.pageCheckpoint(cp, {
+    posts: [], nextToken: "expired-again", candidateBoundary: { kind: "snowflake", value: "200" },
+  }, now()));
+  cp = await write(cp, streams.invalidTokenCheckpoint(cp, now()));
+  assert.equal(cp.status, "recovery_required");
+  cp = await write(cp, streams.openStreamWindow(cp, cp.completedThrough, now(), 1800000, true));
+  assert.equal(cp.openWindow.recoveryGeneration, 1);
+  assert.equal(cp.openWindow.windowId, windowId);
+  assert.deepEqual(cp.openWindow.lowerBound, frozen);
+  assert.equal(cp.openWindow.candidateHighWater.value, "100");
+  cp = await write(cp, streams.pageCheckpoint(cp, {
+    posts: [], nextToken: null, candidateBoundary: { kind: "snowflake", value: null },
+  }, now()));
+  assert.equal(cp.openWindow, null);
+  assert.equal(cp.status, "complete");
+  assert.equal(cp.completedThrough.value, "100");
 });
