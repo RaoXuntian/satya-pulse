@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { EffectiveAnalysisDto, ErrorCode, FencedWriteResult, LeaseToken, NormalizedPost } from "../contracts";
 import { metadataKey, type DemoAnalysisRow, type DemoStoreSnapshot } from "../store";
-import { validateAnalysisRow } from "../store/metadata";
+import { emptyMetadata, snapshotMetadata, validateAnalysisRow } from "../store/metadata";
 import { DemoLeaseStore, PostgresLeaseStore, type PostgresLeaseTransaction, type SyncJobRecord } from "../sync/lease";
 import {
   analysisRows, compareCursor, describeBacklog, validCursor, RECENT_ANALYSIS_ERRORS,
@@ -232,7 +232,7 @@ async function pgSnapshot(tx: PostgresLeaseTransaction, targetId: string): Promi
   return {
     targets, storedPosts, posts: storedPosts.map((row) => row.value), links, scopes, analyses,
     edges: [], checkpoints: [],
-    metadata: { lease: [], jobs: [], revisitRoots: [], ancestorLookups: [], analyses: [], analysisCursors: [], analysisAttempts: [] },
+    metadata: snapshotMetadata(emptyMetadata()),
   };
 }
 
