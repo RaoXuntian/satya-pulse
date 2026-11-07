@@ -13,6 +13,7 @@
     "test": "node --conditions=react-server --test src/lib/contracts/contracts.test.mjs src/lib/runtime/runtime.test.mjs src/lib/analyze/analyzer.test.mjs src/lib/store/store.test.mjs src/lib/platforms/x/fixtures/fixtures.test.mjs",
     "test:analyzer": "node --conditions=react-server --test src/lib/analyze/analyzer.test.mjs",
     "test:runtime": "node --conditions=react-server --test src/lib/runtime/runtime.test.mjs",
+    "test:adapter": "node --conditions=react-server --test src/lib/platforms/x/adapter.test.mjs",
     "test:postgres": "node --test --test-concurrency=1 src/lib/db/postgres.test.mjs"
   },
   "dependencies": {
