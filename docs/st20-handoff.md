@@ -30,8 +30,54 @@ for JSON/Markdown mutations and deterministic added/deleted input detection.
 `npm run test:quality`: **79/79**. `npm run test:evidence`: **4/4**.
 `npm run typecheck`: passed.
 
-These are harness checks, not independent human quality or external evidence.
-The final complete clean-commit pipeline is recorded below after execution.
+`npm run check:evidence`: valid offline index, authorization false, Live and
+publication blocked. Actual `quality:prepare -- --out .test-build/quality/delivery-run`
+exited 0; `quality:evaluate -- --run .test-build/quality/delivery-run` exited
+**2**, with persisted BLOCKED status and null metrics. These are harness checks,
+not independent human quality or external evidence.
+
+## Complete-run history
+
+The first clean candidate `959d6c0cada5211df56fac195c6a3c96f8a7298b` ran
+`npm run verify:demo`: typecheck/build, 373 unit, 21 integration, 79 quality,
+4 evidence, 12 actual HTTP and 100 real PG tests passed. Inherited UI was
+**59/60**, so the entire verification **failed** and the final 14-case matrix
+was not run. Failure artifact:
+`.test-build/acceptance/4800d902-08ce-42ae-a16d-381d3d9ee0ef/evidence.json`.
+
+The remaining inherited success smoke depended on real 20ms analysis timing,
+despite single-worker execution. The UI correctly displayed
+`partial/deadline_exceeded`; the assertion required `succeeded`. The correction
+belongs to the original ST17 acceptance branch and reuses its synthetic-clock
+actual-API fixture. Production time limits and the strict success assertion
+must remain unchanged, with deadline/partial cases still separately tested.
+This failed record is retained, not relabeled or retried into acceptance.
+
+The final complete clean-commit pipeline is recorded after that correction.
+
+## Final aggregate review regressions
+
+The complete review body and all three inline threads on PR29 were read; the
+successful review workflow alone was not treated as approval.
+
+| Thread | Original owner | Required regression |
+|---|---|---|
+| 4503195874 | ST04 | Effective Docker context resolved before daemon access; all commands pinned to validated local endpoint |
+| 4503195924 | ST17 | Detached child with independent stdio remains owned after its launcher has already exited |
+| 4503195960 | ST16, integrated by ST20 | Canonical Theme selector, all nine actual API values and explicit clearing; noncanonical input remains rejected |
+
+The new `tests/ui/theme-route.spec.ts` uses the real built API and deterministic
+runtime fixture, not response interception. Its first run failed as expected
+because the old Theme field was a textbox, not the required canonical selector:
+
+```sh
+PLAYWRIGHT_BROWSERS_PATH="$PWD/.test-build/browsers" \
+  npm run test:ui -- tests/ui/theme-route.spec.ts --workers=1
+```
+
+Result: **0/1**, missing accessible Theme combobox, retained in the session
+`st20-theme-red.log`. The correction and final green results follow on the
+original implementation branches and the final integrated head.
 
 ## Gates and audit
 

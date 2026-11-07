@@ -200,7 +200,7 @@ All follow-up work was Copilot-owned. Closed experimental work was not restored.
 | 17 | `ef7139f` | #26 | Executed A01-A63 plus actual browser matrix; [handoff](st17-handoff.md) |
 | 18 | `0920646` | #28 | Harness delivered; human quality acceptance **blocked**; [handoff](st18-handoff.md) |
 | 19 | `b94b631` | #27 | Offline evidence delivered; external verification **blocked**; [handoff](st19-evidence-register.md) |
-| 20 | This branch's clean verified head | Final integration PR | Demo delivery; Live/release **blocked**; [handoff](st20-handoff.md) |
+| 20 | This branch's clean verified head | #29 | Demo delivery; Live/release **blocked**; [handoff](st20-handoff.md) |
 
 ### Non-main integration exception and merge order
 
