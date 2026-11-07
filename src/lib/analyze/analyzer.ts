@@ -54,7 +54,7 @@ export function analyze(text: string, options: AnalysisOptions): EffectiveAnalys
   };
   if (!text.trim()) return result("empty", "uncertain", null, []);
 
-  const tokens = /[a-z]+(?:'[a-z]+)?|[\u3400-\u9fff]|[^\s]/giu;
+  const tokens = /[a-z0-9_]+(?:['\u2019][a-z]+)?|[\u3400-\u9fff]|[^\s]/giu;
   let token: RegExpExecArray | null;
   let english = false;
   let chinese = false;
@@ -66,8 +66,8 @@ export function analyze(text: string, options: AnalysisOptions): EffectiveAnalys
   let failureSignal = false;
   while ((token = tokens.exec(text)) !== null) {
     check();
-    const word = token[0].toLowerCase();
-    const isEnglish = /^[a-z]/u.test(word);
+    const word = token[0].toLowerCase().replaceAll("\u2019", "'");
+    const isEnglish = /^[a-z0-9_]+(?:'[a-z]+)?$/u.test(word) && /[a-z]/u.test(word);
     english ||= isEnglish;
     chinese ||= /^[\u3400-\u9fff]$/u.test(word);
     unsupported ||= !isEnglish && !/^[\u3400-\u9fff]$/u.test(word) && /\p{L}/u.test(word);
@@ -79,13 +79,13 @@ export function analyze(text: string, options: AnalysisOptions): EffectiveAnalys
     if (polarity < 0) negatives++;
     if (isEnglish && negationWords > 0) negationWords--;
     if (negations.has(word)) negationWords = 3;
-    if (/^[.!?;,:]$/u.test(word)) negationWords = 0;
+    if (/^\p{P}$/u.test(word)) negationWords = 0;
     chineseNegation = /^[\u4e0d\u6ca1\u672a]$/u.test(word);
     failureSignal ||= ["waiting", "wait", "layoff", "layoffs", "failed", "failure", "broken"].includes(word);
   }
   check();
   const language = english && chinese ? "en-zh" : english ? "en" : chinese ? "zh" : null;
-  if (unsupported && !english && !chinese) return result("unsupported_lang", "uncertain", null, []);
+  if (unsupported && positives === 0 && negatives === 0) return result("unsupported_lang", "uncertain", null, []);
   const matchedThemes: string[] = [];
   for (const [theme, pattern] of themes) {
     check();

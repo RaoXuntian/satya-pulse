@@ -40,6 +40,16 @@ for (const [text, validity, sentiment] of [
   ["\u{1f44d}", "ok", "positive"],
   ["\u{1f622}", "ok", "negative"],
   ["\u041f\u0440\u0438\u0432\u0435\u0442", "unsupported_lang", "uncertain"],
+  ["isn\u2019t good", "ok", "negative"],
+  ["isn't good", "ok", "negative"],
+  ["good2", "ok", "neutral"],
+  ["2bad", "ok", "neutral"],
+  ["not2 good", "ok", "positive"],
+  ["not good\u3002great", "low_confidence", "uncertain"],
+  ["not good\u2014great", "low_confidence", "uncertain"],
+  ["not good\uff1bgreat", "low_confidence", "uncertain"],
+  ["\u041f\u0440\u0438\u0432\u0435\u0442 Copilot", "unsupported_lang", "uncertain"],
+  ["\u041f\u0440\u0438\u0432\u0435\u0442 \u{1f44d}", "ok", "positive"],
 ]) {
   test(`A32 analyzer trap: ${JSON.stringify(text)}`, () => {
     const analysis = run(text);

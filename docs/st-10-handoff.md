@@ -19,8 +19,8 @@
 
 ## Executed evidence
 
-On this implementation, `npm test` passed **35/35**, including **22** analyzer
-cases; `npm run typecheck` passed. The first baseline invocation failed because
+The initial implementation's `npm test` passed **35/35**, including **22**
+analyzer cases; `npm run typecheck` and `npm run build` passed. The first baseline invocation failed because
 TypeScript/node_modules were absent; `npm ci --no-audit --no-fund` restored the
 lockfile dependencies before the successful run. No dependencies were added.
 
@@ -30,3 +30,15 @@ write protection and integrated A24 evidence remain ST-04/ST-11/ST-17 obligation
 These assertions are **not independent quality evaluation**. Human labeling,
 preregistered thresholds, host limits, real X capabilities and release remain
 unapproved. No real text was processed.
+
+## Review regression follow-up
+
+The full Copilot review of `d361718` (including its issue bodies) identified four
+tokenization/language defects. The same unreleased version's implementation now
+honors its intended whole-word and punctuation contract for ASCII identifiers,
+typographic contractions, Unicode delimiters and unsupported-script text with
+product names or supported emoji. Ten explicit regression vectors accompany
+these corrections. This is not a new independent quality assessment.
+
+After fixes, `npm test` passed **45/45** (32 analyzer cases) and
+`npm run typecheck` passed.
