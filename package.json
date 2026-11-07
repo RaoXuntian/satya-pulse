@@ -30,7 +30,7 @@
     "test:adapter": "node --conditions=react-server --test src/lib/platforms/x/adapter.test.mjs",
     "test:ui": "playwright test",
     "test:ui:acceptance": "playwright test --config playwright.acceptance.config.ts",
-    "test:acceptance": "node --conditions=react-server --test --test-concurrency=1 tests/acceptance/integration.test.mjs tests/acceptance/registry.test.mjs tests/acceptance/processes.test.mjs",
+    "test:acceptance": "node --conditions=react-server --test --test-concurrency=1 tests/acceptance/integration.test.mjs tests/acceptance/registry.test.mjs tests/acceptance/processes.test.mjs tests/acceptance/source-tree.test.mjs",
     "test:matrix": "node tests/acceptance/registry.mjs",
     "verify:demo": "node scripts/verify-demo.mjs",
     "test:sync": "node --test src/lib/sync/sync.test.mjs",

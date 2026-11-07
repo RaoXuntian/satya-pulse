@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { stages } from "../tests/acceptance/commands.mjs";
 import { matrix } from "../tests/acceptance/matrix.mjs";
 import { validateRegistry, verifyEvidence } from "../tests/acceptance/registry.mjs";
 import { runBoundStage } from "../tests/acceptance/processes.mjs";
+import { fingerprintFiles } from "../tests/acceptance/source-tree.mjs";
 
 const root = process.cwd();
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
@@ -21,21 +22,12 @@ const runtime = path.resolve(".test-build/runtime");
 mkdirSync(runtime, { recursive: true });
 const files = () => [...new Set(execFileSync("git", ["ls-files", "-co", "--exclude-standard", "-z"],
   { encoding: "utf8" }).split("\0").filter(Boolean))].sort();
-function hashTree(sourceOnly = true) {
-  const hash = createHash("sha256");
-  for (const file of files()) {
-    if (sourceOnly && (file.endsWith(".md") || file.startsWith("docs/"))) continue;
-    hash.update(`${file}\0`);
-    hash.update(existsSync(file) ? readFileSync(file) : "<deleted>");
-    hash.update("\0");
-  }
-  return hash.digest("hex");
-}
+const hashTree = () => fingerprintFiles(root, files());
 const sourceTreeHash = hashTree();
 const evidence = {
   schemaVersion: 1, inputSHA, headSHA: git("rev-parse", "HEAD"), branch: git("branch", "--show-current"),
-  sourceTreeHash, wholeTreeHash: hashTree(false), dirty: git("status", "--porcelain").length > 0,
-  sourceHashDefinition: "SHA256 of sorted nonignored tracked/untracked paths and bytes, excluding Markdown and docs/; build and tests must remain unchanged throughout.",
+  sourceTreeHash, wholeTreeHash: sourceTreeHash, dirty: git("status", "--porcelain").length > 0,
+  sourceHashDefinition: "SHA256 of all sorted nonignored tracked/untracked paths and bytes, including documentation, JSON evidence and labeling guides; every input must remain unchanged throughout.",
   startedAt: new Date().toISOString(), status: "running", stages: [], matrix: [],
   limitations: [
     "Synthetic only: no Live/quality/host/X-capability/publication acceptance.",

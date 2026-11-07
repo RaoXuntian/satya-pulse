@@ -1,6 +1,11 @@
 # satya-pulse
 
-Satya-first public-conversation monitor: a planned Next.js dashboard for X authored posts, mentions, scoped replies/quotes, and heuristic text sentiment and themes.
+Satya-first public-conversation monitor with a runnable synthetic Next.js Demo
+for authored posts, mentions, scoped replies/quotes, and heuristic text emotion.
+**Live is not approved; nothing is published.**
+
+Startup, reproducible scenarios, exact verification, per-ST revisions/PRs,
+merge order and external blocks: [Demo delivery runbook](docs/demo-runbook.md).
 
 ## Application, HTTP routes, and dashboard (ST-02 / ST-15 / ST-16)
 
@@ -107,7 +112,7 @@ real HTTP/query/sync integration works. See `docs/st16-handoff.md` for consumer
 contracts. ST-17's additional browser matrix uses the actual built product APIs,
 runtime, fixture X adapter and UI, without intercepting responses.
 
-### Complete synthetic acceptance (ST-17)
+### Complete synthetic acceptance (ST-17 / ST-20)
 
 ```sh
 npm run verify:demo
@@ -115,8 +120,9 @@ npm run verify:demo
 
 Requires the locked npm dependencies, local Docker and worktree-local Chromium.
 If Chromium is missing, install it with the browser command above, then rerun.
-The runner executes typecheck, all unit and cross-module assertions, **one**
-production build, actual HTTP, the existing UUID-isolated real PostgreSQL crash/
+The runner executes typecheck, all unit and cross-module assertions, the quality
+harness and offline evidence-gate tests, **one** production build, actual HTTP,
+the existing UUID-isolated real PostgreSQL crash/
 concurrency suites, all inherited UI tests, and the new real-API browser matrix.
 It clears ambient database/token/scenario variables; it never connects to a
 production database or sends X requests. Node test files and browser workers run
@@ -127,7 +133,8 @@ No retry or acceptance of `partial` as `succeeded` is enabled.
 commands. `npm run test:matrix` checks IDs, declarations and command membership,
 **not** execution. Only `verify:demo` accepts matching executed passing tests,
 with zero failures/skips/flaky retries and unchanged source/build identities.
-Identity is rechecked after every stage, including the last. Owned POSIX process
+Every nonignored input is fingerprinted, including Markdown labeling guides and
+JSON evidence/policy. Identity is rechecked after every stage, including the last. Owned POSIX process
 groups receive graceful, bounded shutdown followed by awaited force termination
 when necessary; the verification lock remains held until cleanup is verified.
 Machine evidence lives under ignored `.test-build/acceptance/`; `latest.json`
@@ -146,7 +153,9 @@ shell, so client-side navigation does not lose an in-flight result. This is
 in-memory navigation continuity, not durable browser storage or a background
 worker. A full reload still requires a known job ID for manual status recovery.
 
-### Server-only mode boundary
+### Server-only status bootstrap boundary
+
+This table describes `/api/status`, not the seeded product routes above.
 
 | Server environment | Result |
 |---|---|
@@ -169,11 +178,12 @@ sends `Cache-Control: no-store`. Every page shows a sticky mode banner;
 the status endpoint is the non-2xx machine-readable proof, not a readiness promise
 for Live or a product API.
 
-Composition in `src/lib/runtime/` is guarded by `server-only`. It accepts no request
-parameters. Demo receives no credentials, dependency factories, Live store or X
-client. Its empty adapter returns empty normalized pages/lookups; target resolution
-returns the contract's `invalid_payload` error because no target fixture exists.
-The read-only empty bootstrap store is **not** ST-04's transactional `SyncStore`.
+The ST-02 status composition in `src/lib/runtime/` is guarded by `server-only`.
+It accepts no request parameters, credentials, dependency factories, Live store
+or X client. Its bootstrap adapter returns empty pages/lookups; target resolution
+returns `invalid_payload` because this health-only composition has no fixture.
+Its read-only empty store is **not** ST-04's transactional `SyncStore` or the
+separate ST-12 seeded product application used by the four dashboard pages.
 The status DTO reuses the frozen success/failure, normalized-post and coverage
 contracts; an empty bootstrap coverage list does not claim successful collection.
 

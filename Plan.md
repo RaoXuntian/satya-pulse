@@ -8,9 +8,9 @@ This is the canonical English delivery plan for the approved R5 design. The owne
 - This file defines scope, delivery sequencing, agent ownership, and completion criteria.
 - [The original R5](docs/design-r5.md), its [disposition](docs/design-r5-disposition.md), and earlier documents remain historical evidence. Their pre-approval wording is historical, not a new veto on the owner's subsequent approval.
 - This file replaces the old uppercase `PLAN.md`, which contained the superseded R2 plan. Do not maintain a second active plan.
-- This request produces documentation and future task assignments only. It does not dispatch implementation agents, authorize X requests, create a PR, or deploy an application.
+- The later explicit repository-session assignment authorizes synthetic implementation, tests, one task PR per ST and non-main integration. It supersedes the earlier documentation-only scope and Cursor ownership, not the technical design or external gates. It does not authorize real X requests, main merges, deployment or publication.
 
-All implementation tasks below are not started by this documentation change. New technical names and module boundaries make R5 implementable; they must not weaken R5 behavior. Any necessary behavioral deviation must be documented and approved before implementation.
+Implementation and executed Demo evidence are recorded in [the delivery runbook](docs/demo-runbook.md), with per-ST revisions and remaining gates. New technical names and module boundaries must not weaken R5 behavior. Any necessary behavioral deviation must be documented and approved before implementation.
 
 ## 2. Product outcome
 
@@ -43,7 +43,7 @@ No scraping, unofficial X clients, WeChat mini-program, Xiaohongshu ingestion, a
 
 | Decision | Accepted R5 baseline |
 |---|---|
-| P0: design | R5 accepted; the present task remains documentation-only |
+| P0: design | R5 accepted; subsequent explicit assignment authorizes isolated synthetic implementation, not Live or publication |
 | P1: reply depth | Three hops from the focal root; deeper descendants are `beyond_depth`, not unrelated |
 | P2: quote expansion | Quotes of authored/mention roots only; no recursive expansion of quote replies or quotes of reply-only posts |
 | P3: sentiment | Emotion of the post text, not stance toward Microsoft, Satya, or a product |
@@ -73,20 +73,20 @@ See [Design.md, section 17](Design.md#17-authorization-and-external-evidence) fo
 
 | Work type | Primary agent | Model and reasoning |
 |---|---|---|
-| X tweet semantics, payloads, endpoints, pagination, focal replies/quotes, ancestor lookup, revisit collection, and X content/compliance evidence | Cursor | Use the configured Cursor model; no model is prescribed here. Increase reasoning for complex state-machine or integration work when supported |
+| X tweet semantics, payloads, endpoints, pagination, focal replies/quotes, ancestor lookup, revisit collection, and X content/compliance evidence | Copilot | **GPT-6 Astra**, model ID **`gpt-6-astra`**, reasoning **`high`** by default; `xhigh` for complex state-machine or integration work |
 | Framework, shared contracts, persistence infrastructure, leases/budgets, analysis, queries, API boundary, UI, host verification, and integration | Copilot | **GPT-6 Astra**, model ID **`gpt-6-astra`**, reasoning **`high`** by default |
 | Complex Copilot tasks | Copilot | Keep GPT-6 Astra; raise reasoning to **`xhigh`** when the task needs concurrency/crash reasoning, cross-layer debugging, or resolution of incompatible invariants |
 
 `high` is the default, not an instruction to escalate every task. ST-05, ST-11, ST-17, and ST-20 are likely escalation candidates. Record an escalation and its concrete reason in the task handoff. If the assigned agent, model, or reasoning level is unavailable, report the limitation; do not silently substitute another model or claim the requested setting was used.
 
-X-related work goes to Cursor wherever practical. Copilot-owned generic storage, statistics, and UI may consume X-derived data, but must use the contracts supplied by Cursor rather than reimplement X semantics. Cursor reviews payload, attribution, and coverage meaning; Copilot reviews shared transaction, query, and UI integration contracts.
+All remaining work, including X modules and evidence, belongs to Copilot under the owner's later assignment. Storage, statistics, UI and X modules consume the same frozen shared contracts rather than reimplement identity, feedback or payload semantics. The task owner implements, tests and fixes review findings on the original task branch/PR.
 
 ### Coordination rules
 
 1. Dispatch each subtask as a bounded assignment, with its own context and primary owner, only when its prerequisites are accepted. Do not launch all agents at once.
 2. ST-01 freezes shared TypeScript contracts and test vectors. Later agents consume them instead of inventing parallel types, adapters, or feedback formulas.
 3. The ownership paths below are proposed implementation locations, not files that already exist. One task owns each writable area. Request a contract change from its owner instead of editing that area concurrently.
-4. Agents may work in parallel only on disjoint paths and accepted dependencies. They return a patch or commits plus a handoff; they do not independently create PRs, merge, or deploy.
+4. Agents may work in parallel only on disjoint paths and accepted dependencies. Use one task PR titled `ST-xx: ...`, initially Draft, with implementation, tests and review fixes together; no separate tester/reviewer PR. Request Copilot review and read its complete body, folded findings and threads. Main merge and deployment require separate explicit authorization. Keep PR bases frozen and perform non-main forward integration on a separate branch.
 5. After a prerequisite's contract changes, affected dependents must be revalidated. A task may not waive a gate because another agent is blocked.
 6. Synthetic fixture work may proceed under an explicit implementation assignment. No agent sends an X request, requests a token, stores real text, or runs a real-data evaluation without the corresponding separate authorization.
 7. Tests accompanying a module are owned by that module's task. ST-17 adds cross-module fault scenarios; it does not replace unit or transaction tests.
@@ -103,23 +103,23 @@ Dependencies below are implementation dependencies, not merely suggested orderin
 |---|---|---|---|---|
 | ST-01 | Freeze shared domain, DTO, error, and storage contracts | Copilot | None | `src/lib/contracts/`, common configuration types |
 | ST-02 | Bootstrap application and explicit mode composition | Copilot | ST-01 | App setup, package/config files, `src/lib/runtime/`, composition root |
-| ST-03 | Specify X payload mapping and synthetic fixtures | Cursor | ST-01 | `src/lib/platforms/x/fixtures/`, X contract/evidence specification |
+| ST-03 | Specify X payload mapping and synthetic fixtures | Copilot | ST-01 | `src/lib/platforms/x/fixtures/`, X contract/evidence specification |
 | ST-04 | Implement schema, repositories, and equivalent Demo store | Copilot | ST-01, ST-02 | `db/migrations/`, `src/lib/db/`, `src/lib/store/` |
 | ST-05 | Implement atomic lease and deadline/budget infrastructure | Copilot | ST-04 | `src/lib/sync/lease.ts`, `src/lib/sync/budget.ts` |
-| ST-06 | Implement official X client and normalized adapter | Cursor | ST-02, ST-03 | `src/lib/platforms/x/client.ts`, `adapter.ts`, payload decoding |
-| ST-07 | Implement identity and focal-branch classification | Cursor | ST-03 | `src/lib/collection/identity.ts`, `classify-focal.ts` |
-| ST-08 | Implement stream recovery and atomic page mutation plans | Cursor | ST-04, ST-05, ST-06, ST-07 | `src/lib/collection/streams.ts`, `page-commit.ts` |
-| ST-09 | Implement ancestor continuation and unavailable-content handling | Cursor | ST-08 | `src/lib/collection/ancestors.ts`, `content-lifecycle.ts` |
+| ST-06 | Implement official X client and normalized adapter | Copilot | ST-02, ST-03 | `src/lib/platforms/x/client.ts`, `adapter.ts`, payload decoding |
+| ST-07 | Implement identity and focal-branch classification | Copilot | ST-03 | `src/lib/collection/identity.ts`, `classify-focal.ts` |
+| ST-08 | Implement stream recovery and atomic page mutation plans | Copilot | ST-04, ST-05, ST-06, ST-07 | `src/lib/collection/streams.ts`, `page-commit.ts` |
+| ST-09 | Implement ancestor continuation and unavailable-content handling | Copilot | ST-08 | `src/lib/collection/ancestors.ts`, `content-lifecycle.ts` |
 | ST-10 | Implement versioned sentiment/theme analyzer | Copilot | ST-01, ST-02 | `src/lib/analyze/analyzer.ts`, lexicons, theme definitions |
 | ST-11 | Implement analysis backlog and rotating catch-up | Copilot | ST-04, ST-05, ST-10 | `src/lib/analyze/catch-up.ts`, analysis scheduling |
-| ST-12 | Implement revisit lifecycle and complete sync orchestration | Cursor | ST-08, ST-09, ST-11 | `src/lib/collection/revisit.ts`, `src/lib/sync/job.ts` |
+| ST-12 | Implement revisit lifecycle and complete sync orchestration | Copilot | ST-08, ST-09, ST-11 | `src/lib/collection/revisit.ts`, `src/lib/sync/job.ts` |
 | ST-13 | Implement shared feedback/read models and aggregations | Copilot | ST-04, ST-07, ST-10 | `src/lib/queries/` |
 | ST-14 | Implement access gates and verify host integration | Copilot | ST-02, ST-05 | `src/lib/access/`, host deployment/migration instructions |
 | ST-15 | Implement HTTP routes and explicit failure responses | Copilot | ST-12, ST-13, ST-14 | `src/app/api/` |
 | ST-16 | Implement dashboard and bounded detail UI | Copilot | ST-02, ST-03 | Dashboard routes, `src/components/`, visual styles |
 | ST-17 | Integrate and exercise the complete synthetic regression matrix | Copilot | ST-09, ST-11, ST-12, ST-13, ST-15, ST-16 | Cross-module integration and browser tests |
 | ST-18 | Execute independent analysis-quality evaluation | Copilot | ST-10, ST-17; approved thresholds/data use | Evaluation harness/report; human labeling coordination |
-| ST-19 | Verify X capabilities and real-content policy | Cursor | ST-06, ST-09, ST-14, ST-17; independent bounded authorization | X capability/terms evidence and approved lifecycle policy |
+| ST-19 | Verify X capabilities and real-content policy | Copilot | ST-06, ST-09, ST-14, ST-17; independent bounded authorization | X capability/terms evidence and approved lifecycle policy |
 | ST-20 | Final integration, acceptance, and authorized release | Copilot | ST-17, ST-18, ST-19; acceptance/release authorization | Integration fixes, evidence index, release runbook |
 
 ST-18 cannot replace the two human annotators with agent-generated labels and call the result an independent human evaluation. ST-19 owns X-specific execution in ST-20 as well; the Copilot integrator coordinates evidence and release, not ad hoc X requests.
@@ -139,7 +139,7 @@ ST-18 cannot replace the two human annotators with agent-generated labels and ca
 
 Deliver the domain unions, normalized page format, storage interfaces, budget/request context, coverage DTO, query DTOs, error taxonomy, and configuration validation described in Design.md. Resolve implementation-specific naming without changing R5 behavior. Record T11 values before the relevant code relies on them; use measurements and explicit configuration, not zero-as-unlimited defaults.
 
-Accept when both agent tracks can compile against one contract set and agree on three-state `AuthorIdentity`, `PageMutationPlan`, feedback membership, unknown-identity DTOs/counts, and failure shapes. No storage or client implementation is required yet.
+Accept when all module owners can compile against one contract set and agree on three-state `AuthorIdentity`, `PageMutationPlan`, feedback membership, unknown-identity DTOs/counts, and failure shapes. No storage or client implementation is required yet.
 
 ### ST-02: Application and modes
 
@@ -151,7 +151,7 @@ Accept when a missing or unusable Live dependency produces `live_unavailable`, n
 
 Deliver synthetic timeline, mention, quote, reply-search, lookup, rate-limit, token-expiry, and unavailable-content fixtures. Include a mention that is itself a reply, shared edges across targets, missing ancestors, cycles, a known side branch, and missing/partial author identity later enriched to target or other. Record candidate endpoints/fields and unknown capabilities without making network calls.
 
-Accept when fixtures cover the X-facing cases in Design.md and contain no scraped, copied private, or live user text. Payload interpretation belongs to Cursor.
+Accept when fixtures cover the X-facing cases in Design.md and contain no scraped, copied private, or live user text. Payload interpretation belongs to the Copilot X-module owner.
 
 ### ST-04: Persistence
 
@@ -245,15 +245,15 @@ Accept only against preregistered thresholds. Without approved thresholds or val
 
 ### ST-19: X and content evidence
 
-Under a separately authorized bounded task, Cursor verifies endpoint permissions, supported pagination/filtering, quotas, search windows, applicable terms, and content/derived-data/tombstone retention and deletion obligations.
+Under a separately authorized bounded task, Copilot verifies endpoint permissions, supported pagination/filtering, quotas, search windows, applicable terms, and content/derived-data/tombstone retention and deletion obligations.
 
 Accept dated evidence with account/environment, permitted fields and calls, request totals, expiry/revocation conditions, and remaining gaps. No real-body persistence precedes the storage gate. Full-archive is not applicable.
 
 ### ST-20: Acceptance and release
 
-Integrate accepted work without reopening parallel implementations. Assemble Demo evidence, analysis quality, host evidence, and Cursor's bounded X run results against explicit per-stream acceptance criteria.
+Integrate accepted work without reopening parallel implementations. Assemble Demo evidence, analysis quality, host evidence, and the separately authorized bounded X run results against explicit per-stream acceptance criteria. Missing external evidence remains blocked; it does not prevent delivery of the independently verified synthetic Demo.
 
-Release only after affirmative acceptance and a separate version/environment/data-scope release authorization. No automatic PR creation, merge, or publication is authorized by this plan.
+Release only after affirmative acceptance and a separate version/environment/data-scope release authorization. Task PRs are authorized by the later implementation assignment; main merges and publication are not.
 
 ## 7. Definition of done
 
