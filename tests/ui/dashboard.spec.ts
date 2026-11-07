@@ -439,3 +439,215 @@ for (const path of ["/feed", "/"] as const) {
     if (path === "/feed") await expect(page.getByLabel("Theme", { exact: true })).toHaveValue("all");
   });
 }
+
+test("review2 placeholders meet actual WCAG AA contrast", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/feed");
+  await page.getByRole("button", { name: "Sync status and recovery" }).click();
+  await expect(page.getByLabel("Persisted job ID")).toBeVisible();
+  const measurements = await page.locator("input[placeholder]").evaluateAll((inputs) => {
+    const rgb = (color: string) => color.match(/[\d.]+/g)!.map(Number);
+    const luminance = (channels: number[]) => {
+      const linear = channels.slice(0, 3).map((value) => {
+        const channel = value / 255;
+        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      });
+      return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
+    };
+    return inputs.map((input) => {
+      const placeholder = getComputedStyle(input, "::placeholder");
+      const background = getComputedStyle(input).backgroundColor;
+      const foregroundRgb = rgb(placeholder.color);
+      const backgroundRgb = rgb(background);
+      const opacity = Number(placeholder.opacity) * (foregroundRgb[3] ?? 1);
+      const visibleRgb = foregroundRgb.slice(0, 3).map((value, index) => value * opacity + backgroundRgb[index] * (1 - opacity));
+      const foregroundLuminance = luminance(visibleRgb);
+      const backgroundLuminance = luminance(backgroundRgb);
+      return {
+        hint: input.getAttribute("placeholder"), foreground: placeholder.color, background,
+        ratio: (Math.max(foregroundLuminance, backgroundLuminance) + 0.05) / (Math.min(foregroundLuminance, backgroundLuminance) + 0.05),
+      };
+    });
+  });
+  expect(measurements).toHaveLength(3);
+  console.log("Computed placeholder contrast:", JSON.stringify(measurements));
+  for (const measurement of measurements) {
+    expect(measurement.ratio, `${measurement.hint}: ${measurement.foreground} on ${measurement.background}`).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+test("review2 mobile expanded sync recovery stays inside viewport", async ({ page }) => {
+  await mockApi(page);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/feed");
+  await page.getByRole("button", { name: "Sync status and recovery" }).click();
+  const panel = page.getByRole("region", { name: "Sync status", exact: true });
+  for (const viewport of [
+    { width: 320, height: 640 }, { width: 360, height: 640 },
+    { width: 390, height: 844 }, { width: 760, height: 800 }, { width: 390, height: 320 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await expect(panel).toBeVisible();
+    const bounds = await panel.boundingBox();
+    expect(bounds).not.toBeNull();
+    expect(bounds!.x).toBeGreaterThanOrEqual(0);
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width);
+    expect(bounds!.y).toBeGreaterThanOrEqual(0);
+    expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(viewport.height);
+    const input = page.getByLabel("Persisted job ID");
+    await input.scrollIntoViewIfNeeded();
+    await input.fill("synthetic-job-001");
+    const inputBounds = await input.boundingBox();
+    expect(inputBounds!.x).toBeGreaterThanOrEqual(0);
+    expect(inputBounds!.x + inputBounds!.width).toBeLessThanOrEqual(viewport.width);
+    await page.getByRole("button", { name: "Check job status" }).click();
+    await expect(page.getByText("Job partial", { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  }
+});
+
+for (const code of ["__proto__", "constructor"]) {
+  test(`review2 unknown error ${code} preserves read and sync recovery`, async ({ page }) => {
+    await mockApi(page);
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.route("**/api/posts?**", (route) => reply(route, { mode: "demo", usedSampleData: true, error: { code } }, 503));
+    await page.goto("/feed");
+    await expect(page.getByRole("main").getByRole("alert")).toContainText("The request failed. The view is unavailable");
+    await expect(page.getByRole("button", { name: "Retry read" })).toBeVisible();
+    await page.route("**/api/posts?**", (route) => reply(route, feed));
+    await page.getByRole("button", { name: "Retry read" }).click();
+    await expect(page.getByRole("article")).toHaveCount(feed.data.posts.length);
+    await page.route("**/api/sync", (route) => reply(route, { mode: "demo", usedSampleData: true, error: { code }, jobId: "synthetic-unknown-error" }, 502));
+    await page.getByRole("button", { name: "Sync now", exact: true }).click();
+    await expect(page.getByRole("region", { name: "Sync status", exact: true }).getByRole("alert")).toContainText("Sync was not confirmed");
+    await expect(page.getByLabel("Persisted job ID")).toHaveValue("synthetic-unknown-error");
+    await expect(page.getByRole("button", { name: "Check job status" })).toBeEnabled();
+    expect(errors).toEqual([]);
+  });
+}
+
+test("review2 undated feedback is not labeled no feedback", async ({ page }) => {
+  await mockApi(page);
+  for (const coverage of [completeCoverage, partialCoverage]) {
+    await page.route("**/api/overview?**", (route) => reply(route, sample({
+      ...emptyOverview.data, feedbackCount: 5, feedbackWithoutTimestampCount: 5,
+      unscoredCounts: { ...emptyOverview.data.unscoredCounts, missing: 5 },
+    }, coverage)));
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "No dated feedback", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "No feedback in this interval", exact: true })).toHaveCount(0);
+    await expect(page.getByText("Confirmed feedback exists", { exact: false })).toBeVisible();
+    await expect(page.getByText("5 feedback posts without a source timestamp", { exact: false })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Confirmed feedback", exact: true }).locator("..").locator("..")).toContainText("5");
+  }
+});
+
+test.describe("review2 UTC chart", () => {
+  test.use({ timezoneId: "America/New_York" });
+  test("review2 sparse UTC buckets use elapsed dates without fabricated days", async ({ page }) => {
+    await mockApi(page);
+    await page.route("**/api/overview?**", (route) => reply(route, sample({
+      ...emptyOverview.data, feedbackCount: 21,
+      unscoredCounts: { ...emptyOverview.data.unscoredCounts, missing: 21 },
+      dailyFeedback: [
+        { utcDay: "2026-11-06", count: 7 }, { utcDay: "2026-10-31", count: 6 }, { utcDay: "2026-11-01", count: 8 },
+      ],
+    })));
+    await page.goto("/");
+    const chart = page.getByRole("img", { name: "Daily confirmed feedback volume" });
+    await expect(chart).toBeVisible();
+    const points = await chart.locator("circle").evaluateAll((circles) => circles.map((circle) => ({
+      date: circle.querySelector("title")!.textContent!.split(":")[0], x: Number(circle.getAttribute("cx")),
+    })));
+    expect(points.map((point) => point.date)).toEqual(["2026-10-31", "2026-11-01", "2026-11-06"]);
+    expect((points[2].x - points[1].x) / (points[1].x - points[0].x)).toBeCloseTo(5, 6);
+    await page.getByText("View chart data as a table").click();
+    const table = page.getByRole("table", { name: "Daily confirmed feedback, UTC" });
+    await expect(table.locator("tbody tr")).toHaveCount(3);
+    await expect(table.getByText("2026-11-02", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Missing dates have no inferred counts", { exact: false })).toBeVisible();
+  });
+});
+
+test("review2 single UTC bucket keeps finite chart geometry", async ({ page }) => {
+  await mockApi(page);
+  await page.route("**/api/overview?**", (route) => reply(route, sample({
+    ...emptyOverview.data, feedbackCount: 2,
+    unscoredCounts: { ...emptyOverview.data.unscoredCounts, missing: 2 },
+    dailyFeedback: [{ utcDay: "2026-11-06", count: 2 }],
+  })));
+  await page.goto("/");
+  const chart = page.getByRole("img", { name: "Daily confirmed feedback volume" });
+  await expect(chart.locator("circle")).toHaveCount(1);
+  await expect(chart.locator("circle")).toHaveAttribute("cx", "488");
+  expect(await chart.locator("polyline").getAttribute("points")).not.toMatch(/NaN|Infinity/);
+});
+
+test("review2 malformed UTC days are withheld before plotting", async ({ page }) => {
+  await mockApi(page);
+  for (const utcDay of ["not-a-day", "2026-02-31", "2026-11-06T00:00:00Z"]) {
+    await page.route("**/api/overview?**", (route) => reply(route, {
+      ...overview, data: { ...overview.data, dailyFeedback: [{ utcDay, count: 2 }] },
+    }));
+    await page.goto("/");
+    await expect(page.getByRole("main").getByRole("alert")).toContainText("invalid_response");
+    await expect(page.getByRole("img", { name: "Daily confirmed feedback volume" })).toHaveCount(0);
+  }
+});
+
+test("review2 sync completion survives navigation while request is pending", async ({ page }) => {
+  await mockApi(page);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let posts = 0;
+  await page.route("**/api/sync", async (route) => {
+    posts++;
+    await gate;
+    await reply(route, sync);
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Sync now", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Syncing…", exact: true })).toBeDisabled();
+  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "Feed", exact: true }).click();
+  await expect(page).toHaveURL(/\/feed$/);
+  await expect(page.getByRole("button", { name: "Syncing…", exact: true })).toBeDisabled();
+  await expect(page.getByText("Completion is not yet confirmed.", { exact: false })).toBeVisible();
+  release();
+  await expect(page.getByText("Job partial", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Persisted job ID")).toHaveValue(sync.data.jobId);
+  await page.getByRole("link", { name: `Open observation ${rootId}`, exact: true }).click();
+  await expect(page.getByText("Job partial", { exact: true })).toBeVisible();
+  const statusRequest = page.waitForRequest((request) => new URL(request.url()).pathname === `/api/sync/${sync.data.jobId}`);
+  await page.getByRole("button", { name: "Check job status" }).click();
+  expect((await statusRequest).method()).toBe("GET");
+  expect(posts).toBe(1);
+});
+
+test("review2 failed sync job ID survives a page without sync controls", async ({ page }) => {
+  await mockApi(page);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const jobId = "synthetic-navigation-failure";
+  await page.route("**/api/sync", async (route) => {
+    await gate;
+    await reply(route, { mode: "demo", usedSampleData: true, error: { code: "transient_upstream" }, jobId }, 502);
+  });
+  await page.route(`**/api/sync/${jobId}?**`, (route) => reply(route, sample({ jobId, status: "failed" }, { ...partialCoverage, jobStatus: "failed" })));
+  await page.goto("/");
+  await page.getByRole("button", { name: "Sync now", exact: true }).click();
+  const nav = page.getByRole("navigation", { name: "Main navigation" });
+  await nav.getByRole("link", { name: "Targets", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Syncing…", exact: true })).toHaveCount(0);
+  const failure = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/sync");
+  release();
+  await failure;
+  await nav.getByRole("link", { name: "Feed", exact: true }).click();
+  await expect(page.getByLabel("Persisted job ID")).toHaveValue(jobId);
+  await expect(page.getByRole("region", { name: "Sync status", exact: true }).getByRole("alert")).toContainText("transient_upstream");
+  await page.getByRole("button", { name: "Check job status" }).click();
+  await expect(page.getByText("Job failed", { exact: true })).toBeVisible();
+  await nav.getByRole("link", { name: "Overview", exact: true }).click();
+  await expect(page.getByText("Job failed", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Persisted job ID")).toHaveValue(jobId);
+});

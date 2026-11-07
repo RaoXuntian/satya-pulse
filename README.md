@@ -56,6 +56,11 @@ second classification/statistics engine. Mock success is not evidence that the
 real HTTP/query/sync integration works. See `docs/st16-handoff.md` for consumer
 contracts and remaining integration work.
 
+Manual sync request state and recovery job IDs live in the persistent workspace
+shell, so client-side navigation does not lose an in-flight result. This is
+in-memory navigation continuity, not durable browser storage or a background
+worker. A full reload still requires a known job ID for manual status recovery.
+
 ### Server-only mode boundary
 
 | Server environment | Result |

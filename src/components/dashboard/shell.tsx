@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ApiReadError, isTargets, type TargetSummary, type TargetsPayload } from "./api";
 import { useApi, type ReadState } from "./use-api";
+import { useSync } from "./use-sync";
 import { ErrorState, LoadingState } from "./states";
 import { SyncControl } from "./sync-control";
 import { cn } from "@/components/ui/utils";
@@ -20,6 +21,7 @@ const DashboardContext = createContext<{
   targets: ReadState<TargetsPayload>;
   generation: number;
   refresh: () => void;
+  sync: ReturnType<typeof useSync>;
   targetError?: ApiReadError;
   runtimeError?: ApiReadError;
 } | null>(null);
@@ -45,6 +47,7 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
     setGeneration((value) => value + 1);
     refreshTargets();
   }, [refreshTargets]);
+  const sync = useSync({ mode: status.mode, targetId: target?.id, disabled: !!runtimeError, refresh });
   const navigation = [
     { href: "/", label: "Overview", icon: LayoutDashboard },
     { href: "/feed", label: "Feed", icon: ListFilter },
@@ -52,7 +55,7 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
   ];
 
   return (
-    <DashboardContext.Provider value={{ mode: status.mode, target, targets, generation, refresh, targetError, runtimeError }}>
+    <DashboardContext.Provider value={{ mode: status.mode, target, targets, generation, refresh, sync, targetError, runtimeError }}>
       <a className="skip-link" href="#main-content">Skip to content</a>
       <div className="dashboard-shell">
         <aside className="sidebar">

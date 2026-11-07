@@ -54,7 +54,14 @@ export function OverviewView({ response }: { response: ModeReadSuccessDto<Overvi
     <Card>
       <CardHeader><div><h2 className="section-title">Conversation volume</h2><p className="section-caption">Confirmed other-user feedback · distinct posts by source date</p></div><Badge tone="teal"><span className="size-1.5 rounded-full bg-teal-600" />Feedback</Badge></CardHeader>
       <CardContent>
-        {data.dailyFeedback.length ? <VolumeChart buckets={data.dailyFeedback} /> : <EmptyState title={incomplete ? "Daily volume is not established" : "No feedback in this interval"}>{incomplete ? "Collection has gaps or has not run. An empty chart is not evidence of no replies." : "The bounded snapshot contains no dated confirmed feedback matching this scope."}</EmptyState>}
+        {data.dailyFeedback.length ? <VolumeChart buckets={data.dailyFeedback} /> : (
+          <EmptyState title={data.feedbackCount > 0 ? "No dated feedback" : incomplete ? "Daily volume is not established" : "No feedback in this interval"}>
+            {data.feedbackCount > 0
+              ? "Confirmed feedback exists, but no dated daily buckets are available. Posts without source timestamps are not assigned to a day; see the undated count below."
+              : incomplete ? "Collection has gaps or has not run. An empty chart is not evidence of no replies."
+                : "The bounded snapshot contains no dated confirmed feedback matching this scope."}
+          </EmptyState>
+        )}
         <div className="flex flex-wrap justify-between gap-2 border-t border-border pt-4 text-xs text-muted-foreground"><span>UTC source timestamps · not collection time</span><span><span className="font-mono text-foreground">{data.feedbackWithoutTimestampCount}</span> feedback posts without a source timestamp, excluded from daily buckets</span></div>
       </CardContent>
     </Card>
@@ -99,18 +106,23 @@ function Metric({ title, value, label, icon, href, accent = false }: { title: st
 
 function VolumeChart({ buckets }: { buckets: OverviewData["dailyFeedback"] }) {
   const max = Math.max(1, ...buckets.map((bucket) => bucket.count));
-  const x = (index: number) => 48 + index / Math.max(buckets.length - 1, 1) * 880;
+  const dated = buckets.map((bucket) => ({ bucket, time: Date.parse(`${bucket.utcDay}T00:00:00Z`) }))
+    .sort((a, b) => a.time - b.time);
+  const firstTime = dated[0].time;
+  const lastTime = dated[dated.length - 1].time;
+  const x = (time: number) => lastTime === firstTime ? 488 : 48 + (time - firstTime) / (lastTime - firstTime) * 880;
   const y = (count: number) => 224 - count / max * 180;
-  const points = buckets.map((bucket, index) => `${x(index)},${y(bucket.count)}`).join(" ");
+  const points = dated.map(({ bucket, time }) => `${x(time)},${y(bucket.count)}`).join(" ");
   return <figure className="chart-grid">
     <svg viewBox="0 0 960 268" role="img" aria-labelledby="volume-chart-title volume-chart-desc" className="min-h-48 w-full">
       <title id="volume-chart-title">Daily confirmed feedback volume</title><desc id="volume-chart-desc">UTC daily counts supplied by the shared read model. An accessible data table follows.</desc>
       <defs><linearGradient id="volume-fill" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#0d9488" stopOpacity=".17" /><stop offset="100%" stopColor="#0d9488" stopOpacity=".01" /></linearGradient></defs>
       {[0, 1, 2, 3].map((step) => <g key={step}><line x1="48" x2="928" y1={44 + step * 60} y2={44 + step * 60} stroke="#e2e8f0" strokeDasharray="3 5" /><text x="34" y={48 + step * 60} textAnchor="end" fill="#64748b" fontSize="10" fontFamily="IBM Plex Mono">{Math.round(max * (1 - step / 3))}</text></g>)}
-      <polygon points={`48,224 ${points} ${x(buckets.length - 1)},224`} fill="url(#volume-fill)" />
+      <polygon points={`${x(firstTime)},224 ${points} ${x(lastTime)},224`} fill="url(#volume-fill)" />
       <polyline points={points} fill="none" stroke="#0f766e" strokeWidth="2.5" strokeLinejoin="round" />
-      {buckets.map((bucket, index) => <g key={bucket.utcDay}><circle cx={x(index)} cy={y(bucket.count)} r="3.5" stroke="#fff" strokeWidth="2" fill="#0f766e"><title>{bucket.utcDay}: {bucket.count} feedback posts</title></circle>{(index === 0 || index === buckets.length - 1 || index % Math.max(1, Math.ceil(buckets.length / 7)) === 0) && <text x={x(index)} y="252" fill="#64748b" textAnchor="middle" fontSize="10" fontFamily="IBM Plex Mono">{bucket.utcDay.slice(5)}</text>}</g>)}
+      {dated.map(({ bucket, time }, index) => <g key={bucket.utcDay}><circle cx={x(time)} cy={y(bucket.count)} r="3.5" stroke="#fff" strokeWidth="2" fill="#0f766e"><title>{bucket.utcDay}: {bucket.count} feedback posts</title></circle>{(index === 0 || index === dated.length - 1 || index % Math.max(1, Math.ceil(dated.length / 7)) === 0) && <text x={x(time)} y="252" fill="#64748b" textAnchor="middle" fontSize="10" fontFamily="IBM Plex Mono">{bucket.utcDay.slice(5)}</text>}</g>)}
     </svg>
-    <details className="mb-3 text-xs text-muted-foreground"><summary className="w-fit cursor-pointer rounded py-1">View chart data as a table</summary><div className="max-h-60 overflow-auto"><table className="mt-2 w-full text-left"><caption className="sr-only">Daily confirmed feedback, UTC</caption><thead><tr><th className="py-2">UTC date</th><th>Feedback posts</th></tr></thead><tbody>{buckets.map((bucket) => <tr key={bucket.utcDay} className="border-t border-slate-100"><th className="py-1 font-mono font-normal">{bucket.utcDay}</th><td className="font-mono">{bucket.count}</td></tr>)}</tbody></table></div></details>
+    <figcaption className="mb-2 text-xs leading-5 text-muted-foreground">Only supplied UTC buckets are plotted. Missing dates have no inferred counts; connecting lines do not imply observations on those dates.</figcaption>
+    <details className="mb-3 text-xs text-muted-foreground"><summary className="w-fit cursor-pointer rounded py-1">View chart data as a table</summary><div className="max-h-60 overflow-auto"><table className="mt-2 w-full text-left"><caption className="sr-only">Daily confirmed feedback, UTC</caption><thead><tr><th className="py-2">UTC date</th><th>Feedback posts</th></tr></thead><tbody>{dated.map(({ bucket }) => <tr key={bucket.utcDay} className="border-t border-slate-100"><th className="py-1 font-mono font-normal">{bucket.utcDay}</th><td className="font-mono">{bucket.count}</td></tr>)}</tbody></table></div></details>
   </figure>;
 }
