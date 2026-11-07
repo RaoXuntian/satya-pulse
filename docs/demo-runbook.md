@@ -208,7 +208,7 @@ All follow-up work was Copilot-owned. Closed experimental work was not restored.
 | 13 | `9a2d7e3` | #16 | One C/U read model; [handoff](st-13-handoff.md) |
 | 14 | `cea6eeb` | #20 | Local access gates; deployed host blocked; [handoff](st14-host-gates.md) |
 | 15 | `9c09273` | #25 | Real HTTP and shared process instance; [handoff](st15-handoff.md) |
-| 16 | `77b97dd` | #18 | Four-page UI and canonical themes; Detail follow-up pending; [handoff](st16-handoff.md) |
+| 16 | `c7e665c` | #18 | Four-page UI, canonical themes and scoped Detail corrections; [handoff](st16-handoff.md) |
 | 17 | `8884a9d` | #26 | Executed A01-A63, deterministic UI and retained orphan ownership; [handoff](st17-handoff.md) |
 | 18 | `0920646` | #28 | Harness delivered; human quality acceptance **blocked**; [handoff](st18-handoff.md) |
 | 19 | `b94b631` | #27 | Offline evidence delivered; external verification **blocked**; [handoff](st19-evidence-register.md) |

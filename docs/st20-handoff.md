@@ -102,6 +102,23 @@ launch, then retains/reaps detached descendants and waits for stdio closure
 before reporting successful cleanup. Unverified cleanup retains the lock.
 No new package, native compilation or production runtime dependency is added.
 
+ST16 final Detail correction source:
+`c7e665c5ca81baab3d9e48457fec321afe8d1cec`. The four findings from review
+5814333949 were reproduced as four failing cases, then corrected in the original
+branch: Feed/Detail navigation retains target and filters but excludes cursors;
+relationship diagnostics respect stream/root; both matching reply/quote scopes
+are displayed on one post card; established empty threads require both streams.
+Owner checks: **65/65** mocked UI regressions, typecheck/build. Existing matrix
+assertion names are unchanged. The integrated UI stage additionally includes
+three inherited actual-route cases and the new theme case.
+
+The documented development startup was also exercised without clock injection:
+`npm run dev -- --port 3199`; Overview/Feed/Detail/Targets each returned **200**,
+the real manual POST returned **succeeded**, and its job GET matched.
+The owned server was stopped, its port confirmed closed, and generated route
+types restored with `npm run typecheck`. This one local observation is not a
+host-performance or latency guarantee.
+
 ## Gates and audit
 
 Demo acceptance is distinct from Q2 quality, E1/E2 X capabilities/window, E4
