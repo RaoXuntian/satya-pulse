@@ -7,6 +7,7 @@ import type { DemoLeaseTransaction, PostgresLeaseTransaction } from "../sync/lea
 import { metadataKey, type DemoStoreSnapshot } from "../store";
 import { classifyDiscoveryPost, isPureRepost } from "./identity";
 import { classifyFocal, classifyRootQuote } from "./classify-focal";
+import { auditDemoContent, auditPostgresContent } from "./content-lifecycle";
 
 export type CollectionSnapshot = Pick<DemoStoreSnapshot, "posts" | "links" | "scopes">;
 export type CollectionTarget = TargetIdentity & { readonly id: string };
@@ -192,6 +193,7 @@ export function commitDemoPage(
     if (!prior?.createdAt) repo.metadataSet("ancestorLookups", key, newLookup(lookup, now));
   }
   // Checkpoint is the last repository mutation, on the same copy-on-write draft.
+  auditDemoContent(tx, plan.posts, now);
   if (repo.commitPage(plan) !== "committed") throw new Error("invalid_checkpoint");
   return "committed";
 }
@@ -238,6 +240,7 @@ export async function commitPostgresPage(
       [lookup.targetId, lookup.rootExternalId, lookup.missingExternalId, now],
     );
   }
+  await auditPostgresContent(tx, plan.posts, now);
   if (await tx.repositories.commitPage(plan) !== "committed") throw new Error("invalid_checkpoint");
   return "committed";
 }

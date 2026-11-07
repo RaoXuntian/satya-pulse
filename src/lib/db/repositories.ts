@@ -161,6 +161,7 @@ type EdgeRow = { id: string };
 type CheckpointRow = { window_id: string | null; recovery_generation: number | null };
 
 export interface PostgresTransaction {
+  applyRelationships(plan: Pick<PageMutationPlan, "edges" | "scopes" | "pendingScopeRemovals">): Promise<void>;
   commitPage(
     plan: PageMutationPlan,
     expectedCheckpoint?: PageMutationPlan["expectedCheckpoint"],
@@ -198,6 +199,10 @@ export class PostgresRepositories implements PostgresTransaction {
 
   transaction<T>(operation: (repositories: PostgresTransaction) => Promise<T>): Promise<T> {
     return inTransaction(this.pool, (client) => withPostgresRepositories(client, operation), this.limits);
+  }
+
+  applyRelationships(plan: Pick<PageMutationPlan, "edges" | "scopes" | "pendingScopeRemovals">): Promise<void> {
+    return this.transaction((repositories) => repositories.applyRelationships(plan));
   }
 
   commitPage(plan: PageMutationPlan, expectedCheckpoint = plan.expectedCheckpoint) {
@@ -238,6 +243,29 @@ class TransactionRepositories implements PostgresTransaction {
     }
   }
 
+  async applyRelationships(plan: Pick<PageMutationPlan, "edges" | "scopes" | "pendingScopeRemovals">): Promise<void> {
+    return this.run(async (client) => {
+      await lockEndpointRepairs(client);
+      for (const edge of plan.edges) await upsertEdge(client, edge, new Map());
+      for (const scope of plan.scopes) await upsertScope(client, scope);
+      for (const scope of plan.pendingScopeRemovals) {
+        await client.query(
+          `DELETE FROM edge_target_scopes s USING post_edges e
+           WHERE s.edge_id=e.id AND s.watch_target_id=$1 AND s.root_external_id=$2
+             AND e.from_external_id=$3 AND e.to_external_id=$4 AND e.edge_type=$5 AND s.attribution=$6`,
+          [scope.targetId, scope.rootExternalId, scope.fromExternalId, scope.toExternalId, scope.type, scope.attribution],
+        );
+      }
+      const affected = new Set([...plan.edges, ...plan.scopes, ...plan.pendingScopeRemovals].map((edge) => edge.fromExternalId));
+      for (const id of affected) {
+        const row = await client.query<PostRow>(
+          "SELECT id,external_id,author_external_id,author_handle FROM posts WHERE platform='x' AND external_id=$1", [id],
+        );
+        if (row.rows[0]) await reconcilePostLinks(client, row.rows[0]);
+      }
+    });
+  }
+
   async commitPage(
     plan: PageMutationPlan,
     expectedCheckpoint = plan.expectedCheckpoint,
@@ -251,6 +279,7 @@ class TransactionRepositories implements PostgresTransaction {
       ) {
         return "stale";
       }
+
       // One transaction-wide repair lock precedes every stream/identity lock.
       await lockEndpointRepairs(client);
       await client.query(

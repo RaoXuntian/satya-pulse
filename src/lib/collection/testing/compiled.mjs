@@ -14,13 +14,15 @@ execFileSync(process.execPath, [
   path.join(root, "node_modules/typescript/bin/tsc"),
   "--target", "ES2022", "--module", "commonjs", "--moduleResolution", "node",
   "--strict", "--skipLibCheck", "--rootDir", path.join(root, "src"), "--outDir", build,
-  ...["collection/streams.ts", "collection/page-commit.ts", "sync/demo-config.ts",
+  ...["collection/streams.ts", "collection/page-commit.ts", "collection/ancestors.ts", "sync/demo-config.ts",
     "platforms/x/fixture-adapter.ts"].map((file) => path.join(root, "src/lib", file)),
 ], { cwd: root, stdio: "inherit" });
 const require = createRequire(import.meta.url);
 export const load = (file) => require(path.join(build, "lib", `${file}.js`));
 export const streams = load("collection/streams");
 export const pages = load("collection/page-commit");
+export const ancestors = load("collection/ancestors");
+export const lifecycle = load("collection/content-lifecycle");
 export const { DemoLeaseStore, PostgresLeaseStore } = load("sync/lease");
 export const { SyncBudget } = load("sync/budget");
 export const { createDemoSyncConfig } = load("sync/demo-config");

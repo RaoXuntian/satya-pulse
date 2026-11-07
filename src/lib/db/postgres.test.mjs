@@ -35,7 +35,7 @@ const migrations = readdirSync(path.join(root, "db/migrations")).filter((file) =
   .map((file) => readFileSync(path.join(root, "db/migrations", file), "utf8"));
 const tables = ["watch_targets", "posts", "post_target_links", "post_edges", "edge_target_scopes",
   "analyses", "sync_checkpoints", "revisit_roots", "sync_jobs", "sync_lease", "ancestor_lookups",
-  "analysis_cursor", "analysis_attempts"];
+  "analysis_cursor", "analysis_attempts", "content_events"];
 
 before(async () => {
   cluster = await createIsolatedPostgres();
@@ -149,6 +149,9 @@ test("migrations apply and replay, singleton is unique, required tables and inde
   assert.equal((await pool.query(
     "SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'",
   )).rows[0].n, tables.length);
+  assert.deepEqual((await pool.query(
+    "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' ORDER BY table_name",
+  )).rows.map((row) => row.table_name), [...tables].sort());
   assert.ok((await pool.query("SELECT indexname FROM pg_indexes WHERE schemaname='public'")).rows.length >= 30);
   await assert.rejects(pool.query("INSERT INTO sync_lease(singleton) VALUES(false)"), { code: "23514" });
 });
