@@ -141,3 +141,13 @@ These are local gap-index/gate regressions, not four external verifications.
 ST-19's non-external deliverables are complete; **real capability/content-policy
 verification remains blocked**. No production migration, main write, repository
 setting, deployment or publication occurred.
+
+## Returned review
+
+Read complete review **5814137875** and inline **4503117672**, including folded
+sections. It reviewed the earlier `0eca2c2` and correctly found array-ID
+coercion. The explicit string guards were already corrected in `75ba3da`;
+the exact reported duplicate-E1/missing-E2 mutation is now also a regression.
+`npm run test:evidence` passed **4/4** again. The review was COMMENTED with
+"Changes recommended"; neither its workflow success nor this fix is an
+external approval.
