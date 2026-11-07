@@ -69,10 +69,12 @@ async function runSlice(options: CatchUpOptions, phase: "initial" | "tail"): Pro
     if (!errors.some((row) => row.code === code)) errors.push({ code, occurredAt: new Date(clocks.wallNow()).toISOString() });
   };
   while (true) {
+    const observedWall = clocks.wallNow();
+    const observedMono = clocks.monotonicNow();
     const snapshot = await budget.snapshot(token);
     const sliceMs = snapshot.remainingAnalysisTimeMs;
-    const wallEnd = Math.min(Date.parse(snapshot.workDeadline), clocks.wallNow() + sliceMs);
-    const monoEnd = clocks.monotonicNow() + sliceMs;
+    const wallEnd = Math.min(Date.parse(snapshot.workDeadline), observedWall + sliceMs);
+    const monoEnd = observedMono + sliceMs;
     const deadline = new Date(wallEnd).toISOString();
     const guard = () => {
       if (clocks.monotonicNow() >= monoEnd || clocks.wallNow() >= wallEnd) throw new BudgetFailure("deadline_exceeded");

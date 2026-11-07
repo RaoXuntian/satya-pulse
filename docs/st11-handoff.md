@@ -191,6 +191,8 @@ Production orchestration should use the two helpers.
   the CPU permit **after cursor COMMIT**. Slow database I/O does not consume
   the analyzer's fresh per-item deadline; if no unit still fits, durable intent
   remains pending and `scheduled > attempted` is explicit.
+  Slice cutoffs are anchored before awaiting the budget snapshot, so a process
+  pause/microtask delay cannot extend storage time beyond the protected slice.
 - `permit.assertActive()` wraps cooperative monotonic `analyze(text, {now,
   deadline})`; `finish(true/false)` releases every real compute permit.
   Successful compute spends the shared success cap even if persistence is
@@ -213,12 +215,12 @@ After merging ST05 `37e3132`, from the assigned worktree:
 
 ```text
 npm run test:catch-up
-  32 passed; 0 failed/skipped/cancelled
+  33 passed; 0 failed/skipped/cancelled
 npm run test:catch-up:postgres
   10 passed; 0 failed/skipped/cancelled; PostgreSQL 17.11
 npm test
-  232 passed; 0 failed/skipped/cancelled
-  (196 accepted-base + 4 ST05 repair regressions + 32 ST11)
+  233 passed; 0 failed/skipped/cancelled
+  (196 accepted-base + 4 ST05 repair regressions + 33 ST11)
 npm run test:postgres
   61 passed; 0 failed/skipped/cancelled; PostgreSQL 17.11
   (35 storage + 16 production lease + 10 ST11)

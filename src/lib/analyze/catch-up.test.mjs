@@ -323,6 +323,27 @@ test("selection consuming remaining slice leaves auditable intent, never a fake 
   assert.equal((await inspect(s)).count, 1);
 });
 
+test("awaiting a budget snapshot cannot extend the protected slice's storage deadline", async () => {
+  const s = await setup();
+  const snapshot = s.budget.snapshot.bind(s.budget);
+  s.budget.snapshot = async (...args) => {
+    const saved = await snapshot(...args);
+    s.clocks.advance(10);
+    return saved;
+  };
+  const advance = s.store.advance.bind(s.store);
+  s.store.advance = async (...args) => {
+    s.clocks.advance(151);
+    return advance(...args);
+  };
+  const result = await runInitialAnalysis(s);
+  assert.equal(result.reason, "deadline_exceeded");
+  assert.equal(result.persisted, 0);
+  assert.equal(result.collectionReady, false);
+  assert.equal(s.content.snapshot().metadata.analysisCursors.length, 0);
+  assert.equal(attemptRows(s).length, 0);
+});
+
 test("impossible protected slice reports analysis_not_run/no_time and never advances cursor", async () => {
   const s = await setup({ config: { t11: {
     perAnalysisBudgetMs: 150, commitGuardMs: 20, requestCapMs: smallConfig.t11.requestCapMs,
