@@ -79,3 +79,8 @@ After review fixes: `npm run test:access` **7/7**, `npm run typecheck`,
 new loopback launcher. An initial typecheck caught the environment projection
 type and was corrected before the successful rerun. Browser cases still use
 mock product DTOs until ST-15/ST-17.
+
+The follow-up review found unrelated HTTP tasks interfering in a shared scope.
+Evidence contradiction checks and reservation caps now select the exact task ID.
+Added two-task independent-cap and within-task revocation regressions:
+`npm run test:access` **8/8** and `npm run typecheck` passed.

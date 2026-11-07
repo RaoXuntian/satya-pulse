@@ -95,6 +95,9 @@ function allowsHttp(record: EvidenceRecord, context: GateContext): boolean {
     strings(bounds.requestTypes) && bounds.requestTypes.includes(operation.requestType) &&
     Number.isSafeInteger(bounds.maxRequests) && bounds.maxRequests > 0;
 }
+const applicable = (record: EvidenceRecord, context: GateContext, permission: Permission) =>
+  record.permission === permission && sameScope(record, context) &&
+  (permission !== "http_authorization" || record.http?.taskId === context.http?.taskId);
 
 /** Evidence is supplied by a trusted server registry, never request JSON or token presence. */
 export function evaluateActivityGate(
@@ -110,7 +113,7 @@ export function evaluateActivityGate(
   }
   const permissions = required[activity];
   const missing = permissions.filter((permission) => {
-    const records = evidence.filter((record) => record.permission === permission && sameScope(record, context));
+    const records = evidence.filter((record) => applicable(record, context, permission));
     return records.length === 0 || records.some((record) =>
       record.approved !== true || record.revoked !== false || !present(record.approver) ||
       !validTime(record.approvedAt) || Date.parse(record.approvedAt) > Date.parse(context.now) ||
@@ -149,10 +152,11 @@ export async function reserveAuthorizedHttpAttempt(
   const decision = evaluateActivityGate(activity, context, evidence);
   if (!decision.allowed) return decision;
   if (!ledger || !context.http) return { allowed: false, code: "live_unavailable", missing: ["http_authorization"] };
-  const caps = evidence.filter((record) => record.permission === "http_authorization" && sameScope(record, context))
+  const caps = evidence.filter((record) => applicable(record, context, "http_authorization"))
     .map((record) => record.http?.maxRequests ?? 0);
   const cap = Math.min(...caps);
-  const scopeKey = JSON.stringify([context.designRevision, context.environmentId, context.accountId, context.targetId, context.http.taskId]);
+  const scopeKey = JSON.stringify([context.designRevision, context.environmentId, context.accountId, context.targetId,
+    context.databaseIdentity, context.acceptedRunId, context.dataSnapshotId, context.applicationVersion, context.http.taskId]);
   const attempt = await ledger.reserve(scopeKey, cap);
   return attempt !== null && Number.isSafeInteger(attempt) && attempt > 0 && attempt <= cap
     ? { allowed: true, attempt }

@@ -126,3 +126,27 @@ test("Repository launcher refuses non-loopback binds before starting a server", 
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /permits only/);
 });
+
+test("Independent HTTP tasks have independent caps and scoped revocations", async () => {
+  const first = records.find((row) => row.permission === "http_authorization");
+  const second = { ...first, http: { ...first.http, taskId: "second-task", maxRequests: 1 } };
+  const evidence = [...records, second];
+  const secondContext = { ...context, http: { ...context.http, taskId: "second-task" } };
+  assert.equal(evaluateActivityGate("x_http", context, evidence).allowed, true);
+  assert.equal(evaluateActivityGate("x_http", secondContext, evidence).allowed, true);
+  const rows = new Map();
+  const ledger = { reserve: async (key, cap) => {
+    const count = rows.get(key) ?? 0;
+    if (count >= cap) return null;
+    rows.set(key, count + 1);
+    return count + 1;
+  } };
+  assert.equal((await reserveAuthorizedHttpAttempt("x_http", secondContext, evidence, ledger)).allowed, true);
+  assert.equal((await reserveAuthorizedHttpAttempt("x_http", secondContext, evidence, ledger)).allowed, false);
+  assert.equal((await reserveAuthorizedHttpAttempt("x_http", context, evidence, ledger)).allowed, true);
+  assert.equal((await reserveAuthorizedHttpAttempt("x_http", context, evidence, ledger)).allowed, true);
+  assert.equal((await reserveAuthorizedHttpAttempt("x_http", context, evidence, ledger)).allowed, false);
+  const revoked = [...evidence, { ...second, revoked: true }];
+  assert.equal(evaluateActivityGate("x_http", context, revoked).allowed, true);
+  assert.equal(evaluateActivityGate("x_http", secondContext, revoked).allowed, false);
+});
