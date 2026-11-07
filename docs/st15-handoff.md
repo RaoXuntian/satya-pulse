@@ -160,12 +160,12 @@ README contains exact curl examples and job-read URL.
 - First implementation typecheck found the internal job field `id` and narrowing
   mistakes; fixed before successful reruns.
 - First unit run: 11/12; fixed a test expecting the controller's signal identity
-  instead of Request's derived signal. Expanded final route suite: **16/16**.
+  instead of Request's derived signal. Expanded final route suite: **17/17**.
 - First actual HTTP run caught Next URL normalization causing 403s; native URL
   handling corrected it without changing ST-14 guard. Final actual production
-  HTTP suite: **11/11**, including nested cases. Tests own ephemeral loopback
+  HTTP suite: **12/12**, including nested cases. Tests own ephemeral loopback
   ports and terminate all spawned servers.
-- `npm run test:http`: **16 unit + 11 actual HTTP passed**, production build
+- `npm run test:http`: **17 unit + 12 actual HTTP passed**, production build
   passed. Checks actual separate bundles, stable internal IDs, post-sync target
   identity/new root, consistent persisted coverage, both localhost forms,
   strict exact Origin, spoofed/missing isolation, methods, partial/Live/config.
@@ -181,8 +181,8 @@ README contains exact curl examples and job-read URL.
 - First unconstrained aggregate run: **360/361**, inherited catch-up wall-time
   budget test lost its time slice under parallel compiler load. Isolated
   `npm run test:catch-up`: **43/43**. Retained all tests/assertions and set
-  aggregate file concurrency to one. Final `npm test`: **362/362 unit**, then
-  production build and **11/11 actual HTTP** passed.
+  aggregate file concurrency to one. Final `npm test`: **363/363 unit**, then
+  production build and **12/12 actual HTTP** passed.
 - Final `npm run typecheck` and `git diff --check`: passed.
 - `test:http` and `test:http:server` added; all prior selectors retained.
   `npm test` includes new unit and actual HTTP coverage (and builds first for HTTP).
@@ -197,10 +197,10 @@ E1/E2/E4, P11/E5, Q2, Live acceptance and publication remain unapproved.
 Initial implementation was pushed as
 `80f67b1a53fe6bc13e19675a4982688a0c3fbc0a`. Requested Copilot review through the
 requested-reviewers API at **2026-11-07 16:38:20Z**; timeline confirmed
-`copilot_work_started` at **16:38:45Z**. Full review bodies (including folded
-sections), inline comments and issue comments were fetched; none had returned
-at the last check. This is **pending**, not approval. No bounded review-wait
-loop or extra PR was started.
+`copilot_work_started` at **16:38:45Z**. Initial full-review/comment checks
+returned nothing. The review subsequently arrived during final persistence
+verification; its complete findings and correction are recorded below.
+No bounded review-wait loop or extra PR was started.
 
 Direct follow-up found malformed opaque cursor JSON reached composition before
 the shared query could reject it. A new targeted regression failed (500 instead
@@ -212,3 +212,42 @@ endpoint collections explicitly empty on every Live failure, including 400/403.
 Post-hardening validation: focused routes **16/16**, complete aggregate
 **362/362**, production HTTP **11/11**, typecheck/build passed, and complete
 browser suite **58/58**. No inherited assertion was removed or weakened.
+
+## Returned review and same-PR regression fix
+
+Read complete Copilot review **5813728892**, including both open/folded details
+sections, the entire inline comment **4502804008**, and issue comments (none).
+Review body references input `80f67b1a53fe6bc13e19675a4982688a0c3fbc0a`;
+the inline finding was located on the updated `86e0e9b` diff. Conclusion was
+**Changes recommended**, not approval; there was exactly one substantive finding.
+
+The null-coverage fallback paired an interrupted job with the latest target
+snapshot's successor coverage, losing `lease_expired` and failing the UI's
+status-consistency guard. New real-lease regression reproduced
+`coverage.jobStatus=succeeded` while `data.status=interrupted` before the fix.
+
+Both job GET and lease/deadline-loss POST responses now call one shared
+`jobCoverage` helper. Already-persisted job coverage stays authoritative.
+Otherwise the existing ST-12 `demoCoverage` projector receives the **requested
+job**, its config, finish time, runs and errors, never the latest job's coverage.
+This is a read-only projection of currently persisted content/ancestry with
+job-specific execution state, not a claim that an unfinalized job has a durable
+historical content snapshot. No core lease/runtime modules or UI logic changed.
+
+Regression evidence:
+- Actual Demo lease begin/expiry/reclaim/finish with different old/new jobs.
+  GET and both ownership-loss outcomes preserve interrupted status,
+  `lease_expired` and the old job's stream completion timestamp.
+  Store snapshots remain byte-for-byte unchanged after the reads.
+- Actual production Next with a trusted preload/clock jump reclaims the old
+  lease through the real runner. After successor completion, separate GETs
+  preserve both jobs' respective status/coverage and the old lease error.
+- `npm run test:http`: **17/17 unit + 12/12 actual HTTP**, build passed.
+- `npm run typecheck`: passed.
+- `npm test`: **363/363 unit + 12/12 actual HTTP**, production build passed.
+- `npm run test:ui`: **58/58**, including actual API/manual sync/persisted read.
+- `git diff --check`: passed.
+
+The correction is pushed on the same branch/Draft PR, with an inline reply.
+One follow-up Copilot review is requested; no bounded wait loop or approval
+claim is made. ST-17 and external authorization gates remain separate.

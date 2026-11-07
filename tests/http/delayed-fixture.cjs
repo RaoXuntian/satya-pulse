@@ -1,5 +1,6 @@
 // Trusted test process preload only. Product routes never import this or inspect its environment.
 const path = require("node:path");
+if (!process.argv[1]?.endsWith(path.join("next", "dist", "bin", "next"))) return;
 const load = (name) => require(path.join(process.env.SATYA_HTTP_TEST_BUILD, "lib", `${name}.js`));
 const marker = require.resolve("server-only");
 require.cache[marker] = { id: marker, filename: marker, loaded: true, exports: {} };
@@ -10,10 +11,12 @@ const { createDemoSyncConfig } = load("sync/demo-config");
 const { createSyntheticFixture, DEMO_TARGET_ID } = load("runtime/fixtures");
 const store = createDemoStore();
 const config = createDemoSyncConfig();
-const lease = new DemoLeaseStore(store, { transactionTimeoutMs: 2000 });
+let wallOffset = 0;
+const clocks = { wallNow: () => Date.now() + wallOffset, monotonicNow: () => performance.now() };
+const lease = new DemoLeaseStore(store, { transactionTimeoutMs: 2000, clocks });
 const failed = process.env.SATYA_HTTP_TEST_FAILURE === "1";
 const runner = new DemoSyncRunner({
-  store, lease, config,
+  store, lease, config, clocks,
   adapter: {
     async resolveTarget(handle, context) {
       process.stdout.write("HTTP_TEST_ADAPTER_ENTERED\n");
@@ -55,5 +58,18 @@ const app = {
   runSync: (id, input) => runner.run(id, input),
 };
 globalThis[Symbol.for("satya-pulse.http.demo-application.v1")] = {
-  entry: { scenario: "standard", promise: initializing.then(() => app) },
+  entry: { scenario: "standard", promise: initializing.then(async () => {
+    if (process.env.SATYA_HTTP_TEST_RECLAIM === "1") {
+      const { token } = await lease.beginJob(config, "demo");
+      await lease.withLease(token, token.expiresAt, async ({ repositories: tx }) => {
+        tx.metadataSet("jobs", token.jobId, {
+          ...tx.metadataGet("jobs", token.jobId),
+          orchestration: { targetId: DEMO_TARGET_ID, originalDueRootCount: 0, newRootIds: [], revisitRootIds: [], streams: {} },
+        });
+      });
+      wallOffset += config.maxRuntimeMs + config.leaseGraceMs + 1;
+      process.stdout.write(`HTTP_TEST_EXPIRED_JOB ${token.jobId}\n`);
+    }
+    return app;
+  }) },
 };

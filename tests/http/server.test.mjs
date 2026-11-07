@@ -49,6 +49,7 @@ async function server(t, environment = {}, direct = false) {
   assert.ok([200, 503].includes(responsive.status));
   return {
     origin, waitFor, offset: () => output.length,
+    line: (prefix) => output.split("\n").find((line) => line.startsWith(prefix)),
     get: (url, options) => fetch(`${origin}${url}`, options),
     sync: (options = {}) => fetch(`${origin}/api/sync`, {
       method: "POST", headers: { origin, "content-type": "application/json" },
@@ -176,6 +177,20 @@ test("actual production Next concurrent 409, running GET, failed job and disconn
     assert.equal(failed.data.status, "failed");
     const job = await json(await s.get(`/api/sync/${failed.jobId}?${scope}`));
     assert.deepEqual(job.data, failed.data); assert.deepEqual(job.coverage, failed.coverage);
+  });
+  await t.test("expired job retains interrupted status and lease error after successor completion", async (t) => {
+    const s = await server(t, { ...preload, SATYA_HTTP_TEST_RECLAIM: "1" });
+    await s.waitFor("HTTP_TEST_EXPIRED_JOB ");
+    const previousId = s.line("HTTP_TEST_EXPIRED_JOB ").split(" ")[1];
+    const successor = await json(await s.sync());
+    assert.notEqual(successor.data.jobId, previousId);
+    assert.equal(successor.data.status, "succeeded");
+    const previous = await json(await s.get(`/api/sync/${previousId}?${scope}`));
+    assert.equal(previous.data.status, "interrupted");
+    assert.equal(previous.coverage.jobStatus, "interrupted");
+    assert.ok(previous.coverage.errors.some((error) => error.code === "lease_expired"));
+    assert.notDeepEqual(previous.coverage, successor.coverage);
+    assert.deepEqual(await json(await s.get(`/api/sync/${successor.data.jobId}?${scope}`)), successor);
   });
   await t.test("closed request persists cancellation rather than fabricating completion", async (t) => {
     const s = await server(t, preload);

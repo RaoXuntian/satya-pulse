@@ -375,3 +375,61 @@ test("internal failed job retains its persisted ID with sanitized correlation me
   assert.equal(logs[0].correlationId, value.correlationId);
   assert.deepEqual(Object.keys(logs[0]).sort(), ["code", "correlationId", "surface"]);
 });
+
+test("reclaimed job reads and ownership-loss responses never borrow successor coverage", async () => {
+  const { createDemoStore } = load("store/index");
+  const { DemoLeaseStore } = load("sync/lease");
+  const { createDemoSyncConfig } = load("sync/demo-config");
+  const { demoCoverage } = load("sync/job");
+  let now = Date.parse("2026-11-08T00:00:00.000Z");
+  const clocks = { wallNow: () => now, monotonicNow: () => now };
+  const store = createDemoStore();
+  await store.addTarget({ id: targetId, externalId: "1", handle: "satyanadella" });
+  const config = createDemoSyncConfig();
+  const lease = new DemoLeaseStore(store, { transactionTimeoutMs: 2000, clocks });
+  const first = (await lease.beginJob(config, "demo")).token;
+  const originalAt = new Date(now).toISOString();
+  await lease.withLease(first, first.expiresAt, async ({ repositories: tx }) => {
+    tx.metadataSet("jobs", first.jobId, {
+      ...tx.metadataGet("jobs", first.jobId),
+      orchestration: { targetId, newRootIds: [], revisitRootIds: [], originalDueRootCount: 0,
+        streams: { authored_timeline: { completed: true, attempts: 1, at: originalAt } } },
+    });
+  });
+  now += config.maxRuntimeMs + config.leaseGraceMs + 1;
+  const second = (await lease.beginJob(config, "demo")).token;
+  const currentJob = () => store.snapshot().metadata.jobs.find(([id]) => id === second.jobId)[1];
+  const successorCoverage = {
+    ...demoCoverage(store.snapshot(), targetId, config, new Date(now).toISOString(), currentJob()),
+    jobStatus: "succeeded", errors: [],
+  };
+  await lease.finishJob(second, "succeeded", successorCoverage);
+  const app = {
+    listTargets: () => [{ id: targetId, externalId: "1", handle: "satyanadella", displayName: "Synthetic", enabled: true }],
+    readJob: (id) => store.snapshot().metadata.jobs.find(([key]) => key === id)?.[1] ?? null,
+    readSnapshot: () => ({
+      mode: "demo", target: store.snapshot().targets[0], store: store.snapshot(), analyzerVersion: config.analyzerVersion,
+      analyses: [], postIds: new Map(), coverage: currentJob().coverage,
+    }),
+  };
+  assert.equal(app.readJob(first.jobId).status, "interrupted");
+  assert.equal(app.readJob(first.jobId).coverage, null);
+  const before = store.snapshot();
+  const h = handlers({ application: async () => app });
+  const responses = [await body(await h.job(request(), first.jobId))];
+  for (const kind of ["lease_lost", "deadline_exceeded"]) {
+    const lost = handlers({ application: async () => ({ ...app,
+      runSync: async () => ({ kind, jobId: first.jobId }),
+    }) });
+    responses.push(await body(await lost.sync(post()), 503));
+  }
+  for (const value of responses) {
+    assert.equal(value.data.jobId, first.jobId);
+    assert.equal(value.data.status, "interrupted");
+    assert.equal(value.coverage.jobStatus, "interrupted");
+    assert.ok(value.coverage.errors.some((error) => error.code === "lease_expired"));
+    assert.equal(value.coverage.streams.find((s) => s.stream === "authored_timeline").lastCompletedAt, originalAt);
+    assert.notDeepEqual(value.coverage, successorCoverage);
+  }
+  assert.deepEqual(store.snapshot(), before);
+});

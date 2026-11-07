@@ -4,7 +4,7 @@ import type { CoverageDto, ErrorCode, FailureDto, Mode, SyncJobData, TargetsData
 import { authorizeLocalDemoRequest, readLocalIsolation } from "../access";
 import { readRuntimeMode, type RuntimeEnvironment } from "../runtime/environment";
 import { QueryValidationError, readDetail, readFeed, readOverview } from "../queries";
-import type { DemoJobRecord } from "../sync/job";
+import { demoCoverage, type DemoJobRecord } from "../sync/job";
 import { getApplication, HttpConfigurationError, readDemoScenario, type ApplicationProvider, type HttpApplication } from "./application";
 import { authorizationRequest } from "./authorization";
 import { externalId, FILTER_KEYS, filters, HttpInputError, mode, pagination, parameters, syncBody, uuid } from "./validation";
@@ -34,11 +34,17 @@ const UPSTREAM: readonly ErrorCode[] = [
   "permission_denied", "rate_limited", "transient_upstream", "page_token_invalid", "invalid_payload",
   "request_timeout", "request_cancelled", "transport_error", "identity_conflict", "identity_anomaly",
 ];
+function jobCoverage(app: HttpApplication, targetId: string, job: DemoJobRecord): CoverageDto {
+  if (job.coverage) return job.coverage;
+  // The target snapshot's coverage may belong to a successor; pin runs/errors to this job.
+  const snapshot = app.readSnapshot(targetId);
+  return demoCoverage(snapshot.store, targetId, job.config, job.finishedAt ?? new Date().toISOString(), job);
+}
 function jobResponse(
   app: HttpApplication, targetId: string, job: DemoJobRecord, post: boolean,
   unexpected: (extra: object) => Response,
 ): Response {
-  const coverage: CoverageDto = job.coverage ?? app.readSnapshot(targetId).coverage;
+  const coverage = jobCoverage(app, targetId, job);
   const body = { ...tags("demo"), data: jobData(job), coverage };
   if (post && job.status === "failed") {
     const code = job.errors.find((error) => UPSTREAM.includes(error.code))?.code ?? "unexpected_internal";
@@ -125,7 +131,7 @@ export function createHttpHandlers(dependencies: HttpDependencies = {}) {
         if (result.kind === "finished") return jobResponse(app, target.id, result.job, true, unexpected);
         const job = app.readJob(result.jobId);
         return fail(503, result.kind, {
-          jobId: result.jobId, ...(job ? { data: jobData(job), coverage: job.coverage ?? app.readSnapshot(target.id).coverage } : {}),
+          jobId: result.jobId, ...(job ? { data: jobData(job), coverage: jobCoverage(app, target.id, job) } : {}),
         });
       }
       if (surface === "job") {
