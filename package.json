@@ -12,7 +12,8 @@
     "typecheck": "NEXT_TELEMETRY_DISABLED=1 next typegen && tsc --noEmit",
     "test": "node --conditions=react-server --test src/lib/contracts/contracts.test.mjs src/lib/runtime/runtime.test.mjs src/lib/store/store.test.mjs",
     "test:runtime": "node --conditions=react-server --test src/lib/runtime/runtime.test.mjs",
-    "test:postgres": "node --test --test-concurrency=1 src/lib/db/postgres.test.mjs"
+    "test:postgres": "node --test --test-concurrency=1 src/lib/db/postgres.test.mjs",
+    "test:postgres:safety": "node --test src/lib/db/testing/postgres-cluster.test.mjs"
   },
   "dependencies": {
     "next": "16.4.5",
