@@ -127,7 +127,7 @@ export class DemoStreamCollector {
       const rootExternalId = stream.includes(":") ? stream.slice(stream.indexOf(":") + 1) : null;
       const root = store.snapshot().posts.find((post) => post.externalId === rootExternalId);
       if (stream.startsWith("replies:") && !root?.conversationId) return outcome("missing_conversation_id");
-      if (stream.startsWith("quotes:") && !store.snapshot().links.some((link) =>
+      if (rootExternalId !== null && !store.snapshot().links.some((link) =>
         link.targetId === targetId && link.postExternalId === rootExternalId && link.relations.length > 0)) {
         return outcome("invalid_input");
       }

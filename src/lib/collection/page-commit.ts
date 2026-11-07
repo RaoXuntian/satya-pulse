@@ -95,6 +95,8 @@ export function buildPagePlan(input: {
   }
   const root = input.rootExternalId === null ? null : ancestry.get(input.rootExternalId);
   if (stream !== "authored_timeline" && stream !== "mentions" && !root) throw new Error("invalid_input");
+  if (root && !snapshot.links.some((link) => link.targetId === target.id &&
+      link.postExternalId === root.externalId && link.relations.length > 0)) throw new Error("invalid_input");
   for (const candidate of page.posts) {
     if (isPureRepost(candidate)) continue;
     if (stream === "authored_timeline" || stream === "mentions") {
@@ -109,7 +111,7 @@ export function buildPagePlan(input: {
       });
       rootEnrollments.push({ targetId: target.id, rootExternalId: candidate.externalId });
     } else if (stream.startsWith("quotes:")) {
-      const edge = classifyRootQuote(candidate, target.id, root!.externalId,
+      const edge = classifyRootQuote(ancestry.get(candidate.externalId)!, target.id, root!.externalId,
         snapshot.links.map((link) => ({
           ...link, relations: link.relations as ["authored" | "mention", ...("authored" | "mention")[]],
           discoveredVia: "lookup" as const,
@@ -197,6 +199,7 @@ export function commitDemoPage(
 export async function readPostgresCheckpoint(
   tx: PostgresLeaseTransaction, targetId: string, stream: StreamKey,
 ): Promise<StreamCheckpoint | null> {
+  await tx.query("SELECT pg_advisory_xact_lock(0, hashtext('satya-pulse:endpoint-repair'))");
   const result = await tx.query<{
     cursor_kind: StreamCheckpoint["cursorKind"]; completed_through: StreamCheckpoint["completedThrough"];
     open_window: StreamCheckpoint["openWindow"]; stream_status: StreamCheckpoint["status"];
@@ -218,7 +221,7 @@ export async function commitPostgresPage(
     await tx.query(
       `INSERT INTO revisit_roots
        (watch_target_id,root_external_id,enrolled_at,expires_at,due_at,status,last_attempt_seq)
-       VALUES ($1,$2,$3::timestamptz,$3::timestamptz+interval '14 days',$3,'active',
+       VALUES ($1,$2,$3::timestamptz,$3::timestamptz+interval '336 hours',$3,'active',
          (SELECT revisit_attempt_sequence FROM sync_lease WHERE singleton))
        ON CONFLICT (watch_target_id,root_external_id) DO UPDATE SET
          enrolled_at=EXCLUDED.enrolled_at, expires_at=EXCLUDED.expires_at,due_at=EXCLUDED.due_at,
