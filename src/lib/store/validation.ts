@@ -1,11 +1,20 @@
 import type { Boundary, StreamCheckpoint } from "../contracts";
 
+function isCanonicalExternalId(value: unknown): value is string {
+  // JavaScript's $ can match before a final line break; require the entire match.
+  return typeof value === "string" && /^(0|[1-9][0-9]*)$/.exec(value)?.[0] === value;
+}
+
+export function validateExternalId(value: unknown): asserts value is string {
+  if (!isCanonicalExternalId(value)) throw new Error("invalid_external_id");
+}
+
 export function validateCheckpoint(checkpoint: StreamCheckpoint): void {
   const validBoundary = (boundary: Boundary | null | undefined): boolean =>
     !!boundary && boundary.kind === checkpoint.cursorKind &&
     (boundary.value === null || (typeof boundary.value === "string" &&
       (boundary.kind === "snowflake"
-        ? /^(0|[1-9][0-9]*)$/.test(boundary.value)
+        ? isCanonicalExternalId(boundary.value)
         : Number.isFinite(Date.parse(boundary.value)))));
   const window = checkpoint.openWindow;
   if (
