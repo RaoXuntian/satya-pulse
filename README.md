@@ -2,12 +2,16 @@
 
 Satya-first public-conversation monitor: a planned Next.js dashboard for X authored posts, mentions, scoped replies/quotes, and heuristic text sentiment and themes.
 
-## Application bootstrap (ST-02)
+## Application and dashboard (ST-02 / ST-16)
 
-The Next.js App Router application currently exposes only `/` and `GET /api/status`.
-It starts in **Demo / Sample Data** mode with an empty, isolated synthetic store.
-There are no loaded post/target fixtures, real database connections, X requests,
-sync jobs, or product dashboards.
+The Next.js App Router exposes Overview (`/`), Feed (`/feed`), Post Detail
+(`/posts/[externalId]`), Targets (`/targets`), and `GET /api/status`.
+It starts in **Demo / Sample Data** mode with an empty, isolated synthetic runtime.
+The four dashboard pages consume the planned product APIs; they do **not** substitute
+static fixtures when a route is missing. On this ST-16 revision, ST-15 routes are
+not yet present, so the real pages show an explicit API-unavailable state.
+Successful UI states are exercised with browser-intercepted synthetic DTOs in
+`tests/ui/`, never with X requests or real post bodies. This is not ST-17 integration.
 
 Use Node.js 20.9+ and npm in a POSIX shell:
 
@@ -23,11 +27,34 @@ npm run build
 npm start            # production server after build
 ```
 
-The framework scripts disable Next.js telemetry. They do not download remote
-fonts. Tests use the existing `node:test` convention and compile into disposable
+The framework scripts disable Next.js telemetry. IBM Plex Sans/Mono are bundled
+locally from the locked Fontsource packages; builds and browser font loads do not
+contact a font CDN. The dashboard uses Tailwind and local shadcn/ui-style primitives
+with Radix Slot. Backend tests use `node:test` and compile into disposable
 repository-local `.test-build/` directories. The `react-server` condition lets the
 Node test process load `server-only` modules; it is not a client-side bypass.
 `tsconfig.contracts.json` keeps the contract test compiler independent of app files.
+
+### Synthetic browser harness
+
+After a production build, run the deterministic Chromium scenarios:
+
+```sh
+mkdir -p .test-build/tmp
+export TMPDIR="$PWD/.test-build/tmp"
+export PLAYWRIGHT_BROWSERS_PATH="$PWD/.test-build/browsers"
+npx playwright install chromium  # once, if the browser is missing
+npm run test:ui
+```
+
+The harness owns local ports 3176 (Demo) and 3177 (Live), starts production servers,
+and stops them afterward. Tests cover URL filters, opaque cursor navigation,
+loading/error/genuine-empty/not-run, withheld content, unknown identity, missing
+parents, depth limits, manual sync/job recovery, local fonts, keyboard navigation,
+mobile layouts, and fail-closed Live. Fixtures are precomputed shared DTOs, not a
+second classification/statistics engine. Mock success is not evidence that the
+real HTTP/query/sync integration works. See `docs/st16-handoff.md` for consumer
+contracts and remaining integration work.
 
 ### Server-only mode boundary
 
@@ -47,8 +74,8 @@ curl -i 'http://localhost:3001/api/status?mode=demo'
 Copy `.env.example` to `.env.local` if desired, or inject the selector into the
 server process. Mode is evaluated at request time, not frozen during the build.
 Changing an injected process environment normally requires restarting the server,
-not rebuilding the app. Both routes are dynamic; the status endpoint sends
-`Cache-Control: no-store`. The home page shows a persistent mode/error banner;
+not rebuilding the app. The pages and status route are dynamic; the status endpoint
+sends `Cache-Control: no-store`. Every page shows a sticky mode banner;
 the status endpoint is the non-2xx machine-readable proof, not a readiness promise
 for Live or a product API.
 
@@ -83,14 +110,14 @@ implementation and evidence gates in `Plan.md` and `Design.md`, including
 read/send authorization, endpoint capability and retention/deletion policy.
 No real data or external X calls are authorized by this scaffold.
 
-Tailwind, shadcn/ui, IBM Plex fonts and dashboard styling are intentionally deferred
-to ST-16; none is needed for this status-only page. ST-03 fixtures, ST-04 repositories/
-migrations, analysis, leases, synchronization and product routes remain separate tasks.
+The UI never imports the fixture harness, calls X, computes feedback membership,
+or enables another target. The server runtime still fails closed for Live; ST-15
+product routes and ST-17 integrated verification remain separate work.
 
 ## Current documentation
 
-The owner accepted the R5 plan on 2026-11-06. The repository contains frozen ST-01
-contracts and the ST-02 bootstrap, not a completed application.
+The owner accepted the R5 plan on 2026-11-06. The repository contains incremental
+implementation work, not a completed or externally approved application.
 
 | Document | Purpose |
 |---|---|

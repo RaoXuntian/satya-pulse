@@ -1,0 +1,295 @@
+import { expect, test, type Page, type Route } from "@playwright/test";
+import {
+  completeCoverage, detail, emptyOverview, feed, notRunCoverage, observation,
+  overview, partialCoverage, rootId, sample, sync, targetId, targets,
+} from "./fixtures";
+
+async function reply(route: Route, body: unknown, status = 200) {
+  await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+}
+
+async function mockApi(page: Page) {
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/targets") return reply(route, targets);
+    if (url.pathname === "/api/overview") return reply(route, overview);
+    if (url.pathname === "/api/posts") return reply(route, feed);
+    if (url.pathname.startsWith("/api/posts/")) return reply(route, detail);
+    if (url.pathname.startsWith("/api/sync")) return reply(route, sync);
+    return route.continue();
+  });
+}
+
+test("overview displays shared aggregates, separate identity and accessible chart", async ({ page }) => {
+  await mockApi(page);
+  const external: string[] = [];
+  page.on("request", (request) => { if (!request.url().startsWith("http://127.0.0.1:3176")) external.push(request.url()); });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "The conversation, in context." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Confirmed feedback", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Unknown author identity", exact: true })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Daily confirmed feedback volume" })).toBeVisible();
+  await page.getByText("View chart data as a table").click();
+  await expect(page.getByRole("table", { name: "Daily confirmed feedback, UTC" })).toBeVisible();
+  await expect(page.getByText("55.6")).toBeVisible();
+  await expect(page.getByText("Analysis integrity issue:", { exact: false })).toBeVisible();
+  await expect(page.getByText("Sample Data", { exact: true }).first()).toBeVisible();
+  await page.getByRole("link", { name: "View unknown author identity" }).click();
+  await expect(page).toHaveURL(/filter=unknown_identity/);
+  await expect(page).toHaveURL(new RegExp(`targetId=${targetId}`));
+  expect(external).toEqual([]);
+});
+
+test("URL filters reach API and reset cursor; bounded next page retains filters", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/feed");
+  await page.getByRole("combobox", { name: "Show", exact: true }).selectOption("unknown_identity");
+  await page.getByRole("combobox", { name: "Relation", exact: true }).selectOption("replied_to");
+  await page.getByRole("combobox", { name: "Text emotion", exact: true }).selectOption("uncertain");
+  await page.getByLabel("Theme", { exact: true }).fill("developer tools");
+  await page.getByLabel("From · UTC").fill("2026-11-01");
+  await page.getByLabel("Through · UTC").fill("2026-11-06");
+  await page.getByLabel("Search observations").fill("synthetic & accessible");
+  const request = page.waitForRequest((req) => req.url().includes("/api/posts?") && req.url().includes("filter=unknown_identity"));
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  const query = new URL((await request).url()).searchParams;
+  expect(Object.fromEntries(query)).toMatchObject({
+    mode: "demo", targetId, pageSize: "20", filter: "unknown_identity", relation: "replied_to",
+    sentiment: "uncertain", theme: "developer tools", from: "2026-11-01", through: "2026-11-06", search: "synthetic & accessible",
+  });
+  await page.getByRole("link", { name: "Next page", exact: true }).click();
+  await expect(page).toHaveURL(/cursor=synthetic-next-cursor/);
+  await expect(page.getByLabel("Theme", { exact: true })).toHaveValue("developer tools");
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(page).not.toHaveURL(/cursor=/);
+  await page.reload();
+  await expect(page.getByRole("combobox", { name: "Show", exact: true })).toHaveValue("unknown_identity");
+  await page.getByRole("link", { name: "Reset filters" }).click();
+  await expect(page).not.toHaveURL(/filter=/);
+});
+
+test("detail suppresses unavailable text and exposes keyboard-accessible structural gaps", async ({ page }) => {
+  await mockApi(page);
+  await page.goto(`/posts/${rootId}`);
+  await expect(page.getByRole("heading", { name: "Collected in-focal relationships" })).toBeVisible();
+  await expect(page.getByText("1 observed").first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Platform-reported metrics" })).toBeVisible();
+  await expect(page.getByText("SYNTHETIC_WITHHELD_BODY_MUST_NEVER_RENDER")).toHaveCount(0);
+  await expect(page.getByText("Content unavailable", { exact: true })).toBeVisible();
+  const gap = page.getByRole("note").filter({ hasText: "Missing parent · unresolved" });
+  await gap.focus();
+  await expect(gap).toBeFocused();
+  await expect(gap).toContainText("900000099");
+  await expect(page.getByText("Depth cap reached", { exact: true })).toBeVisible();
+  await expect(page.getByText("Identity unresolved · not confirmed feedback", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Next page", exact: true }).click();
+  await expect(page).toHaveURL(/cursor=synthetic-thread-cursor/);
+  await page.getByRole("link", { name: "First page", exact: true }).click();
+  await expect(page).not.toHaveURL(/cursor=/);
+});
+
+test("targets permits only configured Satya and keeps future controls disabled", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/targets");
+  await expect(page.getByText("Enabled", { exact: true })).toBeVisible();
+  const placeholders = page.getByRole("button", { name: /disabled placeholder/ });
+  await expect(placeholders).toHaveCount(2);
+  await expect(placeholders.nth(0)).toBeDisabled();
+  await expect(placeholders.nth(1)).toBeDisabled();
+  await page.getByRole("link", { name: "Open overview" }).click();
+  await expect(page).toHaveURL(new RegExp(`targetId=${targetId}`));
+});
+
+test("loading never shows invented zeros and resolves to explicit error", async ({ page }) => {
+  await mockApi(page);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/overview?**", async (route) => {
+    await gate;
+    await reply(route, { mode: "demo", usedSampleData: true, error: { code: "database_unavailable" } }, 503);
+  });
+  await page.goto("/");
+  await expect(page.getByRole("status", { name: "" }).filter({ hasText: "Loading the latest snapshot" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Confirmed feedback", exact: true })).toHaveCount(0);
+  release();
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("This is not an empty result.");
+  await expect(page.getByRole("button", { name: "Retry read" })).toBeVisible();
+  await page.route("**/api/overview?**", (route) => reply(route, overview));
+  await page.getByRole("button", { name: "Retry read" }).click();
+  await expect(page.getByRole("heading", { name: "Conversation volume" })).toBeVisible();
+});
+
+test("genuine empty and no scorable samples are distinct from not-run", async ({ page }) => {
+  await mockApi(page);
+  await page.route("**/api/overview?**", (route) => reply(route, emptyOverview));
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "No feedback in this interval", exact: true })).toBeVisible();
+  await expect(page.getByText("No scorable samples", { exact: true })).toBeVisible();
+  await expect(page.getByText("0%", { exact: true })).toHaveCount(0);
+  await page.route("**/api/overview?**", (route) => reply(route, { ...emptyOverview, coverage: notRunCoverage }));
+  await page.getByRole("button", { name: "Refresh snapshot" }).click();
+  await expect(page.getByRole("heading", { name: "Daily volume is not established", exact: true })).toBeVisible();
+  await expect(page.getByText("No stream coverage reported. Not run is not zero replies.", { exact: true })).toBeVisible();
+});
+
+test("empty Feed is genuine only after a successful complete bounded read", async ({ page }) => {
+  await mockApi(page);
+  await page.route("**/api/posts?**", (route) => reply(route, sample({ targetId, posts: [], unknownIdentityCount: 0 })));
+  await page.goto("/feed");
+  await expect(page.getByRole("heading", { name: "No matching observations", exact: true })).toBeVisible();
+  await page.route("**/api/posts?**", (route) => reply(route, sample({ targetId, posts: [], unknownIdentityCount: 0 }, notRunCoverage)));
+  await page.getByRole("button", { name: "Refresh snapshot" }).click();
+  await expect(page.getByRole("heading", { name: "No observations available yet", exact: true })).toBeVisible();
+});
+
+for (const reason of ["not_run", "permission_denied", "pending_ancestor", "missing_conversation_id"] as const) {
+  test(`${reason} never renders zero collected replies`, async ({ page }) => {
+    await mockApi(page);
+    const coverage = reason === "not_run" ? notRunCoverage : {
+      ...partialCoverage,
+      streams: completeCoverage.streams.map((stream) => ({ ...stream, status: "failed" as const, reasons: [{ code: reason }], collectedCount: 0 })),
+    };
+    await page.route(`**/api/posts/${rootId}?**`, (route) => reply(route, sample({ ...detail.data, thread: [], collectedReplyCount: 0, collectedQuoteCount: 0 }, coverage)));
+    await page.goto(`/posts/${rootId}`);
+    await expect(page.getByText("Not established", { exact: true })).toHaveCount(2);
+    await expect(page.getByText("0 collected", { exact: true })).toHaveCount(0);
+  });
+}
+
+test("manual sync sends only mode and target; status read never starts sync", async ({ page }) => {
+  await mockApi(page);
+  const posts: string[] = [];
+  page.on("request", (request) => { if (request.method() === "POST") posts.push(request.url()); });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Confirmed feedback", exact: true })).toBeVisible();
+  expect(posts).toHaveLength(0);
+  const syncRequest = page.waitForRequest((request) => request.url().endsWith("/api/sync") && request.method() === "POST");
+  await page.getByRole("button", { name: "Sync now", exact: true }).click();
+  expect((await syncRequest).postDataJSON()).toEqual({ mode: "demo", targetId });
+  await expect(page.getByText("Job partial", { exact: true })).toBeVisible();
+  await expect(page.getByText("A succeeded job is not full coverage.", { exact: false }).first()).toBeVisible();
+  await page.getByRole("button", { name: "Check job status" }).click();
+  await expect(page.getByLabel("Persisted job ID")).toHaveValue("synthetic-job-001");
+  expect(posts).toHaveLength(1);
+});
+
+test("lease conflict retains persisted job ID and succeeded never claims full coverage", async ({ page }) => {
+  await mockApi(page);
+  await page.route("**/api/sync", (route) => reply(route, { mode: "demo", usedSampleData: true, jobId: "synthetic-existing", leaseExpiresAt: "2026-11-06T12:01:00Z", error: { code: "active_lease" } }, 409));
+  await page.route("**/api/sync/synthetic-existing?**", (route) => reply(route, sample({ jobId: "synthetic-existing", status: "succeeded" }, completeCoverage)));
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Sync now", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "Sync now", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Sync status", exact: true }).getByRole("alert")).toContainText("no second sync was started");
+  await expect(page.getByLabel("Persisted job ID")).toHaveValue("synthetic-existing");
+  await page.getByRole("button", { name: "Check job status" }).click();
+  await expect(page.getByText("Job succeeded", { exact: true })).toBeVisible();
+  await expect(page.getByText("A succeeded job is not full coverage.", { exact: false }).first()).toBeVisible();
+});
+
+test("in-flight sync is disabled and upstream failure keeps a recoverable job ID", async ({ page }) => {
+  await mockApi(page);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let requests = 0;
+  await page.route("**/api/sync", async (route) => {
+    requests++;
+    await gate;
+    await reply(route, { mode: "demo", usedSampleData: true, jobId: "synthetic-failed", error: { code: "transient_upstream" } }, 502);
+  });
+  await page.route("**/api/sync/synthetic-failed?**", (route) => reply(route, sample({ jobId: "synthetic-failed", status: "failed" }, { ...partialCoverage, jobStatus: "failed" })));
+  await page.goto("/");
+  await page.getByRole("button", { name: "Sync now", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Syncing…", exact: true })).toBeDisabled();
+  await expect(page.getByText("Completion is not yet confirmed.", { exact: false })).toBeVisible();
+  release();
+  await expect(page.getByLabel("Persisted job ID")).toHaveValue("synthetic-failed");
+  await page.getByRole("button", { name: "Check job status" }).click();
+  await expect(page.getByText("Job failed", { exact: true })).toBeVisible();
+  expect(requests).toBe(1);
+});
+
+test("invalid URL filters are explicit and a different target is never activated", async ({ page }) => {
+  await mockApi(page);
+  const reads: string[] = [];
+  page.on("request", (request) => { if (new URL(request.url()).pathname === "/api/posts") reads.push(request.url()); });
+  for (const query of ["sentiment=made_up", "from=2026-02-31", "from=2026-11-06&through=2026-11-01", "targetId=not-configured"]) {
+    await page.goto(`/feed?${query}`);
+    await expect(page.getByRole("main").getByRole("alert")).toContainText("invalid_input");
+  }
+  expect(reads).toEqual([]);
+});
+
+test("completed empty relationship streams can show bounded collected zero", async ({ page }) => {
+  await mockApi(page);
+  await page.route(`**/api/posts/${rootId}?**`, (route) => reply(route, sample({ ...detail.data, thread: [], scopedEdges: [], collectedReplyCount: 0, collectedQuoteCount: 0 }, completeCoverage)));
+  await page.goto(`/posts/${rootId}`);
+  await expect(page.getByText("0 collected", { exact: true })).toHaveCount(2);
+  await expect(page.getByRole("heading", { name: "No collected thread items", exact: true })).toBeVisible();
+  await expect(page.getByText("This is not a platform-wide absence claim.", { exact: false })).toBeVisible();
+});
+
+test("unwired real route fails explicitly rather than substituting fixtures", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("product API is not connected");
+  await expect(page.getByRole("img", { name: "Daily confirmed feedback volume" })).toHaveCount(0);
+  await expect(page.getByText("Sample Data", { exact: true }).first()).toBeVisible();
+});
+
+test("Live runtime fails closed across all four pages with no API side effects", async ({ page }) => {
+  const requests: string[] = [];
+  page.on("request", (request) => { if (new URL(request.url()).pathname.startsWith("/api/")) requests.push(request.url()); });
+  for (const route of ["/", "/feed", `/posts/${rootId}`, "/targets"]) {
+    await page.goto(`http://127.0.0.1:3177${route}?mode=demo`);
+    await expect(page.getByText("Live unavailable", { exact: true })).toBeVisible();
+    await expect(page.getByRole("main").getByRole("alert")).toContainText("No sample data is substituted.");
+    await expect(page.getByText("Sample Data", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("[Synthetic observation]", { exact: false })).toHaveCount(0);
+  }
+  expect(requests).toEqual([]);
+});
+
+test("mode mismatch, oversized pages and malformed success are withheld", async ({ page }) => {
+  await mockApi(page);
+  for (const response of [
+    { ...feed, mode: "live", usedSampleData: false },
+    { ...feed, data: { ...feed.data, posts: Array.from({ length: 21 }, (_, index) => observation({ id: `too-many-${index}` })) } },
+    { mode: "demo", usedSampleData: true, data: {} },
+  ]) {
+    await page.route("**/api/posts?**", (route) => reply(route, response));
+    await page.goto("/feed");
+    await expect(page.getByRole("main").getByRole("alert")).toContainText("shared contract or runtime mode");
+    await expect(page.getByRole("article")).toHaveCount(0);
+  }
+});
+
+test("identity enrichment refresh displays server reclassification without client aggregation", async ({ page }) => {
+  await mockApi(page);
+  await page.route("**/api/posts?**", (route) => reply(route, sample({ targetId, unknownIdentityCount: 1, posts: [observation({ authorIdentity: "unknown", relations: ["mention"] })] })));
+  await page.goto("/feed");
+  await expect(page.getByText("Identity unresolved · not confirmed feedback", { exact: true })).toBeVisible();
+  await page.route("**/api/posts?**", (route) => reply(route, sample({ targetId, unknownIdentityCount: 0, posts: [observation({ authorIdentity: "other", relations: ["mention"] })] })));
+  await page.getByRole("button", { name: "Refresh snapshot" }).click();
+  await expect(page.getByRole("heading", { name: "Other author", exact: true })).toBeVisible();
+  await expect(page.getByText("Identity unresolved · not confirmed feedback", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("article")).toHaveCount(1);
+});
+
+test("keyboard skip link, mobile layouts and local fonts remain usable", async ({ page }) => {
+  await mockApi(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "Skip to content" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#main-content")).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Conversation volume" })).toBeVisible();
+  const font = await page.evaluate(async () => { await document.fonts.ready; return { loaded: document.fonts.check('400 14px "IBM Plex Sans"'), width: document.documentElement.scrollWidth, viewport: innerWidth }; });
+  expect(font.loaded).toBe(true);
+  expect(font.width).toBeLessThanOrEqual(font.viewport);
+  for (const path of ["/feed", `/posts/${rootId}`, "/targets"]) {
+    await page.goto(path);
+    await expect(page.getByText("Sample Data", { exact: true }).first()).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  }
+});

@@ -16,19 +16,30 @@
     "test:analyzer": "node --conditions=react-server --test src/lib/analyze/analyzer.test.mjs",
     "test:runtime": "node --conditions=react-server --test src/lib/runtime/runtime.test.mjs",
     "test:adapter": "node --conditions=react-server --test src/lib/platforms/x/adapter.test.mjs",
+    "test:ui": "playwright test",
     "test:postgres": "node --test --test-concurrency=1 src/lib/db/postgres.test.mjs"
   },
   "dependencies": {
+    "@fontsource/ibm-plex-mono": "^5.2.6",
+    "@fontsource/ibm-plex-sans": "^5.2.8",
+    "@radix-ui/react-slot": "^1.2.3",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^0.468.0",
     "next": "16.4.5",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "server-only": "0.0.1"
+    "server-only": "0.0.1",
+    "tailwind-merge": "^3.3.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.56.1",
+    "@tailwindcss/postcss": "^4.1.17",
     "@types/node": "24.19.2",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "typescript": "5.9.3",
+    "tailwindcss": "^4.1.17",
     "pg": "8.16.3"
   }
 }
