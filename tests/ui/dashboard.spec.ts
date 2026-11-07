@@ -293,3 +293,149 @@ test("keyboard skip link, mobile layouts and local fonts remain usable", async (
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }
 });
+
+function feedWithPost(overrides: Record<string, unknown>) {
+  return { ...feed, data: { ...feed.data, posts: [{ ...feed.data.posts[0], ...overrides }] } };
+}
+
+for (const scenario of [
+  {
+    name: "coverage stream status", path: "/feed", endpoint: "**/api/posts?**",
+    response: { ...feed, coverage: { ...feed.coverage, streams: [{ ...completeCoverage.streams[0], status: ["complete"] }] } },
+  },
+  {
+    name: "coverage job status", path: "/feed", endpoint: "**/api/posts?**",
+    response: { ...feed, coverage: { ...feed.coverage, jobStatus: ["succeeded"] } },
+  },
+  {
+    name: "post author identity", path: "/feed", endpoint: "**/api/posts?**",
+    response: feedWithPost({ authorIdentity: ["target"] }),
+  },
+  {
+    name: "post availability", path: "/feed", endpoint: "**/api/posts?**",
+    response: feedWithPost({ availability: ["available"] }),
+  },
+  {
+    name: "post reference type", path: "/feed", endpoint: "**/api/posts?**",
+    response: feedWithPost({ references: [{ type: ["replied_to"], externalId: rootId }] }),
+  },
+  {
+    name: "post attribution", path: "/feed", endpoint: "**/api/posts?**",
+    response: feedWithPost({ attribution: ["in_focal"] }),
+  },
+  {
+    name: "analysis sentiment", path: "/feed", endpoint: "**/api/posts?**",
+    response: feedWithPost({ effectiveAnalysis: { ...feed.data.posts[0].effectiveAnalysis, sentiment: ["positive"] } }),
+  },
+  {
+    name: "analysis validity", path: "/feed", endpoint: "**/api/posts?**",
+    response: feedWithPost({ effectiveAnalysis: { ...feed.data.posts[0].effectiveAnalysis, validity: ["ok"] } }),
+  },
+  {
+    name: "detail edge type", path: `/posts/${rootId}`, endpoint: `**/api/posts/${rootId}?**`,
+    response: { ...detail, data: { ...detail.data, scopedEdges: [{ ...detail.data.scopedEdges[0], type: ["replied_to"] }] } },
+  },
+  {
+    name: "detail edge attribution", path: `/posts/${rootId}`, endpoint: `**/api/posts/${rootId}?**`,
+    response: { ...detail, data: { ...detail.data, scopedEdges: [{ ...detail.data.scopedEdges[0], attribution: ["in_focal"] }] } },
+  },
+]) {
+  test(`review enum guard rejects array-valued ${scenario.name}`, async ({ page }) => {
+    await mockApi(page);
+    await page.route(scenario.endpoint, (route) => reply(route, scenario.response));
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(scenario.path);
+    await expect(page.getByRole("main").getByRole("alert")).toContainText("invalid_response");
+    await expect(page.getByRole("article")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+}
+
+test("review enum guard rejects array-valued sync status", async ({ page }) => {
+  await mockApi(page);
+  await page.route("**/api/sync", (route) => reply(route, {
+    ...sync, data: { ...sync.data, status: ["partial"] },
+    coverage: { ...sync.coverage, jobStatus: undefined },
+  }));
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/");
+  await page.getByRole("button", { name: "Sync now", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Sync status", exact: true }).getByRole("alert")).toContainText("invalid_response");
+  await expect(page.getByText("Job partial", { exact: true })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+for (const field of ["windowId", "lowerBound", "completedThrough"] as const) {
+  test(`review coverage guard validates required nullable ${field}`, async ({ page }) => {
+    await mockApi(page);
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const malformed = field === "windowId"
+      ? [undefined, {}, [], 0]
+      : [
+        undefined, {}, [], "not-a-boundary",
+        { kind: "time" },
+        { kind: ["time"], value: null },
+        { kind: "unsupported", value: null },
+        { kind: "time", value: {} },
+        { kind: "snowflake", value: ["900000001"] },
+      ];
+    for (const value of malformed) {
+      await test.step(value === undefined ? "missing required field" : JSON.stringify(value), async () => {
+        await page.route("**/api/posts?**", (route) => reply(route, {
+          ...feed, coverage: { ...feed.coverage, streams: [{ ...completeCoverage.streams[0], [field]: value }] },
+        }));
+        await page.goto("/feed");
+        await expect(page.getByRole("main").getByRole("alert")).toContainText("invalid_response");
+        await expect(page.getByRole("article")).toHaveCount(0);
+        expect(errors).toEqual([]);
+      });
+    }
+  });
+}
+
+test("review coverage guard still permits null and valid boundary fields", async ({ page }) => {
+  await mockApi(page);
+  await page.route("**/api/posts?**", (route) => reply(route, {
+    ...feed, coverage: {
+      ...completeCoverage,
+      streams: [
+        { ...completeCoverage.streams[0], windowId: null, lowerBound: null, completedThrough: null },
+        { ...completeCoverage.streams[1], lowerBound: { kind: "time", value: null }, completedThrough: { kind: "snowflake", value: "900000001" } },
+      ],
+    },
+  }));
+  await page.goto("/feed");
+  await expect(page.getByRole("article")).toHaveCount(feed.data.posts.length);
+  await page.getByText("Collection & coverage", { exact: true }).click();
+  await expect(page.getByText("authored_timeline · window not reported", { exact: false })).toBeVisible();
+  await expect(page.getByText("mentions · window synthetic-window-1 · lower unknown → completed 900000001", { exact: false })).toBeVisible();
+});
+
+for (const path of ["/feed", "/"] as const) {
+  test(`review literal all survives ${path === "/feed" ? "Feed theme/search" : "Overview search"} filters`, async ({ page }) => {
+    await mockApi(page);
+    await page.goto(path === "/feed" ? "/feed?filter=feedback&cursor=synthetic-old-cursor" : "/");
+    if (path === "/feed") {
+      await page.getByRole("combobox", { name: "Show", exact: true }).selectOption("all");
+      await page.getByLabel("Theme", { exact: true }).fill("all");
+    }
+    await page.getByLabel("Search observations").fill("all");
+    const request = page.waitForRequest((req) => new URL(req.url()).pathname === (path === "/feed" ? "/api/posts" : "/api/overview"));
+    await page.getByRole("button", { name: "Apply", exact: true }).click();
+    const query = new URL((await request).url()).searchParams;
+    expect(query.get("search")).toBe("all");
+    expect(query.has("filter")).toBe(false);
+    expect(query.has("cursor")).toBe(false);
+    expect(new URL(page.url()).searchParams.get("search")).toBe("all");
+    if (path === "/feed") {
+      expect(query.get("theme")).toBe("all");
+      expect(new URL(page.url()).searchParams.get("theme")).toBe("all");
+    }
+    await page.reload();
+    await expect(page.getByLabel("Search observations")).toHaveValue("all");
+    if (path === "/feed") await expect(page.getByLabel("Theme", { exact: true })).toHaveValue("all");
+  });
+}

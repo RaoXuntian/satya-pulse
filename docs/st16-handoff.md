@@ -139,3 +139,37 @@ completeness and deletion detection remain visibly unverified.
 Keep the original ST-16 branch for ST-15/ST-17 integration follow-up. Parent owns
 the ST-16 draft PR and review request; this task creates no PR, merges no main
 branch, deploys nothing and changes no repository/environment settings.
+
+## PR 18 review follow-up — 2026-11-07
+
+Read the complete Copilot review `5812760631` (including its summary and all
+three inline comments) against input `fb21b15a989bc308557bf124739d8963c3f1dddf`.
+All fixes stay on the original ST-16 branch and existing draft PR.
+
+| Comment | Fix | Browser regression |
+|---|---|---|
+| `4502091391` | Replace coercing enum checks with actual-string membership checks throughout coverage, posts/references/analysis, detail edges, and sync jobs. | Eleven cases reject array-valued enums as `invalid_response`, with no uncaught page errors or rendered observations/job success. |
+| `4502091409` | Validate required nullable `windowId`, `lowerBound`, and `completedThrough`; boundaries require a real `snowflake`/`time` string kind and nullable string value. | Missing fields, objects, arrays, invalid kinds and invalid nested values are rejected. Valid nulls and valid boundary records remain accepted and renderable. |
+| `4502091420` | Drop the `all` sentinel only for the membership `filter` key. | Feed preserves literal theme/search `all`; Overview preserves search `all`; URL, outgoing API query, reload, filter reset and cursor reset semantics are checked. |
+
+This follow-up changed only `components/dashboard/api.ts`, `filters.tsx`,
+`tests/ui/dashboard.spec.ts`, and this handoff. No new dependencies, shared
+contract changes, core-module changes, API implementation changes, branch merge,
+real-data requests, deployments or new PRs.
+
+Verification commands for this round:
+
+- One targeted pre-fix browser run: **3 failed / 0 passed**, reproducing one
+  regression for each review finding against the previous production build.
+- One `npm run typecheck`: **passed**.
+- One `npm run build`: **passed**.
+- One `npm run test:ui`: **38 passed / 0 failed** (39.0 s, Chromium, two workers),
+  comprising the original 21 scenarios and 17 review-regression scenarios.
+  Boundary scenarios additionally exercise 22 malformed-field subcases.
+- `git diff --check`: **passed**. No installation or backend-suite rerun needed.
+
+Shared `TargetsData` / `TargetDto` are reported available on ST-13 at `82565ca`;
+this UI-only follow-up deliberately does not merge that branch. Replace the
+temporary target projections during final shared integration, as coordinated.
+The prior ST-15/ST-17 integration limitations remain unchanged. After pushing,
+request another Copilot review on the existing draft PR; do not create a new PR.
