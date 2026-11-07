@@ -79,6 +79,13 @@ Result: **0/1**, missing accessible Theme combobox, retained in the session
 `st20-theme-red.log`. The correction and final green results follow on the
 original implementation branches and the final integrated head.
 
+Docker locality fix source: `cb99245390a765f5312a46c0be0b672e701eaf65`
+(original ST04 branch). Parent integration `d6f2e71` independently ran
+`npm run test:postgres:safety`: **12/12 fake-CLI guard tests**, and
+`npm run test:postgres`: **100/100 real PostgreSQL integration tests**.
+The guard suite is a separate required verification stage, not inflated PG
+integration evidence. Package merging retained every existing test command.
+
 ## Gates and audit
 
 Demo acceptance is distinct from Q2 quality, E1/E2 X capabilities/window, E4

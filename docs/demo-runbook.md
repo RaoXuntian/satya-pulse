@@ -110,7 +110,6 @@ rename partial as success to make a demonstration look complete.
 ## Complete repeatable verification
 
 ```sh
-docker info  # local disposable-test daemon must be available
 mkdir -p .test-build/tmp
 export TMPDIR="$PWD/.test-build/tmp"
 export PLAYWRIGHT_BROWSERS_PATH="$PWD/.test-build/browsers"
@@ -119,7 +118,7 @@ npm run verify:demo
 ```
 
 The single runner now includes typecheck, unit, cross-module/process/registry,
-quality-harness and offline-evidence tests; one production build; actual HTTP;
+quality-harness, offline-evidence and Docker-locality guard tests; one production build; actual HTTP;
 real PostgreSQL; 60 inherited browser cases; and 14 additional actual-API browser
 cases. It requires the complete executed A01-A63 join, not just a static list.
 No skip, retry, flaky success or reduced suite is accepted.
@@ -141,6 +140,12 @@ migrations 001-004 there only. They exercise constraints, rollback, idempotency,
 concurrency, real backend termination and worker SIGKILL. They never use an
 ambient `DATABASE_URL` or an existing business database. Container/volume and
 owned server cleanup are bounded and checked. Do not point them at production.
+The harness resolves the effective Docker context from local metadata **before**
+contacting a daemon, rejects non-Unix endpoints and pins all commands/cleanup
+to the validated endpoint. `DOCKER_CONTEXT` can override `DOCKER_HOST`; merely
+setting a Unix host does not make an explicitly selected remote context safe.
+The 12 fake-CLI locality regressions are counted separately from the 100 real
+PostgreSQL integration cases.
 
 There was no independent repository test CI workflow at handoff; recorded
 checks are executed local commands. GitHub's successful **Copilot review**
@@ -184,7 +189,7 @@ All follow-up work was Copilot-owned. Closed experimental work was not restored.
 | 01 | `120445c` | #6 | Shared contracts already on main; not reimplemented |
 | 02 | `322cf25` | #10 | Mode bootstrap already on main; not reimplemented |
 | 03 | `7494103` | #11 | Demo mapping/architecture accepted; [handoff](st-03-x-mapping.md) |
-| 04 | `80cba8b` | #13 | Real PG persistence/constraints; [handoff](st04-handoff.md) |
+| 04 | `cb99245` | #13 | Real PG persistence/constraints and local Docker isolation; [handoff](st04-handoff.md) |
 | 05 | `37e3132` | #19 | Fenced leases/budgets; [handoff](st05-handoff.md) |
 | 06 | `213fb4e` | #17 | Fixture-only X adapter; [handoff](st-06-handoff.md) |
 | 07 | `2134f93` | #15 | Shared identity/focal classifier; [handoff](st-07-handoff.md) |
