@@ -221,6 +221,7 @@ test("Snapshot indexing reads links, scopes and analyses once, not once per post
         return Reflect.get(target, property, receiver);
       },
     });
+
     const indexed = {
       ...state, analyses: count(state.analyses, "analyses"),
       store: { ...state.store, links: count(state.store.links, "links"), scopes: count(state.store.scopes, "scopes") },
@@ -229,4 +230,11 @@ test("Snapshot indexing reads links, scopes and analyses once, not once per post
     assert.equal(reads.links, state.store.links.length);
     assert.equal(reads.scopes, state.store.scopes.length);
     assert.equal(reads.analyses, state.analyses.length);
+});
+test("Effective analysis DTO excludes persistence keys and hashes", async () => {
+  const { snapshot } = await fixture();
+  const analysis = readFeed(snapshot(), { filter: "positive" }, page).data.posts[0].effectiveAnalysis;
+  assert.deepEqual(Object.keys(analysis).sort(), [
+    "analyzerVersion", "language", "score", "sentiment", "themes", "validity",
+  ]);
 });

@@ -69,8 +69,13 @@ export function classify(snapshot: ReadSnapshot): readonly Classified[] {
     if (scopes.some((scope) => scope.type === "replied_to" && scope.attribution === "in_focal")) relations.push("reply");
     if (scopes.some((scope) => scope.type === "quoted" && scope.attribution === "in_focal")) relations.push("quote");
     const hash = sha256Text(post.text, post.availability);
-    const effectiveAnalysis = hash === null ? null :
+    const storedAnalysis = hash === null ? null :
       analysesByInput.get(JSON.stringify([post.externalId, snapshot.analyzerVersion, hash])) ?? null;
+    const effectiveAnalysis: EffectiveAnalysisDto | null = storedAnalysis === null ? null : {
+      analyzerVersion: storedAnalysis.analyzerVersion, sentiment: storedAnalysis.sentiment,
+      score: storedAnalysis.score, themes: storedAnalysis.themes,
+      language: storedAnalysis.language, validity: storedAnalysis.validity,
+    };
     const attribution = scopes.some((scope) => scope.attribution === "in_focal") ? "in_focal" :
       scopes.some((scope) => scope.attribution === "pending_ancestor") ? "pending_ancestor" :
       scopes.length ? "beyond_depth" : undefined;
