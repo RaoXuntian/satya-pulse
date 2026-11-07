@@ -1,0 +1,137 @@
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { stages } from "../tests/acceptance/commands.mjs";
+import { matrix } from "../tests/acceptance/matrix.mjs";
+import { validateRegistry, verifyEvidence } from "../tests/acceptance/registry.mjs";
+
+const root = process.cwd();
+const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
+const inputSHA = "70be565bc2d09f5dc5811bed27a9176058d734ab";
+git("merge-base", "--is-ancestor", inputSHA, "HEAD");
+mkdirSync(".test-build", { recursive: true });
+const lock = ".test-build/verify-demo.lock";
+const lockFd = openSync(lock, "wx");
+closeSync(lockFd);
+const directory = path.join(".test-build", "acceptance", randomUUID());
+mkdirSync(directory, { recursive: true });
+const runtime = path.resolve(".test-build/runtime");
+mkdirSync(runtime, { recursive: true });
+const files = () => [...new Set(execFileSync("git", ["ls-files", "-co", "--exclude-standard", "-z"],
+  { encoding: "utf8" }).split("\0").filter(Boolean))].sort();
+function hashTree(sourceOnly = true) {
+  const hash = createHash("sha256");
+  for (const file of files()) {
+    if (sourceOnly && (file.endsWith(".md") || file.startsWith("docs/"))) continue;
+    hash.update(`${file}\0`);
+    hash.update(existsSync(file) ? readFileSync(file) : "<deleted>");
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+const sourceTreeHash = hashTree();
+const evidence = {
+  schemaVersion: 1, inputSHA, headSHA: git("rev-parse", "HEAD"), branch: git("branch", "--show-current"),
+  sourceTreeHash, wholeTreeHash: hashTree(false), dirty: git("status", "--porcelain").length > 0,
+  sourceHashDefinition: "SHA256 of sorted nonignored tracked/untracked paths and bytes, excluding Markdown and docs/; build and tests must remain unchanged throughout.",
+  startedAt: new Date().toISOString(), status: "running", stages: [], matrix: [],
+  limitations: [
+    "Synthetic only: no Live/quality/host/X-capability/publication acceptance.",
+    "New real-browser success cases use injected frozen clocks, not measured host performance; explicit deadline case fails.",
+    "Existing 60 UI cases include 57 mocked regressions and 3 actual product UI tests; new matrix uses actual Next APIs without route mocking.",
+    "Real PostgreSQL uses existing UUID-isolated local Docker databases, not ambient DATABASE_URL; no full Live provider exists.",
+    "Demo process restart resets memory. Actual backend termination and worker SIGKILL durability evidence is PostgreSQL only.",
+  ],
+};
+const save = () => {
+  writeFileSync(path.join(directory, "evidence.json"), `${JSON.stringify(evidence, null, 2)}\n`);
+  writeFileSync(".test-build/acceptance/latest.json",
+    `${JSON.stringify({ evidence: `${directory}/evidence.json`, status: evidence.status }, null, 2)}\n`);
+};
+const normalize = (file) => path.isAbsolute(file) ? path.relative(root, file) : file;
+function nodeResult(file) {
+  const events = readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  const summary = events.filter((e) => e.type === "test:summary").at(-1)?.data;
+  if (!summary?.success) throw Error(`Missing successful Node summary: ${file}`);
+  return { counts: summary.counts, tests: events.filter((e) => ["test:pass", "test:fail"].includes(e.type) && e.data.file)
+    .map((e) => ({ file: normalize(e.data.file), name: e.data.name,
+      status: e.type === "test:pass" && !e.data.skip && !e.data.todo ? "passed" : "not_passed" })) };
+}
+function browserResult(file) {
+  const report = JSON.parse(readFileSync(file, "utf8")), tests = [];
+  function walk(suites) {
+    for (const suite of suites) {
+      for (const spec of suite.specs ?? []) for (const test of spec.tests) tests.push({
+        file: normalize(path.resolve(report.config.rootDir, spec.file)), name: spec.title,
+        status: test.status === "expected" && test.expectedStatus === "passed" &&
+          test.results.length === 1 && test.results[0].status === "passed" ? "passed" : "not_passed",
+      });
+      walk(suite.suites ?? []);
+    }
+  }
+  walk(report.suites);
+  const s = report.stats;
+  if (report.errors?.length) throw Error(`Playwright global errors: ${file}`);
+  return { tests, counts: { tests: tests.length, passed: tests.filter((t) => t.status === "passed").length,
+    failed: s.unexpected, skipped: s.skipped, flaky: s.flaky, cancelled: 0, todo: 0 } };
+}
+let active, interrupted = false;
+const interrupt = () => { interrupted = true; active?.kill("SIGTERM"); };
+process.once("SIGINT", interrupt); process.once("SIGTERM", interrupt);
+try {
+  validateRegistry();
+  save();
+  for (const stage of stages) {
+    if (interrupted) throw Error("Verification interrupted; no acceptance.");
+    if (hashTree() !== sourceTreeHash) throw Error("Source tree changed before stage; rerun complete pipeline.");
+    if (evidence.build && readFileSync(".next/BUILD_ID", "utf8").trim() !== evidence.build.buildId) {
+      throw Error("Production build changed during execution; no acceptance.");
+    }
+    console.log(`\n[${stage.id}] ${stage.command}`);
+    const output = path.join(directory, `${stage.id}.${stage.kind === "node" ? "jsonl" : "log"}`);
+    const json = path.join(directory, `${stage.id}.json`);
+    const stdout = openSync(output, "w"), stderr = openSync(path.join(directory, `${stage.id}.stderr.log`), "w");
+    const env = { ...process.env, TMPDIR: runtime, PLAYWRIGHT_BROWSERS_PATH: path.resolve(".test-build/browsers"),
+      NEXT_TELEMETRY_DISABLED: "1", SATYA_PULSE_MODE: "demo" };
+    for (const key of ["DATABASE_URL", "X_BEARER_TOKEN", "NODE_OPTIONS", "SATYA_PULSE_LOCAL_ISOLATION", "SATYA_PULSE_DEMO_SCENARIO"]) delete env[key];
+    if (stage.kind === "browser") env.PLAYWRIGHT_JSON_OUTPUT_NAME = path.resolve(json);
+    const started = Date.now();
+    let exitCode;
+    try {
+      exitCode = await new Promise((resolve, reject) => {
+        active = spawn(stage.executable, stage.args, { cwd: root, env, stdio: ["ignore", stdout, stderr] });
+        active.once("error", reject);
+        active.once("exit", (code, signal) => resolve(signal ? 128 : code));
+      });
+    } finally { closeSync(stdout); closeSync(stderr); active = undefined; }
+    const result = { id: stage.id, command: stage.command, argv: [stage.executable, ...stage.args],
+      exitCode, durationMs: Date.now() - started, sourceTreeHash: hashTree(), output };
+    evidence.stages.push(result);
+    save();
+    if (interrupted || exitCode !== 0) throw Error(`${stage.id} interrupted or exited ${exitCode}; inspect ${output} and ${stage.id}.stderr.log`);
+    Object.assign(result, stage.kind === "node" ? nodeResult(output) : stage.kind === "browser" ? browserResult(json) : {});
+    if (result.sourceTreeHash !== sourceTreeHash) throw Error("Source tree changed during execution; no acceptance.");
+    console.log(result.counts ? `${result.counts.passed}/${result.counts.tests} passed` : "passed");
+    if (stage.id === "build") {
+      evidence.build = { sourceTreeHash, buildId: readFileSync(".next/BUILD_ID", "utf8").trim() };
+    }
+    save();
+  }
+  evidence.matrix = verifyEvidence(matrix, evidence.stages, sourceTreeHash);
+  evidence.status = "passed";
+  evidence.finishedAt = new Date().toISOString();
+  save();
+  console.log(`\n63/63 executed obligations passed. Evidence: ${directory}/evidence.json`);
+} catch (error) {
+  evidence.status = "failed";
+  evidence.failure = error.message;
+  evidence.finishedAt = new Date().toISOString();
+  save();
+  console.error(error.message);
+  console.error(`Incomplete/failed evidence: ${directory}/evidence.json`);
+  process.exitCode = 1;
+} finally {
+  rmSync(lock);
+  process.removeListener("SIGINT", interrupt); process.removeListener("SIGTERM", interrupt);
+}

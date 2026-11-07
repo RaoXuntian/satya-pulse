@@ -11,8 +11,8 @@ The four dashboard pages consume actual target, overview, feed, detail and sync
 routes. They do **not** substitute static fixtures on failures. GET initializes
 the offline seed once but never syncs or analyzes. Only an authorized manual
 POST performs the bounded synthetic job. No X requests or real bodies are used.
-The basic actual HTTP/browser checks supplement the inherited mocked UI suite;
-the complete ST-17 integration matrix remains separate.
+The basic actual HTTP/browser checks supplement the inherited mocked UI suite.
+ST-17 adds the complete executable synthetic acceptance pipeline below.
 
 Use Node.js 20.9+ and npm in a POSIX shell:
 
@@ -104,7 +104,39 @@ second classification/statistics engine. `tests/ui/http.spec.ts` additionally
 loads all four pages and runs/rechecks a job through the actual API, without
 interception. Mock success is not evidence that the
 real HTTP/query/sync integration works. See `docs/st16-handoff.md` for consumer
-contracts and remaining integration work.
+contracts. ST-17's additional browser matrix uses the actual built product APIs,
+runtime, fixture X adapter and UI, without intercepting responses.
+
+### Complete synthetic acceptance (ST-17)
+
+```sh
+npm run verify:demo
+```
+
+Requires the locked npm dependencies, local Docker and worktree-local Chromium.
+If Chromium is missing, install it with the browser command above, then rerun.
+The runner executes typecheck, all unit and cross-module assertions, **one**
+production build, actual HTTP, the existing UUID-isolated real PostgreSQL crash/
+concurrency suites, all inherited UI tests, and the new real-API browser matrix.
+It clears ambient database/token/scenario variables; it never connects to a
+production database or sends X requests. Node test files and browser workers run
+serially so real 20ms analysis budgets do not compete with another compiler/worker.
+No retry or acceptance of `partial` as `succeeded` is enabled.
+
+`tests/acceptance/matrix.mjs` assigns exactly A01–A63 to named assertions and
+commands. `npm run test:matrix` checks IDs, declarations and command membership,
+**not** execution. Only `verify:demo` accepts matching executed passing tests,
+with zero failures/skips/flaky retries and unchanged source/build identities.
+Machine evidence lives under ignored `.test-build/acceptance/`; `latest.json`
+points to the latest attempt, including failures. See `docs/st17-handoff.md`.
+
+The new browser success scenarios use a **test-only injected synthetic clock**;
+they are not host measurements. Explicit deadline, error, partial, truncation,
+empty/loading and Live-fail-closed cases remain separate. The trusted preload
+reuses the existing process provider and constructor allowlist, not an HTTP
+scenario/budget override or fabricated response DTO. Production timing limits
+and application composition are unchanged. Synthetic success does not pass
+independent quality, X/content-policy, host, Live acceptance or publication gates.
 
 Manual sync request state and recovery job IDs live in the persistent workspace
 shell, so client-side navigation does not lose an in-flight result. This is
@@ -167,8 +199,8 @@ No real data or external X calls are authorized by this scaffold.
 
 The UI never imports the fixture harness, calls X, computes feedback membership,
 or enables another target. The server runtime still fails closed for Live.
-ST-15 supplies local synthetic product routes; ST-17's full integrated
-verification remains separate work.
+ST-15 supplies local synthetic product routes; ST-17's runner above verifies the
+integrated synthetic tree without enabling Live.
 
 ### Callable synthetic Demo application (ST-12)
 
