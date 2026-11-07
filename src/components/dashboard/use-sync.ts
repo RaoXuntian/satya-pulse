@@ -2,8 +2,8 @@
 
 import { useRef, useState } from "react";
 import type { Mode } from "@/lib/contracts/domain";
-import type { ModeReadSuccessDto } from "@/lib/contracts/read-models";
-import { ApiReadError, isJob, readApi, type SyncPayload } from "./api";
+import type { ModeReadSuccessDto, SyncJobData } from "@/lib/contracts/read-models";
+import { ApiReadError, isJob, readApi } from "./api";
 
 export function useSync({
   mode, targetId, disabled, refresh,
@@ -15,7 +15,7 @@ export function useSync({
 }) {
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
-  const [result, setResult] = useState<ModeReadSuccessDto<SyncPayload>>();
+  const [result, setResult] = useState<ModeReadSuccessDto<SyncJobData>>();
   const [error, setError] = useState<ApiReadError>();
   const [jobId, setJobId] = useState("");
   const [expanded, setExpanded] = useState(false);

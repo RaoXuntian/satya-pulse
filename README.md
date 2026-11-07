@@ -2,16 +2,17 @@
 
 Satya-first public-conversation monitor: a planned Next.js dashboard for X authored posts, mentions, scoped replies/quotes, and heuristic text sentiment and themes.
 
-## Application and dashboard (ST-02 / ST-16)
+## Application, HTTP routes, and dashboard (ST-02 / ST-15 / ST-16)
 
 The Next.js App Router exposes Overview (`/`), Feed (`/feed`), Post Detail
 (`/posts/[externalId]`), Targets (`/targets`), and `GET /api/status`.
-It starts in **Demo / Sample Data** mode with an empty, isolated synthetic runtime.
-The four dashboard pages consume the planned product APIs; they do **not** substitute
-static fixtures when a route is missing. On this ST-16 revision, ST-15 routes are
-not yet present, so the real pages show an explicit API-unavailable state.
-Successful UI states are exercised with browser-intercepted synthetic DTOs in
-`tests/ui/`, never with X requests or real post bodies. This is not ST-17 integration.
+It starts in **Demo / Sample Data** mode with a meaningful offline synthetic seed.
+The four dashboard pages consume actual target, overview, feed, detail and sync
+routes. They do **not** substitute static fixtures on failures. GET initializes
+the offline seed once but never syncs or analyzes. Only an authorized manual
+POST performs the bounded synthetic job. No X requests or real bodies are used.
+The basic actual HTTP/browser checks supplement the inherited mocked UI suite;
+the complete ST-17 integration matrix remains separate.
 
 Use Node.js 20.9+ and npm in a POSIX shell:
 
@@ -21,11 +22,58 @@ npm run dev
 # http://localhost:3000
 
 npm run test:runtime  # focused A27 boundary checks
-npm test             # frozen contract tests plus A27
+npm test             # all unit suites, production build and actual HTTP checks
+npm run test:http    # route regressions, production build and actual HTTP checks
 npm run typecheck
 npm run build
 npm start            # production server after build
 ```
+
+### Local synthetic HTTP
+
+Always use the repository `dev`/`start` launcher: it binds `127.0.0.1` and supplies
+the trusted no-proxy isolation attestation. Do not set the marker manually,
+expose a preview/forwarded port, or place a proxy in front of this local server.
+Direct Next launches fail closed on product routes. Both localhost and
+127.0.0.1 work; POST Origin must exactly match the address used, including port.
+
+```sh
+curl 'http://127.0.0.1:3000/api/targets?mode=demo'
+curl 'http://127.0.0.1:3000/api/overview?mode=demo&targetId=11111111-1111-4111-8111-111111111111'
+curl 'http://127.0.0.1:3000/api/posts?mode=demo&targetId=11111111-1111-4111-8111-111111111111&pageSize=20'
+curl 'http://127.0.0.1:3000/api/posts/100?mode=demo&targetId=11111111-1111-4111-8111-111111111111'
+curl -X POST 'http://127.0.0.1:3000/api/sync' \
+  -H 'Origin: http://127.0.0.1:3000' -H 'Content-Type: application/json' \
+  --data '{"mode":"demo","targetId":"11111111-1111-4111-8111-111111111111"}'
+# Read returned data.jobId; GET never restarts it:
+# /api/sync/<jobId>?mode=demo&targetId=11111111-1111-4111-8111-111111111111
+```
+
+Server `SATYA_PULSE_MODE` defaults to `demo`; explicit `live` remains unavailable
+and cannot be overridden by `mode=demo`. A requested `mode=live` never falls back
+to Demo. Invalid server mode fails closed. No Live factory is installed.
+
+Optional **trusted startup configuration** selects one finite Demo scenario:
+
+```sh
+SATYA_PULSE_DEMO_SCENARIO=partial npm run dev
+```
+
+Allowed: `standard` (default), `partial`, `pagination`, `unknown-identity`,
+`identity-target`, `identity-other`, `missing-parent`, `depth`, `unavailable`,
+`empty`, `backlog`. Invalid configuration is an explicit 503, not standard
+fallback. Live does not read/use this option. Scenario/budget/URL/credential/store
+controls are never accepted over HTTP. Restart after changing configuration.
+All route bundles in **one server process** share one initialized application;
+restart resets the seed, identities, jobs and observations. This is not durable
+storage or shared state across processes/workers.
+
+Query details, errors, exact evidence and limitations:
+[`docs/st15-handoff.md`](docs/st15-handoff.md).
+The public `/api/status` remains ST-02's empty, metadata-only bootstrap response;
+it never exposes product data, job state or configuration and never initializes
+the application. Protected product routes—not that health response—are the data
+access boundary.
 
 The framework scripts disable Next.js telemetry. IBM Plex Sans/Mono are bundled
 locally from the locked Fontsource packages; builds and browser font loads do not
@@ -52,7 +100,9 @@ and stops them afterward. Tests cover URL filters, opaque cursor navigation,
 loading/error/genuine-empty/not-run, withheld content, unknown identity, missing
 parents, depth limits, manual sync/job recovery, local fonts, keyboard navigation,
 mobile layouts, and fail-closed Live. Fixtures are precomputed shared DTOs, not a
-second classification/statistics engine. Mock success is not evidence that the
+second classification/statistics engine. `tests/ui/http.spec.ts` additionally
+loads all four pages and runs/rechecks a job through the actual API, without
+interception. Mock success is not evidence that the
 real HTTP/query/sync integration works. See `docs/st16-handoff.md` for consumer
 contracts and remaining integration work.
 
@@ -116,15 +166,16 @@ read/send authorization, endpoint capability and retention/deletion policy.
 No real data or external X calls are authorized by this scaffold.
 
 The UI never imports the fixture harness, calls X, computes feedback membership,
-or enables another target. The server runtime still fails closed for Live; ST-15
-product routes and ST-17 integrated verification remain separate work.
+or enables another target. The server runtime still fails closed for Live.
+ST-15 supplies local synthetic product routes; ST-17's full integrated
+verification remains separate work.
 
 ### Callable synthetic Demo application (ST-12)
 
 `src/lib/runtime/application.ts` now exports `createDemoApplication()`, a separate
 server-only composition root. Explicitly `await app.initialize()` once at server
 startup; `listTargets()`, `readSnapshot(targetId?)`, and `readJob(jobId)` are
-read-only. An authorized future POST can `await app.runSync(targetId?, { signal })`:
+read-only. An authorized POST calls `await app.runSync(targetId?, { signal })`:
 this executes the real fenced analysis/discovery/revisit/ancestor/finalization
 pipeline, not a list of fixture operations. Feed, Overview and Detail consume the
 returned snapshot through the existing `src/lib/queries` functions.
@@ -133,7 +184,7 @@ The default dataset is clearly synthetic, with authored posts, feedback, unknown
 identity, missing parents, unavailable content and depth limits. Constructor-only
 scenarios and the exact callable API are documented in
 [`docs/st12-handoff.md`](docs/st12-handoff.md). No fixture/scenario/budget overrides
-belong in HTTP request input. ST-15 still owns routes and cross-bundle instance
+belong in HTTP request input. ST-15 now supplies routes and cross-bundle instance
 sharing; the ST-02 status bootstrap and Live fail-closed behavior are unchanged.
 
 Demo state is process memory: restarting/recreating the application resets it.
