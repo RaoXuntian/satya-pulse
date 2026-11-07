@@ -54,7 +54,7 @@ export function analyze(text: string, options: AnalysisOptions): EffectiveAnalys
   };
   if (!text.trim()) return result("empty", "uncertain", null, []);
 
-  const tokens = /[\u3400-\u9fff]|(?:(?![\u3400-\u9fff])[\p{L}\p{M}\p{N}_])+(?:['\u2019](?:(?![\u3400-\u9fff])[\p{L}\p{M}\p{N}_])+)?|[^\s]/giu;
+  const tokens = /[\u3400-\u9fff]|(?:(?![\u3400-\u9fff])[\p{L}\p{M}\p{N}_])+(?:['\u2019](?:s|t|re|ve|ll|d|m)(?![\p{L}\p{M}\p{N}_]))?|[^\s]/giu;
   let token: RegExpExecArray | null;
   let english = false;
   let chinese = false;

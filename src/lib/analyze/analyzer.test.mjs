@@ -64,6 +64,9 @@ for (const [text, validity, sentiment] of [
   ["Copilot:\u2018excellent\u2019", "low_confidence", "uncertain"],
   ["\u2018excellent Copilot\u2019\u{1f44d}", "low_confidence", "uncertain"],
   ["\u2018excellent Copilot\u2019\u5f88\u597d", "low_confidence", "uncertain"],
+  ["\u2018excellent\u2019Copilot", "low_confidence", "uncertain"],
+  ["'excellent'Copilot", "low_confidence", "uncertain"],
+  ["'it's good'Copilot", "low_confidence", "uncertain"],
 ]) {
   test(`A32 analyzer trap: ${JSON.stringify(text)}`, () => {
     const analysis = run(text);
@@ -83,6 +86,8 @@ test("A34 themes are deterministic, deduplicated and independent of sentiment co
   assert.deepEqual(run("\u041f\u0440\u0438\u0432\u0435\u0442").themes, ["other"]);
   assert.deepEqual(run("Copilot\u00e9 is excellent").themes, ["other"]);
   assert.deepEqual(run("cloud\u0301 is excellent").themes, ["other"]);
+  assert.deepEqual(run("\u2018excellent\u2019Copilot").themes, ["ai/copilot"]);
+  assert.deepEqual(run("'excellent'Copilot").themes, ["ai/copilot"]);
   assert.deepEqual(run("A synthetic factual update").themes, ["other"]);
   assert.deepEqual(run("great Copilot AI copilot Azure cloud, still waiting"), result);
   assert.ok(Object.isFrozen(result));

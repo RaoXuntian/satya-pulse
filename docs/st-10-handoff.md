@@ -55,3 +55,9 @@ findings. Both were treated as active: English themes/attribution now reuse
 complete scanner tokens, and standalone quotation boundaries support adjacent
 punctuation, emoji and Han characters. Added regressions; `npm test` passed
 **59/59** (46 analyzer cases), and `npm run typecheck` passed.
+
+The fourth review found closing quotes consumed before adjacent Latin text.
+Restricted apostrophe suffixes to English contraction/possessive forms, retaining
+standalone closing quotes; added straight/curly adjacency and contraction
+regressions. `npm test` passed **62/62** (49 analyzer cases), and
+`npm run typecheck` passed. This remains the unreleased baseline implementation.
