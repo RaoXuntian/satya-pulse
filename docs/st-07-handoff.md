@@ -41,3 +41,9 @@ safety-hop limit. Fixed in the same branch: inspect the last loaded node's
 terminal state, but never follow an extra edge. Added limit-1 and limit-30
 regressions; `npm run test:classification` passed **13/13**, and
 `npm run typecheck` passed.
+
+The next review's folded previously-missed finding requested direct authored-link
+coverage. Added matching-ID (including conflicting cached handle) and both
+handle-fallback directions, asserting timeline `["authored"]` and mention
+`["mention", "authored"]`. The classifier implementation did not change.
+`npm run test:classification` passed **14/14** and `npm run typecheck` passed.

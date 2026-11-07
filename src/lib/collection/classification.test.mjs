@@ -81,6 +81,21 @@ test("A45/A60 identity remains shared, target-relative and stronger IDs override
   assert.equal(validateResolvedIdentity(target, "1"), null);
   assert.equal(validateResolvedIdentity({ ...target, externalId: null }, "2"), null);
 });
+test("Authored discovery links use both matching IDs and normalized handle fallback", () => {
+  for (const [target, authorExternalId, authorHandle] of [
+    [{ externalId: "1", handle: "same" }, "1", "different"],
+    [{ externalId: "1", handle: "same" }, null, " \tSAME\n"],
+    [{ externalId: null, handle: " same " }, "999", "SAME"],
+  ]) {
+    const post = { ...focal, authorExternalId, authorHandle };
+    const timeline = classifyDiscoveryPost(post, target, "authored_timeline");
+    const mention = classifyDiscoveryPost(post, target, "mentions");
+    assert.equal(timeline.identity, "target");
+    assert.equal(timeline.reason, null);
+    assert.deepEqual(timeline.relations, ["authored"]);
+    assert.deepEqual(mention.relations, ["mention", "authored"]);
+  }
+});
 test("Safety boundary inspects the last loaded terminal node without traversing another edge", () => {
   assert.equal(classifyFocal(posts.get("1300"), focal, posts, { ...limits, parentSafetyHops: 1 }).classification, "out_of_focal");
   assert.equal(classifyFocal(posts.get("1202"), focal, posts, { ...limits, parentSafetyHops: 1 }).reason, "safety_limit");
