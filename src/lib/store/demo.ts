@@ -63,6 +63,7 @@ export interface DemoTransaction {
     expectedCheckpoint?: PageMutationPlan["expectedCheckpoint"],
   ): "committed" | "stale";
   addTarget(target: DemoTarget): void;
+  freezeTargetIdentity(targetId: string, externalId: string, handle: string): void;
   upsertPost(post: NormalizedPost): string;
   upsertTargetLink(link: PostTargetLink): void;
   upsertEdge(edge: PostEdge): void;
@@ -380,6 +381,18 @@ function makeTransaction(state: DemoState, limitTime: (milliseconds: number) => 
         }
       }
       state.targets.set(target.id, Object.freeze({ ...target }));
+    },
+    freezeTargetIdentity(targetId, externalId, handle) {
+      ensureActive();
+      validateExternalId(externalId);
+      const target = state.targets.get(targetId);
+      if (!target || normalizedHandle(target.handle) !== normalizedHandle(handle) ||
+          (target.externalId !== null && target.externalId !== externalId) ||
+          [...state.targets.values()].some((row) => row.id !== targetId && row.externalId === externalId)) {
+        throw new Error("identity_conflict");
+      }
+      state.targets.set(targetId, Object.freeze({ ...target, externalId }));
+      for (const id of state.posts.keys()) reconcileAuthored(state, id);
     },
     upsertPost(post) {
       ensureActive();

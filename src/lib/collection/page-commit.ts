@@ -10,6 +10,7 @@ import { classifyFocal, classifyRootQuote } from "./classify-focal";
 import {
   applyDemoLifecycleObservations, applyPostgresLifecycleObservations, auditDemoContent, auditPostgresContent,
 } from "./content-lifecycle";
+import { enrollDemoRoots, enrollPostgresRoots } from "./revisit";
 
 export type CollectionSnapshot = Pick<DemoStoreSnapshot, "posts" | "links" | "scopes">;
 export type CollectionTarget = TargetIdentity & { readonly id: string };
@@ -204,19 +205,7 @@ export function commitDemoPage(
   const repo = tx.repositories;
   const { targetId, stream } = plan.expectedCheckpoint;
   if (!sameCheckpoint(repo.getCheckpoint(targetId, stream) ?? null, previous)) return "stale";
-  const sequence = repo.metadataGet<{ revisitAttemptSequence: string }>("lease", "singleton")?.revisitAttemptSequence ?? "0";
-  for (const enrollment of plan.rootEnrollments) {
-    const key = metadataKey(enrollment.targetId, enrollment.rootExternalId);
-    const prior = repo.metadataGet<RevisitRootRow>("revisitRoots", key);
-    if (!prior?.enrolledAt || prior.status === "expired" || Date.parse(prior.expiresAt) <= Date.parse(now)) {
-      repo.metadataSet<RevisitRootRow>("revisitRoots", key, {
-        ...enrollment, status: "active", enrolledAt: now,
-        expiresAt: new Date(Date.parse(now) + 14 * 86400_000).toISOString(),
-        dueAt: now, emptyStreak: 0, lastVisitAt: null, lastEngagementAt: null,
-        lastAttemptAt: null, lastAttemptSequence: sequence, gapWarning: false,
-      });
-    }
-  }
+  enrollDemoRoots(tx, plan.rootEnrollments, now);
   for (const lookup of plan.ancestorLookups) ensureDemoOpenLookup(tx, lookup, now);
   // Checkpoint is the last repository mutation, on the same copy-on-write draft.
   applyDemoLifecycleObservations(tx, plan.lifecycleObservations ?? [], now);
@@ -246,20 +235,7 @@ export async function commitPostgresPage(
 ): Promise<"committed" | "stale"> {
   const { targetId, stream } = plan.expectedCheckpoint;
   if (!sameCheckpoint(await readPostgresCheckpoint(tx, targetId, stream), previous)) return "stale";
-  for (const root of plan.rootEnrollments) {
-    await tx.query(
-      `INSERT INTO revisit_roots
-       (watch_target_id,root_external_id,enrolled_at,expires_at,due_at,status,last_attempt_seq)
-       VALUES ($1,$2,$3::timestamptz,$3::timestamptz+interval '336 hours',$3,'active',
-         (SELECT revisit_attempt_sequence FROM sync_lease WHERE singleton))
-       ON CONFLICT (watch_target_id,root_external_id) DO UPDATE SET
-         enrolled_at=EXCLUDED.enrolled_at, expires_at=EXCLUDED.expires_at,due_at=EXCLUDED.due_at,
-         status='active',empty_streak=0,last_visit_at=NULL,last_engagement_at=NULL,last_attempt_at=NULL,
-         gap_warning=false,last_attempt_seq=EXCLUDED.last_attempt_seq
-       WHERE revisit_roots.status='expired' OR revisit_roots.expires_at <= $3::timestamptz`,
-      [root.targetId, root.rootExternalId, now],
-    );
-  }
+  await enrollPostgresRoots(tx, plan.rootEnrollments, now);
   for (const lookup of plan.ancestorLookups) await ensurePostgresOpenLookup(tx, lookup, now);
   await applyPostgresLifecycleObservations(tx, plan.lifecycleObservations ?? [], now);
   await auditPostgresContent(tx, plan.posts, now);
