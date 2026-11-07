@@ -20,7 +20,7 @@ export const stages = [
   nodeTests("integration", "test:acceptance", 22),
   nodeTests("quality-harness", "test:quality", 79),
   nodeTests("evidence-gates", "test:evidence", 4),
-  nodeTests("postgres-safety", "test:postgres:safety", 12),
+  nodeTests("postgres-safety", "test:postgres:safety", 17),
   { id: "build", kind: "command", command: "npm run build", executable: "npm", args: ["run", "build"] },
   nodeTests("http", "test:http:built", 12),
   nodeTests("postgres", "test:postgres", 100),

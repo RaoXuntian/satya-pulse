@@ -151,8 +151,10 @@ The harness resolves the effective Docker context from local metadata **before**
 contacting a daemon, rejects non-Unix endpoints and pins all commands/cleanup
 to the validated endpoint. `DOCKER_CONTEXT` can override `DOCKER_HOST`; merely
 setting a Unix host does not make an explicitly selected remote context safe.
-The 12 fake-CLI locality regressions are counted separately from the 100 real
-PostgreSQL integration cases.
+The 17 fake-CLI locality/creation-cleanup regressions are counted separately
+from the 100 real PostgreSQL integration cases. A creation CLI error still
+triggers a pinned ownership check; only matching owned resources are removed,
+and cleanup failures preserve the original error rather than claiming success.
 
 There was no independent repository test CI workflow at handoff; recorded
 checks are executed local commands. GitHub's successful **Copilot review**
@@ -196,7 +198,7 @@ All follow-up work was Copilot-owned. Closed experimental work was not restored.
 | 01 | `120445c` | #6 | Shared contracts already on main; not reimplemented |
 | 02 | `322cf25` | #10 | Mode bootstrap already on main; not reimplemented |
 | 03 | `7494103` | #11 | Demo mapping/architecture accepted; [handoff](st-03-x-mapping.md) |
-| 04 | `cb99245` | #13 | Real PG persistence/constraints and local Docker isolation; [handoff](st04-handoff.md) |
+| 04 | `e2d97ea` | #13 | Real PG persistence/constraints and ownership-checked Docker lifecycle; [handoff](st04-handoff.md) |
 | 05 | `37e3132` | #19 | Fenced leases/budgets; [handoff](st05-handoff.md) |
 | 06 | `213fb4e` | #17 | Fixture-only X adapter; [handoff](st-06-handoff.md) |
 | 07 | `2134f93` | #15 | Shared identity/focal classifier; [handoff](st-07-handoff.md) |

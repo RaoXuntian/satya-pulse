@@ -80,11 +80,22 @@ All-input source fingerprint:
 Build ID: `PvNOnOb0MOMavDvAn57rI`; `dirty=false`.
 
 The subsequent aggregate review 5814436959 found one additional failed-Docker-
-creation cleanup path (4503312138). That precise finding is being fixed on
-ST04 with new regressions before final acceptance; this successful run is not
-used to dismiss it. The final clean-head confirmation is published as the
-machine-derived receipt on PR29, avoiding a self-referential commit hash in
-this document.
+creation cleanup path (4503312138). It was corrected on the original ST04
+branch at `e2d97eaa39a421acf3ba01fb702955b11ad3bb62`, not dismissed because the
+preceding run was green. Five new fake-CLI regressions reproduced the failure,
+then all **17/17** safety tests passed; the owner also reran **34/34** real
+PostgreSQL persistence tests and typecheck. The parent integrated that source
+at `7ffe7cb`. A lost creation response now triggers inspection on the pinned
+daemon, removal requires the generated ownership label, and cleanup failures
+retain the original error.
+
+The final required suite is **690 tests**: the above composition with **17**
+Docker safety cases instead of 12. Actual final clean-head results, all 63
+obligations, source/build hashes and artifact digest are published directly as
+the machine-derived receipt on PR29 after execution. This avoids a
+self-referential commit hash or an unverified documentation-only tail commit.
+No new whole-PR review was requested merely to remove the already-addressed
+summary; the precise finding receives its regression-backed disposition.
 
 ## Final aggregate review regressions
 
