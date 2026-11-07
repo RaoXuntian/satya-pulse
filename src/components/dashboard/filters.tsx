@@ -12,6 +12,17 @@ import { useDashboard } from "./shell";
 const memberships = ["all", "authored", "feedback", "unknown_identity", "mention", "reply", "quote", "positive", "neutral", "negative", "uncertain", "ok", "low_confidence", "unsupported_lang", "empty", "withheld", "unknown_availability", "missing"] satisfies FeedFilter[];
 const relations = ["authored", "mention", "replied_to", "quoted"] satisfies NonNullable<FeedFilters["relation"]>[];
 const sentiments = ["positive", "neutral", "negative", "uncertain"] satisfies NonNullable<FeedFilters["sentiment"]>[];
+const themeOptions = [
+  ["ai/copilot", "AI / Copilot"],
+  ["windows", "Windows"],
+  ["azure/cloud", "Azure / Cloud"],
+  ["security", "Security"],
+  ["layoffs/org", "Layoffs / Org"],
+  ["gaming/xbox", "Gaming / Xbox"],
+  ["openai", "OpenAI"],
+  ["regulation", "Regulation"],
+  ["other", "Other"],
+] satisfies ReadonlyArray<readonly [NonNullable<FeedFilters["theme"]>, string]>;
 const filterKeys = ["filter", "relation", "sentiment", "theme", "from", "through", "search"] as const;
 
 export function readQuery(params: URLSearchParams, mode: Mode, targetId: string, detail = false) {
@@ -27,6 +38,7 @@ export function filtersValid(params: URLSearchParams) {
   if (params.get("filter") && !memberships.includes(params.get("filter") as FeedFilter)) return false;
   if (params.get("relation") && !relations.includes(params.get("relation") as NonNullable<FeedFilters["relation"]>)) return false;
   if (params.get("sentiment") && !sentiments.includes(params.get("sentiment") as NonNullable<FeedFilters["sentiment"]>)) return false;
+  if (params.get("theme") && !themeOptions.some(([value]) => value === params.get("theme"))) return false;
   for (const key of ["from", "through"]) {
     const value = params.get(key);
     if (value && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value)) return false;
@@ -61,7 +73,7 @@ export function Filters({ compact = false }: { compact?: boolean }) {
         </select></label>
         <label className="filter-field"><span>Relation</span><select name="relation" defaultValue={params.get("relation") ?? ""} className="input"><option value="">All relations</option><option value="authored">Authored</option><option value="mention">Mention</option><option value="replied_to">Reply</option><option value="quoted">Quote</option></select></label>
         <label className="filter-field"><span>Text emotion</span><select name="sentiment" defaultValue={params.get("sentiment") ?? ""} className="input"><option value="">All sentiments</option>{sentiments.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-        <label className="filter-field"><span>Theme</span><input name="theme" className="input" placeholder="Any theme" maxLength={100} defaultValue={params.get("theme") ?? ""} /></label>
+        <label className="filter-field"><span>Theme</span><select name="theme" className="input" defaultValue={params.get("theme") ?? ""}><option value="">Any theme</option>{themeOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
       </>}
       <label className="filter-field"><span>From · UTC</span><input type="date" name="from" className="input" defaultValue={params.get("from") ?? ""} /></label>
       <label className="filter-field"><span>Through · UTC</span><input type="date" name="through" className="input" defaultValue={params.get("through") ?? ""} /></label>

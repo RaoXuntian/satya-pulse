@@ -253,3 +253,76 @@ Commands executed this round:
 Push to the existing branch and update the existing PR with this evidence.
 Do not open another PR or start an indefinite re-review loop. The synthetic/mock,
 Live-fail-closed and pending real integration limitations remain unchanged.
+
+## Final integration theme review follow-up — 2026-11-07
+
+Input UI head: `bc0f7ff1ef77a2bc3cb3054833def452f12ea541`. Parent aggregate input:
+`959d6c0cada5211df56fac195c6a3c96f8a7298b`. Read the complete aggregate review
+`5814231515` and assigned theme comment `4503195960`; other owner findings remain
+with the parent. This work stays on the original ST-16 branch and existing draft
+PR 18; no aggregate merge/rebase or backend/contract edits were required.
+
+The labelled **Theme** control is now a native keyboard-accessible selector.
+These are its exact submitted values and visible labels:
+
+| Value | Label |
+|---|---|
+| Empty string, omitted from URL/API query | Any theme |
+| `ai/copilot` | AI / Copilot |
+| `windows` | Windows |
+| `azure/cloud` | Azure / Cloud |
+| `security` | Security |
+| `layoffs/org` | Layoffs / Org |
+| `gaming/xbox` | Gaming / Xbox |
+| `openai` | OpenAI |
+| `regulation` | Regulation |
+| `other` | Other |
+
+No exported client-safe canonical source exists on this branch: the analyzer's
+theme rules are private, and the aggregate HTTP validator's private list lives
+in a server-only module. The UI therefore uses a presentation option list typed
+against shared `FeedFilters["theme"]`, also reused by its URL guard; it does not
+add a DTO or classification/statistics engine. Noncanonical URL values such as
+`cloud`, `AI` and `all` fail explicitly without issuing a posts read. The HTTP
+validator is unchanged. Both search controls and the URL guard now enforce the
+real ST-15 limit of **200 characters**, already present on the parent aggregate.
+
+All active scope is retained when changing theme; **Any theme** clears only the
+theme, and Apply still removes the cursor. Compact omitted-control preservation,
+full-form explicit clearing and the intentionally narrower unknown-identity
+drill-down remain covered. Mock theme keys and historical form scenarios now
+use canonical values instead of unsupported aliases; literal search `all` and
+the membership `all` sentinel remain covered. The prior theme=`all` preservation
+example above is superseded by this real-HTTP-compatible contract.
+
+Changed files: `src/components/dashboard/filters.tsx`,
+`tests/ui/dashboard.spec.ts`, `tests/ui/fixtures.ts`, and this handoff.
+No new actual-route test is added here: the parent owns the separate
+`tests/ui/theme-route.spec.ts` after integration. This branch still lacks product
+read/sync routes; mocked successes and explicit unwired-route/Live failures do
+not claim ST-17 actual-route or deployment acceptance.
+
+Actual commands/results for this round:
+
+- Initial targeted harness discovery attempt: **no tests found**; corrected the
+  test registration before using any output as application regression evidence.
+- One targeted pre-fix browser run: **2 failed / 0 passed**, demonstrating the
+  absent combobox and the old search `maxlength=500`.
+- One `npm run typecheck`: **passed**.
+- One `npm run build`: **passed**.
+- One `npm run test:ui`: **61 passed / 0 failed** (1.4 min, two Chromium workers):
+  all 57 prior scenarios retained/adapted plus four new scenarios covering all
+  nine values/reload/scope, blank clearing/mobile keyboard, invalid URL recovery,
+  and both search controls' 200/201-character boundary.
+- Browser-computed selector contrast: **14.966840144691318:1**. The remaining
+  search/job-ID placeholders still measure **5.253760467179877:1**; Theme is no
+  longer a placeholder-bearing textbox. Existing contrast/mobile tests pass.
+- `git diff --check`: **passed**. No installs or backend-wide test reruns.
+
+Every browser command acquired the shared session lock via
+`flock ../ui-ports.lock env TMPDIR="$PWD/.test-build/tmp" PLAYWRIGHT_BROWSERS_PATH="$PWD/.test-build/browsers" ...`
+from this original worktree. No shared-port processes were killed or reused.
+Push this bounded patch and request one Copilot review on PR 18; inspect its
+complete body/folded findings/threads and record the result in the PR follow-up,
+without an indefinite re-review loop. Parent owns PR 29 and final real-route
+verification.
