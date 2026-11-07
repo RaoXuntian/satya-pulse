@@ -304,3 +304,33 @@ test("excluded pure repost does not become a root but source boundary completes"
   assert.equal(h.store.posts.length, 0);
   assert.equal(roots(h).length, 0);
 });
+
+test("review: sparse quote updates use preserved reference and restore missing scope", async () => {
+  const h = await harness([ok([post()], null, "100")]);
+  await h.collect();
+  await h.store.enrichPost(post({ externalId: "200", references: [{ type: "quoted", externalId: "100" }] }));
+  h.steps.push(ok([post({ externalId: "200", text: "Synthetic refreshed quote", references: [] })], null, "200"));
+  assert.equal((await h.collect({ stream: "quotes:100", initialBoundary: { kind: "snowflake", value: null } })).reason, null);
+  assert.equal(h.store.posts.find((p) => p.externalId === "200").text, "Synthetic refreshed quote");
+  assert.equal(h.store.snapshot().scopes.find((s) => s.fromExternalId === "200").attribution, "in_focal");
+});
+
+for (const kind of ["quote-only", "reply-only", "other-target"]) {
+  test(`review: ${kind} root cannot admit reply HTTP or create a checkpoint`, async () => {
+    const h = await harness();
+    await h.store.transaction((tx) => {
+      tx.upsertPost(post({ externalId: "100", conversationId: "1",
+        references: kind === "quote-only" ? [{ type: "quoted", externalId: "1" }] :
+          [{ type: "replied_to", externalId: "1" }] }));
+      if (kind === "other-target") {
+        tx.addTarget({ id: "00000000-0000-4000-8000-000000000002", externalId: "600", handle: "other" });
+        tx.upsertTargetLink({ targetId: "00000000-0000-4000-8000-000000000002", postExternalId: "100",
+          relations: ["mention"], discoveredVia: "mentions" });
+      }
+    });
+    const before = h.store.snapshot();
+    assert.equal((await h.collect({ stream: "replies:100", initialBoundary: { kind: "time", value: null } })).reason, "invalid_input");
+    assert.equal(h.calls.length, 0);
+    assert.deepEqual(h.store.snapshot(), before);
+  });
+}

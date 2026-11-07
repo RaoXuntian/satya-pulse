@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import test, { after, before, beforeEach } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { createIsolatedPostgres } from "../db/testing/postgres-cluster.mjs";
 import { PostgresLeaseStore, createDemoSyncConfig, inTransaction, root, streams, pages } from "./testing/compiled.mjs";
 import { targetId, post } from "./testing/fixtures.mjs";
@@ -104,3 +105,41 @@ test("expired rediscovery resets full membership; active membership remains unch
   assert.equal(root.status, "active");
   assert.equal(root.expires_at - root.enrolled_at, 14 * 86400000);
 });
+
+test("review: repair-before-checkpoint order coexists with concurrent standalone page lock", async () => {
+  const first = plan();
+  await lease.withLease(token, deadline(), (tx) => pages.commitPostgresPage(tx, first, null, now()));
+  const other = await pool.connect();
+  await other.query("BEGIN");
+  await other.query("SET LOCAL lock_timeout='100ms'");
+  await other.query("SELECT pg_advisory_xact_lock(0, hashtext('satya-pulse:endpoint-repair'))");
+  const next = pages.emptyPagePlan(targetId, "mentions", first.nextCheckpoint, first.nextCheckpoint);
+  const pending = lease.withLease(token, deadline(),
+    (tx) => pages.commitPostgresPage(tx, next, first.nextCheckpoint, now()));
+  try {
+    let waiting = false;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const result = await pool.query(`SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%endpoint-repair%'`);
+      if (result.rows[0].n > 0) { waiting = true; break; }
+      await delay(5);
+    }
+    assert.equal(waiting, true, "observed actual repair-lock wait");
+    await other.query("SELECT * FROM sync_checkpoints FOR UPDATE");
+  } finally {
+    await other.query("ROLLBACK");
+    other.release();
+    assert.equal((await pending).kind, "committed");
+  }
+});
+
+for (const enrolledAt of ["2026-03-01T00:00:00-05:00", "2026-10-25T00:00:00-04:00"]) {
+  test(`review: fixed 336-hour enrollment across DST at ${enrolledAt}`, async () => {
+    await lease.withLease(token, deadline(), async (tx) => {
+      await tx.query("SET LOCAL TIME ZONE 'America/New_York'");
+      assert.equal(await pages.commitPostgresPage(tx, plan(), null, enrolledAt), "committed");
+    });
+    const root = (await pool.query("SELECT * FROM revisit_roots")).rows[0];
+    assert.equal(root.expires_at - root.enrolled_at, 336 * 3600000);
+  });
+}

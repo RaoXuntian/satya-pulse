@@ -152,3 +152,26 @@ No runtime/routes/UI wiring, ST12 orchestration, real X requests/tokens/bodies,
 deployments, production migrations, settings changes, branch deletion or main
 write. E1/E2/E4/E5/P11, retention, host timings and Live acceptance remain blocked.
 Post-COMMIT acknowledgement loss remains ambiguous: reload persistent state.
+
+## Returned review disposition
+
+Read complete reviews **5812992400** and **5813074614**, all inline findings and
+the folded "previously missed" DST finding. Review states were COMMENTED with
+"Changes recommended", not approvals. Fixed on the original ST08 branch before
+merging forward to ST09:
+
+- `4502275044`: classify sparse quotes from the preserved ancestry entry; keep raw
+  candidates for ST04 persistence. Regression updates body and restores missing scope.
+- `4502334335`: acquire the identical endpoint-repair advisory lock before reading
+  the checkpoint. Real PG interleaving observes repair-lock waiting while another
+  transaction obtains the checkpoint lock, proving no inverted lock order.
+- `4502334371`: reply and quote HTTP require this target's authored/mention root
+  evidence, before opening a window. Planner also checks root evidence.
+  Quote-only, reply-only and other-target roots emit zero HTTP and change no state.
+- Folded DST item: use PostgreSQL `interval '336 hours'`, not calendar days;
+  real `America/New_York` spring/fall transition tests both prove fixed elapsed TTL.
+
+Executed after these fixes: collection **27/27**, real page PostgreSQL **8/8**
+(owned container/volume removed), typecheck passed. The full corrected prerequisite
+run above remains separately identified; ST09's final full run includes these new
+regressions. Re-review requested; no unbounded wait or external approval claim.
