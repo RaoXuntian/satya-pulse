@@ -46,7 +46,7 @@ test("URL filters reach API and reset cursor; bounded next page retains filters"
   await page.getByRole("combobox", { name: "Show", exact: true }).selectOption("unknown_identity");
   await page.getByRole("combobox", { name: "Relation", exact: true }).selectOption("replied_to");
   await page.getByRole("combobox", { name: "Text emotion", exact: true }).selectOption("uncertain");
-  await page.getByLabel("Theme", { exact: true }).fill("developer tools");
+  await page.getByRole("combobox", { name: "Theme", exact: true }).selectOption("ai/copilot");
   await page.getByLabel("From · UTC").fill("2026-11-01");
   await page.getByLabel("Through · UTC").fill("2026-11-06");
   await page.getByLabel("Search observations").fill("synthetic & accessible");
@@ -55,11 +55,11 @@ test("URL filters reach API and reset cursor; bounded next page retains filters"
   const query = new URL((await request).url()).searchParams;
   expect(Object.fromEntries(query)).toMatchObject({
     mode: "demo", targetId, pageSize: "20", filter: "unknown_identity", relation: "replied_to",
-    sentiment: "uncertain", theme: "developer tools", from: "2026-11-01", through: "2026-11-06", search: "synthetic & accessible",
+    sentiment: "uncertain", theme: "ai/copilot", from: "2026-11-01", through: "2026-11-06", search: "synthetic & accessible",
   });
   await page.getByRole("link", { name: "Next page", exact: true }).click();
   await expect(page).toHaveURL(/cursor=synthetic-next-cursor/);
-  await expect(page.getByLabel("Theme", { exact: true })).toHaveValue("developer tools");
+  await expect(page.getByRole("combobox", { name: "Theme", exact: true })).toHaveValue("ai/copilot");
   await page.getByRole("button", { name: "Apply", exact: true }).click();
   await expect(page).not.toHaveURL(/cursor=/);
   await page.reload();
@@ -415,12 +415,12 @@ test("review coverage guard still permits null and valid boundary fields", async
 });
 
 for (const path of ["/feed", "/"] as const) {
-  test(`review literal all survives ${path === "/feed" ? "Feed theme/search" : "Overview search"} filters`, async ({ page }) => {
+  test(`review literal all survives ${path === "/feed" ? "Feed search with a canonical theme" : "Overview search"} filters`, async ({ page }) => {
     await mockApi(page);
     await page.goto(path === "/feed" ? "/feed?filter=feedback&cursor=synthetic-old-cursor" : "/");
     if (path === "/feed") {
       await page.getByRole("combobox", { name: "Show", exact: true }).selectOption("all");
-      await page.getByLabel("Theme", { exact: true }).fill("all");
+      await page.getByRole("combobox", { name: "Theme", exact: true }).selectOption("other");
     }
     await page.getByLabel("Search observations").fill("all");
     const request = page.waitForRequest((req) => new URL(req.url()).pathname === (path === "/feed" ? "/api/posts" : "/api/overview"));
@@ -431,12 +431,12 @@ for (const path of ["/feed", "/"] as const) {
     expect(query.has("cursor")).toBe(false);
     expect(new URL(page.url()).searchParams.get("search")).toBe("all");
     if (path === "/feed") {
-      expect(query.get("theme")).toBe("all");
-      expect(new URL(page.url()).searchParams.get("theme")).toBe("all");
+      expect(query.get("theme")).toBe("other");
+      expect(new URL(page.url()).searchParams.get("theme")).toBe("other");
     }
     await page.reload();
     await expect(page.getByLabel("Search observations")).toHaveValue("all");
-    if (path === "/feed") await expect(page.getByLabel("Theme", { exact: true })).toHaveValue("all");
+    if (path === "/feed") await expect(page.getByRole("combobox", { name: "Theme", exact: true })).toHaveValue("other");
   });
 }
 
@@ -469,7 +469,7 @@ test("review2 placeholders meet actual WCAG AA contrast", async ({ page }) => {
       };
     });
   });
-  expect(measurements).toHaveLength(3);
+  expect(measurements.map((measurement) => measurement.hint).sort()).toEqual(["Job ID from a sync response", "Search collected text…"]);
   console.log("Computed placeholder contrast:", JSON.stringify(measurements));
   for (const measurement of measurements) {
     expect(measurement.ratio, `${measurement.hint}: ${measurement.foreground} on ${measurement.background}`).toBeGreaterThanOrEqual(4.5);
@@ -730,32 +730,32 @@ test("review3 post metadata meets AA in Feed and Detail", async ({ page }) => {
 });
 
 const activeScope = {
-  targetId, filter: "mention", relation: "replied_to", sentiment: "positive", theme: "cloud",
+  targetId, filter: "mention", relation: "replied_to", sentiment: "positive", theme: "azure/cloud",
   from: "2026-11-01", through: "2026-11-06", search: "synthetic scope",
 };
 
 test("review3 compact updates retain omitted filters but allow explicit clearing", async ({ page }) => {
   await mockApi(page);
-  await page.goto(`/?${new URLSearchParams({ ...activeScope, theme: "all", cursor: "synthetic-old-cursor" })}`);
+  await page.goto(`/?${new URLSearchParams({ ...activeScope, theme: "security", cursor: "synthetic-old-cursor" })}`);
   await expect(page.getByRole("heading", { name: "Conversation volume" })).toBeVisible();
   await page.getByLabel("From · UTC").fill("2026-11-02");
   await page.getByLabel("Search observations").fill("new search");
   let request = page.waitForRequest((req) => new URL(req.url()).pathname === "/api/overview");
   await page.getByRole("button", { name: "Apply", exact: true }).click();
   let query = new URL((await request).url()).searchParams;
-  expect(Object.fromEntries(query)).toMatchObject({ ...activeScope, theme: "all", from: "2026-11-02", search: "new search" });
+  expect(Object.fromEntries(query)).toMatchObject({ ...activeScope, theme: "security", from: "2026-11-02", search: "new search" });
   expect(query.has("cursor")).toBe(false);
-  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ ...activeScope, theme: "all", from: "2026-11-02", search: "new search" });
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ ...activeScope, theme: "security", from: "2026-11-02", search: "new search" });
   await page.getByLabel("From · UTC").fill("");
   await page.getByLabel("Through · UTC").fill("");
   await page.getByLabel("Search observations").fill("");
   request = page.waitForRequest((req) => new URL(req.url()).pathname === "/api/overview");
   await page.getByRole("button", { name: "Apply", exact: true }).click();
   query = new URL((await request).url()).searchParams;
-  expect(Object.fromEntries(query)).toMatchObject({ filter: "mention", relation: "replied_to", sentiment: "positive", theme: "all", targetId });
+  expect(Object.fromEntries(query)).toMatchObject({ filter: "mention", relation: "replied_to", sentiment: "positive", theme: "security", targetId });
   for (const key of ["from", "through", "search", "cursor"]) expect(query.has(key)).toBe(false);
   await page.reload();
-  expect(new URL(page.url()).searchParams.get("theme")).toBe("all");
+  expect(new URL(page.url()).searchParams.get("theme")).toBe("security");
   await page.getByRole("link", { name: "Reset filters" }).click();
   await expect(page).toHaveURL(`http://127.0.0.1:3176/?targetId=${targetId}`);
 });
@@ -766,7 +766,7 @@ test("review3 full filters still clear explicitly submitted constraints", async 
   await page.getByRole("combobox", { name: "Show", exact: true }).selectOption("all");
   await page.getByRole("combobox", { name: "Relation", exact: true }).selectOption("");
   await page.getByRole("combobox", { name: "Text emotion", exact: true }).selectOption("");
-  await page.getByLabel("Theme", { exact: true }).fill("");
+  await page.getByRole("combobox", { name: "Theme", exact: true }).selectOption("");
   const request = page.waitForRequest((req) => new URL(req.url()).pathname === "/api/posts");
   await page.getByRole("button", { name: "Apply", exact: true }).click();
   const query = new URL((await request).url()).searchParams;
@@ -779,7 +779,7 @@ test("review3 aggregate drilldowns preserve active scope and override only selec
   for (const scenario of [
     { source: "/", link: "View confirmed feedback", destination: "/feed", additions: { filter: "feedback" } },
     { source: "/", link: "View target-authored", destination: "/feed", additions: { filter: "authored" } },
-    { source: "/", link: "AI 22", destination: "/feed", additions: { filter: "feedback", theme: "AI" } },
+    { source: "/", link: "ai/copilot 22", destination: "/feed", additions: { filter: "feedback", theme: "ai/copilot" } },
     { source: "/", link: "Explore the feed", destination: "/feed", additions: {} },
     { source: "/feed", link: "Back to the overview", destination: "/", additions: {} },
   ]) {
@@ -794,6 +794,106 @@ test("review3 aggregate drilldowns preserve active scope and override only selec
       expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ ...activeScope, ...scenario.additions });
     });
   }
+});
+
+test.describe("canonical HTTP filter controls", () => {
+  const canonicalThemeOptions = [
+    ["", "Any theme"], ["ai/copilot", "AI / Copilot"], ["windows", "Windows"],
+    ["azure/cloud", "Azure / Cloud"], ["security", "Security"], ["layoffs/org", "Layoffs / Org"],
+    ["gaming/xbox", "Gaming / Xbox"], ["openai", "OpenAI"], ["regulation", "Regulation"], ["other", "Other"],
+  ] as const;
+
+  test("integration theme selector submits all nine canonical keys and retains active scope", async ({ page }) => {
+    await mockApi(page);
+    const initial = `/feed?${new URLSearchParams({ ...activeScope, cursor: "synthetic-old-cursor" })}`;
+    await page.goto(initial);
+    const theme = page.getByRole("combobox", { name: "Theme", exact: true });
+    await expect(theme).toBeVisible();
+    expect(await theme.locator("option").evaluateAll((options) => options.map((option) => [
+      (option as HTMLOptionElement).value, option.textContent,
+    ]))).toEqual(canonicalThemeOptions);
+    await expect(page.getByRole("textbox", { name: "Theme", exact: true })).toHaveCount(0);
+    for (const [value, label] of canonicalThemeOptions.slice(1)) {
+      await test.step(value, async () => {
+        await page.goto(initial);
+        await expect(page.getByRole("article")).toHaveCount(feed.data.posts.length);
+        await theme.selectOption(value);
+        const request = page.waitForRequest((req) => new URL(req.url()).pathname === "/api/posts" && !new URL(req.url()).searchParams.has("cursor"));
+        await page.getByRole("button", { name: "Apply", exact: true }).click();
+        expect(Object.fromEntries(new URL((await request).url()).searchParams)).toEqual({
+          ...activeScope, theme: value, mode: "demo", pageSize: "20",
+        });
+        expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ ...activeScope, theme: value });
+        await page.reload();
+        await expect(theme).toHaveValue(value);
+        await expect(theme.locator("option:checked")).toHaveText(label);
+      });
+    }
+  });
+
+  test("integration Any theme clears only theme with accessible mobile keyboard selection", async ({ page }) => {
+    await mockApi(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/feed?${new URLSearchParams({ ...activeScope, cursor: "synthetic-old-cursor" })}`);
+    const theme = page.getByRole("combobox", { name: "Theme", exact: true });
+    await theme.focus();
+    await expect(theme).toBeFocused();
+    await theme.press("Home");
+    await theme.press("Tab");
+    await expect(theme).toHaveValue("");
+    await expect(theme.locator("option:checked")).toHaveText("Any theme");
+    const measurements = await textContrast(theme);
+    console.log("Computed theme-selector contrast:", JSON.stringify(measurements));
+    expect(measurements[0].ratio).toBeGreaterThanOrEqual(4.5);
+    const request = page.waitForRequest((req) => new URL(req.url()).pathname === "/api/posts" && !new URL(req.url()).searchParams.has("cursor"));
+    await page.getByRole("button", { name: "Apply", exact: true }).click();
+    const expected = { targetId, filter: activeScope.filter, relation: activeScope.relation, sentiment: activeScope.sentiment, from: activeScope.from, through: activeScope.through, search: activeScope.search };
+    expect(Object.fromEntries(new URL((await request).url()).searchParams)).toEqual({ ...expected, mode: "demo", pageSize: "20" });
+    expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual(expected);
+    await page.reload();
+    await expect(theme).toHaveValue("");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+
+  test("integration noncanonical theme URLs fail explicitly and recover through a canonical option", async ({ page }) => {
+    await mockApi(page);
+    const reads: string[] = [];
+    page.on("request", (request) => { if (new URL(request.url()).pathname === "/api/posts") reads.push(request.url()); });
+    for (const theme of ["cloud", "AI", "all"]) {
+      await page.goto(`/feed?${new URLSearchParams({ theme })}`);
+      await expect(page.getByRole("main").getByRole("alert")).toContainText("invalid_input");
+    }
+    expect(reads).toEqual([]);
+    await page.getByRole("combobox", { name: "Theme", exact: true }).selectOption("windows");
+    await page.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(page.getByRole("article")).toHaveCount(feed.data.posts.length);
+    expect(new URL(reads[0]).searchParams.get("theme")).toBe("windows");
+  });
+
+  test("integration search controls and URL validation enforce the HTTP 200-character cap", async ({ page }) => {
+    await mockApi(page);
+    const oversizedReads: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (["/api/posts", "/api/overview"].includes(url.pathname) && (url.searchParams.get("search")?.length ?? 0) > 200) oversizedReads.push(request.url());
+    });
+    const search = "x".repeat(200);
+    for (const path of ["/feed", "/"]) {
+      await page.goto(path);
+      const input = page.getByLabel("Search observations");
+      await expect(input).toHaveAttribute("maxlength", "200");
+      await input.fill(search);
+      await input.press("End");
+      await input.press("y");
+      await expect(input).toHaveValue(search);
+      const request = page.waitForRequest((req) => new URL(req.url()).pathname === (path === "/feed" ? "/api/posts" : "/api/overview") && new URL(req.url()).searchParams.get("search") === search);
+      await page.getByRole("button", { name: "Apply", exact: true }).click();
+      expect(new URL((await request).url()).searchParams.get("search")).toHaveLength(200);
+      await page.goto(`${path}?${new URLSearchParams({ search: `${search}y` })}`);
+      await expect(page.getByRole("main").getByRole("alert")).toContainText("invalid_input");
+    }
+    expect(oversizedReads).toEqual([]);
+  });
 });
 
 test("review3 unknown-identity drilldowns keep only target time and search scope", async ({ page }) => {

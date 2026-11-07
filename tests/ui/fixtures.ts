@@ -53,7 +53,7 @@ export const overview = sample<OverviewData>({
     { utcDay: "2026-11-04", count: 7 }, { utcDay: "2026-11-05", count: 6 }, { utcDay: "2026-11-06", count: 7 },
   ],
   feedbackWithoutTimestampCount: 0,
-  themeCounts: { AI: 22, developer_tools: 14, accessibility: 9, cloud: 7 },
+  themeCounts: { "ai/copilot": 22, windows: 14, security: 9, "azure/cloud": 7 },
 }, partialCoverage);
 
 export const emptyOverview = sample<OverviewData>({
@@ -69,7 +69,7 @@ export function observation(overrides: Partial<TargetPostDto> = {}): TargetPostD
     postedAt: "2026-11-06T09:30:00Z",
     text: "[Synthetic observation] An imaginary team is exploring more accessible developer tools. This is authored solely for UI testing.",
     relations: ["authored"], metrics: { replyCount: 28, quoteCount: 7, likeCount: 164, repostCount: 12 },
-    references: [], effectiveAnalysis: { analyzerVersion: "synthetic-ui-v1", sentiment: "positive", score: 0.6, themes: ["developer_tools", "accessibility"], language: "en", validity: "ok" },
+    references: [], effectiveAnalysis: { analyzerVersion: "synthetic-ui-v1", sentiment: "positive", score: 0.6, themes: ["ai/copilot", "windows"], language: "en", validity: "ok" },
     ...overrides,
   };
 }
