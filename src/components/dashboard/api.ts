@@ -1,15 +1,13 @@
-import type { Boundary, JobStatus, Mode } from "@/lib/contracts/domain";
+import type { Boundary, Mode } from "@/lib/contracts/domain";
 import type { FailureDto } from "@/lib/contracts/errors";
 import type {
   CoverageDto, DetailData, FeedData, ModeReadSuccessDto, OverviewData, TargetPostDto,
+  TargetDto, TargetsData, SyncJobData,
 } from "@/lib/contracts/read-models";
-import type { LeaseToken } from "@/lib/contracts/storage";
-import type { DemoTarget } from "@/lib/store/demo";
 
-// Temporary structural projections until ST-15's shared TargetsData/SyncData land.
-export type TargetSummary = DemoTarget & { readonly displayName: string; readonly enabled: boolean };
-export type TargetsPayload = { readonly targets: readonly TargetSummary[] };
-export type SyncPayload = Pick<LeaseToken, "jobId"> & { readonly status: JobStatus };
+export type TargetSummary = TargetDto;
+export type TargetsPayload = TargetsData;
+export type SyncPayload = SyncJobData;
 
 export class ApiReadError extends Error {
   constructor(

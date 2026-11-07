@@ -123,6 +123,13 @@ export interface TargetsData {
   readonly targets: readonly TargetDto[];
 }
 
+export interface SyncJobData {
+  readonly jobId: string;
+  readonly status: JobStatus;
+  readonly startedAt?: string;
+  readonly finishedAt?: string | null;
+}
+
 export type UnscoredCategory =
   | "withheld"
   | "unknown_availability"

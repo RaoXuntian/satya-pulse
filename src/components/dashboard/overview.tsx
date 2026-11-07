@@ -29,6 +29,7 @@ function OverviewRead() {
   const valid = filtersValid(new URLSearchParams(params));
   const query = readQuery(new URLSearchParams(params), mode, target!.id);
   query.delete("cursor");
+  query.delete("pageSize");
   const { state, refresh } = useApi(valid ? `/api/overview?${query}` : null, mode, (value): value is OverviewData => isOverview(value) && value.targetId === target!.id, generation);
   return <div className="space-y-5">
     <Filters compact />

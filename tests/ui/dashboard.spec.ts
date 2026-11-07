@@ -229,7 +229,10 @@ test("completed empty relationship streams can show bounded collected zero", asy
   await expect(page.getByText("This is not a platform-wide absence claim.", { exact: false })).toBeVisible();
 });
 
-test("unwired real route fails explicitly rather than substituting fixtures", async ({ page }) => {
+test("an explicit missing-route response never substitutes fixtures", async ({ page }) => {
+  await page.route("**/api/targets?**", (route) => route.fulfill({
+    status: 404, contentType: "text/html", body: "<h1>Not found</h1>",
+  }));
   await page.goto("/");
   await expect(page.getByRole("main").getByRole("alert")).toContainText("product API is not connected");
   await expect(page.getByRole("img", { name: "Daily confirmed feedback volume" })).toHaveCount(0);
