@@ -84,8 +84,45 @@ observed `167 !== 200`. Its isolated unchanged rerun passed **1/1**. No ST11
 assertion or budget was changed. A subsequent browser bootstrap failure exposed
 Playwright's CommonJS transform of `import.meta`; the supervisor path now uses
 the required worktree cwd, and the final full browser runs above passed.
-The parent owns the final ST18/ST19/ST20 aggregate rerun; this follow-up does not
-relabel that aggregate or the earlier 578-test source as a current full pass.
+That failed attempt remains failed. The subsequent clean committed ST17-only
+pipeline below passed; the parent still owns the expanded ST18/ST19/ST20
+aggregate rerun. When integrating the one new process regression, preserve
+the parent's additional integration tests/minimum instead of replacing their
+selector with this branch's ST17-only minimum of 20. No
+`tests/ui/theme-route.spec.ts` or other owner worktree was edited.
+
+### Subsequent clean committed full ST17 pipeline
+
+Ran `flock /root/.copilot/session-state/7fdca0d8a5f74646b2f77d6b9ac2d6b0/files/ui-ports.lock npm run verify:demo`
+on clean head **`99260dc0df0fe03e4f0f3607edc60726a8113e1c`**, **dirty=false**,
+**2026-11-07 18:36:17.195Z–18:39:58.716Z**:
+
+| Stage | Actual result |
+|---|---:|
+| Typecheck / fresh production build | both passed |
+| Unit | **373/373** |
+| Integration / registry / processes | **20/20**, including all **5/5** process regressions |
+| Actual HTTP | **12/12** |
+| Real PostgreSQL | **100/100** |
+| Inherited UI | **60/60** |
+| Actual-API browser matrix | **14/14** |
+| Executed obligations | **63/63** |
+
+**579/579 tests**, zero failures/cancelled/skipped/todo/flaky; no retries.
+Real backend termination and worker SIGKILL ran; all six owned PG
+containers/volumes recorded cleanup. The verification lock was removed only
+after awaited process cleanup. This independently covers the new supervisor
+around every verifier stage, not just direct fixture use.
+
+- Evidence: `.test-build/acceptance/7ff6f4f1-080c-41e3-a235-53213e912b7f/evidence.json`
+- Artifact SHA-256: `baf920f21b0cd1cbeb615fdd9d463a1159307274400571b91eef74616f5ea266`
+- Source SHA-256: `f59de852ed636a6e49567e30ea04ade9c3f5f74b3dfe0eaa12a0af468e4d8e2b`
+- Whole-tree SHA-256: `12466c85ce1b569beedc1c1d7d0846341b24d251758497bd80035c9852a7daec`
+- Fresh build ID: `YHfLkO2HUVEZfUi0-3xKX`.
+
+The final evidence-index update changes only Markdown, not that verified
+executable tree. This is synthetic acceptance, not independent quality, host,
+Live, publication or CI acceptance.
 
 ## Delivered paths and interfaces
 
@@ -251,6 +288,24 @@ fixed on the same branch without production changes:
 
 `ST17 review: graceful group termination permits cleanup hooks without force killing`
 also verifies graceful cleanup rather than unconditional force termination.
-These four real-process regressions passed in the full pipeline. No review
-approval or subsequent rereview is claimed; delivery does not wait indefinitely
-for another review.
+These four real-process regressions passed in the earlier full pipeline. That
+delivery did not claim approval or a subsequent rereview.
+
+### Follow-up review disposition
+
+Fresh Copilot review was requested on original PR26 at **18:35:13Z**, started
+at **18:35:38Z**, and returned as **5814352576**, `COMMENTED`, at **18:40:31Z**
+on `99260dc0df0fe03e4f0f3607edc60726a8113e1c`. Its full body, both folded
+sections and linked inline findings were read. It said **“Needs a closer look”**:
+the committed handoff available to review lacked a successful complete verifier
+run of the new Linux subreaper through real Next/PostgreSQL. It carried forward
+**4503032645** and **4503032663**, marked **4503032635** resolved, and added
+**no new inline comments**.
+
+The clean committed **579/579 + 63/63** run above supplies precisely that
+missing evidence on the reviewed executable tree, including real PG crashes,
+all 74 browser cases and all five process regressions. The initial focused-only
+handoff is superseded by this committed full-run index; both carried-forward
+threads receive the exact source/artifact binding. No approval or additional
+review is claimed, and no repeated-review wait is needed. The parent owns the
+separate aggregate thread **4503195924** and final expanded integration.
