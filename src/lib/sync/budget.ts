@@ -253,37 +253,45 @@ export class SyncBudget implements RequestBudget {
     state.signal = signal;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    const end = {
+      mono: Math.min(state.end.mono, state.host.mono),
+      wall: Math.min(state.end.wall, state.host.wall, instantMs(permit.deadline)),
+    };
     const sources = [signal, this.options.signal, this.cancellation.signal].filter(
       (source): source is AbortSignal => source !== undefined,
     );
     const cancel = () => controller.abort(new BudgetFailure("request_cancelled"));
     try {
-      const owner = await this.options.verifyLease(
-        this.options.token, this.wallDeadline(this.laneDeadline(permit.lane)),
-      );
-      if (owner.kind !== "committed") throw new BudgetFailure(owner.kind);
-      if (sources.some((source) => source.aborted)) cancel();
-      if (this.phase !== permit.lane || this.remaining(state.end) <= 0 ||
-        this.remaining(state.host) <= 0) throw new BudgetFailure("deadline_exceeded");
-      if (controller.signal.aborted) throw controller.signal.reason;
-      for (const source of sources) source.addEventListener("abort", cancel, { once: true });
+      if (sources.some((source) => source.aborted)) throw new BudgetFailure("request_cancelled");
+      if (this.phase !== permit.lane || this.remaining(end) <= 0) {
+        throw new BudgetFailure("deadline_exceeded");
+      }
+      const requestDeadline = this.wallDeadline(end);
       const aborted = new Promise<never>((_, reject) => {
-        controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+        onAbort = () => reject(controller.signal.reason);
+        controller.signal.addEventListener("abort", onAbort, { once: true });
         timer = setTimeout(() => controller.abort(new BudgetFailure("request_timeout")),
-          Math.max(1, Math.min(2_147_483_647, this.remaining(state.end), this.remaining(state.host))));
+          Math.max(1, Math.min(2_147_483_647, this.remaining(end))));
       });
+      for (const source of sources) source.addEventListener("abort", cancel, { once: true });
       const result = await Promise.race([
-        Promise.resolve().then(() => {
+        Promise.resolve().then(async () => {
           if (controller.signal.aborted) throw controller.signal.reason;
+          const owner = await this.options.verifyLease(this.options.token, requestDeadline);
+          if (controller.signal.aborted) throw controller.signal.reason;
+          if (this.remaining(end) <= 0) throw new BudgetFailure("request_timeout");
+          if (owner.kind !== "committed") throw new BudgetFailure(owner.kind);
+          if (this.phase !== permit.lane) throw new BudgetFailure("deadline_exceeded");
           return operation(Object.freeze({
             jobId: permit.jobId, epoch: permit.epoch, lane: permit.lane,
-            deadline: permit.deadline, signal: controller.signal,
+            deadline: requestDeadline, signal: controller.signal,
           }));
         }),
         aborted,
       ]);
       if (controller.signal.aborted) throw controller.signal.reason;
-      if (this.remaining(state.end) <= 0 || this.remaining(state.host) <= 0) {
+      if (this.remaining(end) <= 0) {
         controller.abort();
         throw new BudgetFailure("request_timeout");
       }
@@ -295,6 +303,7 @@ export class SyncBudget implements RequestBudget {
       throw error;
     } finally {
       clearTimeout(timer);
+      if (onAbort) controller.signal.removeEventListener("abort", onAbort);
       for (const source of sources) source.removeEventListener("abort", cancel);
     }
   }

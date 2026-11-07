@@ -177,7 +177,7 @@ or obtain `SyncJobRecord.startedAt`. Host deadline is absolute and job-scoped.
 | `finishDiscovery()` | Only after discovery legitimately finishes; transfers unused time/allowance forward to revisits, never backward. No initially due roots means tail analysis, not new-root revisits. |
 | `finishCollection()` | Ends revisits and permits tail analysis within original work deadline. |
 | `reserveRequest(token, lane, endpoint, now, hostDeadline)` | Shared `RequestPermitResult`; fresh permit per attempt/retry/lookup; rechecks after awaited lease admission. |
-| `runRequest(permit, async context => result, signal?)` | Exactly one callback, with shared `RequestContext`; cancellable **total** deadline including connection/body consumption/decoding. |
+| `runRequest(permit, async context => result, signal?)` | Exactly one callback, with shared `RequestContext`; cancellable **total** deadline including lease admission and connection/body consumption/decoding. |
 | `assertCanCommit(permit)` | Checks a normally completed response and full commit guard; returns absolute write deadline for `withLease`. |
 | `assertResponseActive(permit)` | Recheck cancellation/time **inside** fenced callback just before return; does not reserve a second commit guard. |
 | `cancel()` | Cancels pending attempts and rejects further work. |
@@ -237,16 +237,16 @@ No real X traffic, real bodies, deployment, settings changes, new PR or main wri
 
 ## Verification
 
-Final executed results (2026-11-07), from the assigned worktree:
+Final executed results after the PR19 review fixes (2026-11-07), from the assigned worktree:
 
 ```text
 npm test
-  tests 121; suites 0; pass 121; fail 0; cancelled 0; skipped 0; todo 0
-  (20 ST05 tests; 101 inherited tests, including the ST04 review additions)
+  tests 125; suites 0; pass 125; fail 0; cancelled 0; skipped 0; todo 0
+  (24 ST05 tests; 101 inherited tests, including the ST04 review additions)
 npm run test:postgres
   PostgreSQL 17.11
-  tests 49; suites 0; pass 49; fail 0; cancelled 0; skipped 0; todo 0
-  (15 production ST05 tests; 34 ST04 regressions)
+  tests 51; suites 0; pass 51; fail 0; cancelled 0; skipped 0; todo 0
+  (16 production ST05 lease tests; 35 storage tests, including the new CPU-delay regression)
   ST04 PostgreSQL container and anonymous volume removed (both isolated suites)
 npm run typecheck
   Types generated successfully; tsc --noEmit exit 0
@@ -281,14 +281,44 @@ outcome; consumers must reload persistent checkpoint/job state rather than asser
 an unacknowledged commit certainly did not happen. Timer cancellation does not
 make arbitrary CPU work safe inside transactions.
 
+## PR19 review follow-up
+
+Input implementation SHA: `3a9e6e785f53fb12806fd62a4d54af79b5a0890c`.
+Read the complete review `5812859762` and all three full comments:
+
+| Comment | Fix and executed regression |
+|---|---|
+| `4502171253` (HIGH) | `inTransaction` compares `performance.now()` with the original/tightened `expires` immediately before COMMIT. Synchronous CPU work that starves the timer now rejects and rolls back. Unit tests cover both original and tightened limits; real PG stages a full page, tightens the deadline, blocks the timer phase, and asserts **no COMMIT was sent** plus an unchanged complete snapshot. |
+| `4502171271` | The crash test attaches its error listener to a test-only raw checkout adapter, not the scoped client. It asserts complete page/checkpoint staging, a successful owned-backend `pg_terminate_backend(pid, 1000)`, expected PostgreSQL/connection failure (not TypeError), connection destruction, absent backend PID, full rollback and successful replay. |
+| `4502171303` | `runRequest` installs its timeout/abort race **before** `verifyLease`. Admission uses the minimum permit/host deadline, also capped by the published ISO permit cutoff to prevent millisecond rounding from extending it. Timed-out or cancelled late admission never invokes HTTP or obtains a commit guard. Tests cover a nonsettling admission, external/global cancellation, late resolution, and a real singleton lock blocking a 20ms permit while finish remains possible. |
+
+The original 121/121 and 49/49 command counts were genuine outputs, but the
+original crash test was a **false-positive crash assertion**: an unrelated TypeError
+could satisfy it. Those counts must not be used as evidence of actual backend
+termination. The corrected test above now establishes that evidence.
+
+Before the production fixes, all four new targeted unit tests failed (CPU overrun
+and three admission interruption cases), and the real-PG CPU test detected an
+overdue COMMIT being sent. After the fixes, the complete 125/125 and 51/51 suites
+and typecheck passed. The narrowed error assertion was not weakened to accept
+an arbitrary rejection.
+
+This follow-up changes `db/repositories.ts`, `sync/budget.ts`, their unit/PG tests,
+the test compiler export and this handoff only. Public signatures and shared DTOs
+remain compatible with ST08/ST11 consumers based on the input SHA. No scheduler,
+query/UI, migration or gate changed. The xhigh reason additionally covers
+microtask-versus-timer interleavings and avoiding false-positive crash evidence;
+the runtime setting remains unverifiable. Downstream must merge and revalidate
+its integrated suites; local passing tests do not constitute external review approval.
+
 ## Suggested Draft PR body (parent creates the PR)
 
 **Summary:** Implement ST05 production/Demo single-row leases, deadline/budget
 infrastructure and atomic fenced Demo metadata/snapshot seam. Integrate accepted
 ST04 review fixes. Preserve shared DTOs and expose real internal UUIDs.
 
-**Validation:** `npm test` 121/121; `npm run test:postgres` 49/49 on isolated
-PostgreSQL 17.11 (15 production lease tests + 34 storage regressions);
+**Validation:** `npm test` 125/125; `npm run test:postgres` 51/51 on isolated
+PostgreSQL 17.11 (16 production lease tests + 35 storage regressions);
 `npm run typecheck` and `git diff --check` pass. A25/A36/A37/A38/A49/A54 covered.
 
 **Review focus:** same-client fences and deadline rollback; stale owner rejection;

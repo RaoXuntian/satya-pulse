@@ -127,6 +127,7 @@ export async function inTransaction<T>(
       if (state.repositoryFailure) throw state.failure;
       throw new Error("transaction_aborted", { cause: state.failure });
     }
+    if (performance.now() >= expires) throw new Error("transaction_timeout");
     active = false;
     const committed = await Promise.race([connection.query("COMMIT"), timeout]);
     if (committed.command === "ROLLBACK") throw new Error("transaction_aborted");

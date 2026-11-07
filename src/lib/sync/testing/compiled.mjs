@@ -22,4 +22,4 @@ export const { SyncBudget, BudgetFailure } = require(path.join(build, "lib/sync/
 export const { createDemoSyncConfig, DEMO_T11_PROVENANCE } = require(path.join(build, "lib/sync/demo-config.js"));
 export const { createValidatedConfigSnapshot } = require(path.join(build, "lib/contracts/config.js"));
 export const { createDemoStore, metadataKey } = require(path.join(build, "lib/store/index.js"));
-export const { inTransaction } = require(path.join(build, "lib/db/repositories.js"));
+export const { inTransaction, limitTransactionTime } = require(path.join(build, "lib/db/repositories.js"));

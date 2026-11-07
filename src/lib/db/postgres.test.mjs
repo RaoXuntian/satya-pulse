@@ -24,7 +24,7 @@ execFileSync(process.execPath, [
   path.join(root, "src/lib/db/repositories.ts"), path.join(root, "src/lib/store/index.ts"),
 ], { cwd: root, stdio: "inherit" });
 const require = createRequire(import.meta.url);
-const { PostgresRepositories, inTransaction, withPostgresRepositories, sha256Text } =
+const { PostgresRepositories, inTransaction, limitTransactionTime, withPostgresRepositories, sha256Text } =
   require(path.join(build, "lib/db/repositories.js"));
 const { createDemoStore } = require(path.join(build, "lib/store/index.js"));
 const limits = { lockTimeoutMs: 2000, statementTimeoutMs: 3000, idleInTransactionTimeoutMs: 3000 };
@@ -554,18 +554,72 @@ test("transaction isolation is READ COMMITTED even when the borrowed session def
 
 test("a PostgreSQL backend crash before COMMIT exposes none of the complete staged page", async () => {
   const before = await snapshot();
-  await assert.rejects(inTransaction(pool, async (client) => {
-    client.on("error", () => {});
-    await withPostgresRepositories(client, (tx) => tx.commitPage(fullPage()));
-    const pid = (await client.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
-    await pool.query(
-      "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid=$1 AND datname=current_database() AND application_name LIKE 'st04-pg-%'",
+  let staged = false, terminated = false, pid, destroyed = false;
+  const connectionErrors = [];
+  const crashPool = {
+    async connect() {
+      const raw = await pool.connect();
+      raw.on("error", error => connectionErrors.push(error));
+      return {
+        query: (text, values) => raw.query(text, values),
+        release(destroy) { destroyed = destroy; raw.release(destroy); },
+      };
+    },
+  };
+  const isConnectionFailure = error => !(error instanceof TypeError) && (
+    error.code === "57P01" || [
+      "Connection terminated unexpectedly",
+      "Connection terminated",
+      "Client has encountered a connection error and is not queryable",
+    ].includes(error.message)
+  );
+  await assert.rejects(inTransaction(crashPool, async (client) => {
+    assert.equal(await withPostgresRepositories(client, (tx) => tx.commitPage(fullPage())), "committed");
+    assert.equal((await client.query("SELECT count(*)::int AS n FROM sync_checkpoints")).rows[0].n, 1);
+    staged = true;
+    pid = (await client.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    const result = await pool.query(
+      `SELECT pg_terminate_backend(pid, 1000) AS terminated FROM pg_stat_activity
+       WHERE pid=$1 AND datname=current_database() AND application_name LIKE 'st04-pg-%'`,
       [pid],
     );
+    assert.equal(result.rows.length, 1);
+    assert.equal(result.rows[0].terminated, true);
+    terminated = true;
     await client.query("SELECT 1");
-  }, limits));
+  }, limits), isConnectionFailure);
+  assert.equal(staged, true);
+  assert.equal(terminated, true);
+  assert.equal(destroyed, true);
+  assert.ok(connectionErrors.some(isConnectionFailure));
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE pid=$1", [pid])).rows[0].n, 0);
   assert.deepEqual(await snapshot(), before);
   assert.equal(await repositories.commitPage(fullPage()), "committed");
+});
+
+test("synchronous CPU delay after staging cannot publish past a tightened transaction deadline", async () => {
+  const before = await snapshot();
+  const commands = [];
+  let staged = false;
+  const recordingPool = {
+    async connect() {
+      const raw = await pool.connect();
+      return {
+        query(text, values) { commands.push(text); return raw.query(text, values); },
+        release: destroy => raw.release(destroy),
+      };
+    },
+  };
+  await assert.rejects(inTransaction(recordingPool, async (client) => {
+    assert.equal(await withPostgresRepositories(client, tx => tx.commitPage(fullPage())), "committed");
+    staged = true;
+    limitTransactionTime(client, 20);
+    const until = performance.now() + 40;
+    while (performance.now() < until) { /* Deliberately starve the timer phase. */ }
+  }, { ...limits, transactionTimeoutMs: 2_000 }), /transaction_timeout/);
+  assert.equal(staged, true);
+  assert.equal(commands.includes("COMMIT"), false, "expired transaction must not even send COMMIT");
+  assert.deepEqual(await snapshot(), before);
 });
 
 test("swallowed SQL failure must not report a rolled-back transaction as committed", async () => {
