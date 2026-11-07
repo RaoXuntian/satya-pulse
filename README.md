@@ -190,15 +190,23 @@ Live requires explicitly provisioned **Postgres** on the chosen host. The owner
 must provision the database, inject `DATABASE_URL` into the server environment,
 and verify the database/environment identity, credentials, connectivity,
 transaction limits and request lifetime. Do **not** assume automatic database
-injection works. ST-04 must first supply migrations; ST-14 must document and verify
-their execution against the intended database (including lease initialization)
-and verify route authentication. There is no migration command or deployment/
-injection verification in this bootstrap.
+injection works. Migrations 001–004 and isolated PostgreSQL tests now exist, but
+their execution against an intended deployed database (including lease
+initialization), host limits and route authentication remain separately gated.
+There is no authorized production migration or deployment/injection evidence.
 
 X credentials alone grant no authorization. Live remains blocked pending the
 implementation and evidence gates in `Plan.md` and `Design.md`, including
 read/send authorization, endpoint capability and retention/deletion policy.
 No real data or external X calls are authorized by this scaffold.
+
+The current offline gap index is `docs/live-evidence.json`; run
+`npm run check:evidence` and `npm run test:evidence` to check its consistency and
+the actual default-deny gate. A valid index explicitly returns
+`grantsAuthorization=false`, **Live blocked / publication blocked**.
+See [ST-19 evidence register](docs/st19-evidence-register.md) for all E1–E6,
+quality, content-policy, acceptance and publication gaps. No retention period,
+search window, entitlement or host measurement has been invented.
 
 The UI never imports the fixture harness, calls X, computes feedback membership,
 or enables another target. The server runtime still fails closed for Live.
