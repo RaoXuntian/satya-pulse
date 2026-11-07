@@ -3,7 +3,7 @@ import { metadataKey } from "../store";
 import { validateExternalId } from "../store/validation";
 import { iso, systemClocks, type SyncClocks } from "../sync/clocks";
 import type {
-  DemoLeaseStore, DemoLeaseTransaction, PostgresLeaseStore, PostgresLeaseTransaction,
+  DemoLeaseStore, DemoLeaseTransaction, PostgresLeaseStore, PostgresLeaseTransaction, SyncJobRecord,
 } from "../sync/lease";
 import type { RevisitRootRow } from "./page-commit";
 
@@ -130,6 +130,12 @@ export class DemoRevisitStore {
         lastAttemptSequence: sequence, lastAttemptAt: now };
       tx.repositories.metadataSet("lease", "singleton", { ...lease, revisitAttemptSequence: sequence });
       tx.repositories.metadataSet("revisitRoots", key, { ...row, ...attempt });
+      const job = tx.repositories.metadataGet<SyncJobRecord & {
+        readonly rootAdmissions?: Readonly<Record<string, RootAttempt>>;
+      }>("jobs", token.jobId)!;
+      tx.repositories.metadataSet("jobs", token.jobId, {
+        ...job, rootAdmissions: { ...job.rootAdmissions, [key]: attempt },
+      });
       guard?.();
       return attempt;
     });

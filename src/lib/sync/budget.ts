@@ -324,6 +324,14 @@ export class SyncBudget implements RequestBudget {
     }
   }
 
+  /** Synchronous fence guard for collection writes not tied to one response permit. */
+  assertLaneActive(lane: Lane): void {
+    if (this.isCancelled()) throw new BudgetFailure("request_cancelled");
+    if (this.phase !== lane || Math.min(this.remaining(this.laneDeadline(lane)), this.remaining(this.work)) <= 0) {
+      throw new BudgetFailure("deadline_exceeded");
+    }
+  }
+
   /** Recheck admission's original two-clock cutoff while a request is running. */
   assertRequestActive(permit: RequestPermit): void {
     const state = this.permits.get(permit);

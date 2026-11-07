@@ -304,6 +304,7 @@ test("a root only considered before failed request admission does not consume an
   const result = await h.run();
   assert.equal(h.calls.length, 2);
   assert.deepEqual(result.job.orchestration.revisitRootIds, []);
+  assert.deepEqual(result.job.rootAdmissions ?? {}, {});
   assert.equal(h.rows()[0].lastAttemptSequence, "0");
   assert.equal(result.job.coverage.unvisitedRootCount, 1);
   assert.equal(result.job.status, "partial");
@@ -708,4 +709,162 @@ test("application preserves receiver binding for injected wall and monotonic clo
   const result = await app.runSync();
   assert.equal(result.kind, "finished");
   assert.equal(result.job.status, "succeeded");
+});
+
+for (const lane of ["discovery", "revisit"]) {
+  test(`review follow-up: held first ${lane} root request excludes only admitted roots from unvisited coverage`, async () => {
+    const entered = deferred(), held = deferred();
+    const ids = ["100", "200", "300"];
+    const h = await harness({
+      roots: lane === "revisit" ? ids : [],
+      page: async (request) => {
+        if (request.stream === "replies:100") {
+          entered.resolve();
+          await held.promise;
+        }
+        return ok(lane === "discovery" && request.stream === "authored_timeline" ? ids.map((id) => rootPost(id)) : [],
+          null, request.lowerBound.kind);
+      },
+    });
+    const running = h.run();
+    await entered.promise;
+    let admission;
+    try {
+      const snapshot = h.store.snapshot(), job = snapshot.metadata.jobs[0][1];
+      const progress = demoCoverage(snapshot, targetId, h.config, h.clocks.iso(), job);
+      const stream = progress.streams.find((row) => row.stream === "replies:100");
+      assert.equal(stream.status, "in_progress");
+      assert.equal(stream.lastAttemptAt, h.clocks.iso());
+      assert.equal(stream.reasons.some((row) => row.code === "not_visited"), false);
+      assert.equal(progress.unvisitedRootCount, 2);
+      admission = job.rootAdmissions[metadataKey(targetId, "100")];
+      assert.deepEqual(admission, {
+        targetId, rootExternalId: "100", lastAttemptSequence: "1", lastAttemptAt: h.clocks.iso(),
+      });
+      assert.equal(h.rows().filter((row) => row.lastAttemptAt !== null).length, 1);
+    } finally { held.resolve(); await running; }
+    const result = await running;
+    assert.deepEqual(result.job.rootAdmissions[metadataKey(targetId, "100")], admission);
+    assert.equal(Object.keys(result.job.rootAdmissions).length, 3);
+    assert.equal(result.job.collectionStreams[metadataKey(targetId, "replies:100")].attempts, 1);
+    assert.equal(result.job.coverage.unvisitedRootCount, 0);
+  });
+}
+
+test("review follow-up: root admission is atomic with sequence/time and preserves current job extensions", async () => {
+  const h = await lifecycle(["100"]);
+  const key = metadataKey(targetId, "100");
+  await h.lease.withLease(h.token, h.deadline, async ({ repositories: tx }) => {
+    const job = tx.metadataGet("jobs", h.token.jobId);
+    tx.metadataSet("jobs", h.token.jobId, {
+      ...job, collectionStreams: { existing: { attempts: 2 } }, ancestorVisits: { existing: ["100"] },
+      orchestration: { targetId, newRootIds: [], revisitRootIds: [], streams: {} },
+    });
+  });
+  const before = h.store.snapshot();
+  const fence = h.lease.withLease.bind(h.lease);
+  let staged = false;
+  h.lease.withLease = (owner, deadline, operation) => fence(owner, deadline, async (tx) => {
+    const attempt = await operation(tx);
+    assert.deepEqual(tx.repositories.metadataGet("jobs", owner.jobId).rootAdmissions[key], attempt);
+    assert.equal(tx.repositories.metadataGet("revisitRoots", key).lastAttemptSequence, attempt.lastAttemptSequence);
+    assert.equal(tx.repositories.metadataGet("lease", "singleton").revisitAttemptSequence, attempt.lastAttemptSequence);
+    assert.deepEqual(h.store.snapshot(), before, "no dirty reads before the attempt fence commits");
+    staged = true;
+    return attempt;
+  });
+  const result = await h.lifecycle.attempt(h.token, h.deadline, { targetId, rootExternalId: "100" });
+  assert.equal(result.kind, "committed");
+  assert.equal(staged, true);
+  await h.lease.finishJob(h.token, "partial", coverage, { extensions: { orchestration: { targetId } } });
+  const job = h.store.snapshot().metadata.jobs[0][1];
+  assert.deepEqual(job.rootAdmissions[key], result.value);
+  assert.deepEqual(job.collectionStreams, { existing: { attempts: 2 } });
+  assert.deepEqual(job.ancestorVisits, { existing: ["100"] });
+});
+
+test("review follow-up: previous job admissions do not hide unattempted roots in a later job", async () => {
+  const entered = deferred(), held = deferred();
+  let hold = false;
+  const h = await harness({
+    roots: ["100", "200", "300"], config: { maxRevisitRoots: 1 },
+    page: async (request) => {
+      if (hold && request.stream === "replies:200") {
+        entered.resolve();
+        await held.promise;
+      }
+      return request.stream.includes(":") ? fail("permission_denied") : ok();
+    },
+  });
+  await h.run();
+  hold = true;
+  const running = h.run();
+  await entered.promise;
+  try {
+    const snapshot = h.store.snapshot();
+    const job = snapshot.metadata.jobs.find(([, row]) => row.status === "running")[1];
+    assert.equal(demoCoverage(snapshot, targetId, h.config, h.clocks.iso(), job).unvisitedRootCount, 2);
+    assert.deepEqual(Object.keys(job.rootAdmissions), [metadataKey(targetId, "200")]);
+  } finally { held.resolve(); await running; }
+});
+
+for (const cutoff of ["work", "discovery", "revisit"]) {
+  test(`review follow-up: quote metadata await crossing ${cutoff} cutoff with wall rollback cannot settle empty`, async () => {
+    const h = await harness({
+      roots: cutoff === "discovery" ? ["200"] : ["100"],
+      page: (request) => cutoff === "revisit" && request.stream === "authored_timeline" ? fail("permission_denied")
+        : ok(cutoff === "discovery" && request.stream === "authored_timeline" ? [rootPost()] : [],
+          null, request.lowerBound.kind),
+    });
+    const fence = h.lease.withLease.bind(h.lease);
+    const elapsed = (h.config.maxRuntimeMs - h.config.finalizeReserveMs) / (cutoff === "work" ? 1 : 2);
+    let before;
+    h.lease.withLease = (owner, deadline, operation) => fence(owner, deadline, async (tx) => {
+      const result = await operation(tx);
+      if (!before && tx.repositories.metadataGet("jobs", owner.jobId)?.orchestration?.streams?.["quotes:100"]?.completed) {
+        before = tx.repositories.metadataGet("revisitRoots", metadataKey(targetId, "100"));
+        h.clocks.advance(elapsed);
+        h.clocks.wallJump(-elapsed);
+      }
+      return result;
+    });
+    const result = await h.run();
+    assert.ok(before, "the awaited quote metadata write consumed the remaining budget");
+    assert.equal(before.lastAttemptSequence, "1");
+    assert.ok(before.lastAttemptAt);
+    assert.deepEqual(h.rows().find((row) => row.rootExternalId === "100"), before);
+    assert.equal(result.kind, "finished");
+    assert.equal(result.job.status, "partial");
+    assert.ok(result.job.errors.some((row) => row.code === "deadline_exceeded"));
+    assert.equal(result.job.orchestration.streams["replies:100"].completed, true);
+    assert.equal(result.job.orchestration.streams["quotes:100"].completed, true);
+    assert.equal(result.job.rootAdmissions[metadataKey(targetId, "100")].lastAttemptSequence, "1");
+  });
+}
+
+test("review follow-up: two-clock settlement guard rolls back expiry after staged writes and retains actual attempt", async () => {
+  for (const cutoff of ["work", "lane"]) {
+    const h = await lifecycle(["100"]);
+    const budget = new SyncBudget({
+      config: h.config, token: h.token, clocks: h.clocks, startedAt: h.clocks.iso(), startedMonotonicMs: 0,
+      dueRootCount: 1, hasAnalysisBacklog: false, verifiedHostDeadline: null,
+      verifyLease: (token, deadline) => h.lease.checkLease(token, deadline),
+    });
+    budget.finishInitialAnalysis(false);
+    if (cutoff === "work") budget.finishDiscovery();
+    else budget.abandonDiscovery();
+    const attempt = (await h.lifecycle.attempt(h.token, h.deadline, { targetId, rootExternalId: "100" })).value;
+    const before = h.store.snapshot();
+    let checks = 0;
+    await assert.rejects(h.lifecycle.settle(h.token, h.deadline, attempt, "empty", () => {
+      if (++checks === 2) {
+        const elapsed = (h.config.maxRuntimeMs - h.config.finalizeReserveMs) / (cutoff === "work" ? 1 : 2);
+        h.clocks.advance(elapsed);
+        h.clocks.wallJump(-elapsed);
+      }
+      budget.assertLaneActive("revisit");
+    }), (error) => error.code === "deadline_exceeded");
+    assert.equal(checks, 2, "guard checks both before and after the settlement mutation");
+    assert.deepEqual(h.store.snapshot(), before);
+  }
 });

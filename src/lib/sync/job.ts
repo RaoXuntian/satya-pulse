@@ -22,6 +22,7 @@ interface StreamRun {
   readonly at: string;
 }
 export interface DemoJobRecord extends SyncJobRecord {
+  readonly rootAdmissions?: Readonly<Record<string, RootAttempt>>;
   readonly collectionStreams?: Readonly<Record<string, {
     readonly attempts: number;
     readonly lastAttemptAt?: string;
@@ -110,7 +111,10 @@ export function demoCoverage(
     };
   });
   const scopes = snapshot.scopes.filter((row) => row.targetId === targetId);
-  const attempted = new Set([...(job?.orchestration?.newRootIds ?? []), ...(job?.orchestration?.revisitRootIds ?? [])]);
+  const attempted = new Set([
+    ...(job?.orchestration?.newRootIds ?? []), ...(job?.orchestration?.revisitRootIds ?? []),
+    ...Object.values(job?.rootAdmissions ?? {}).filter((row) => row.targetId === targetId).map((row) => row.rootExternalId),
+  ]);
   const backlog = describeBacklog(analysisRows(snapshot, targetId, config.analyzerVersion), [], now);
   return {
     streams,
@@ -293,9 +297,8 @@ export class DemoSyncRunner {
             });
             complete = complete && !activeBudget.isCancelled() && !lost;
             const settled = await revisits.settle(token, deadline, attempt,
-              complete && !deferredLookup ? engagement ? "engagement" : "empty" : "incomplete", () => {
-                if (activeBudget.isCancelled()) throw new BudgetFailure("request_cancelled");
-              });
+              complete && !deferredLookup ? engagement ? "engagement" : "empty" : "incomplete",
+              () => activeBudget.assertLaneActive(lane));
             if (settled.kind !== "committed") report(settled.kind);
             await persist(deadline);
             return complete;
