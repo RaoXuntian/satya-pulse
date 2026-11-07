@@ -6,6 +6,8 @@
     "node": ">=20.9.0"
   },
   "scripts": {
+    "check:evidence": "node scripts/check-live-evidence.mjs",
+    "test:evidence": "node --conditions=react-server --test tests/live-evidence.test.mjs",
     "dev": "node scripts/local-server.mjs dev",
     "build": "NEXT_TELEMETRY_DISABLED=1 next build",
     "start": "node scripts/local-server.mjs start",
