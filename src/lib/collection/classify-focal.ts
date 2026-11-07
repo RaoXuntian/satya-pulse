@@ -40,7 +40,7 @@ export function classifyFocal(
 
   const visited = new Set<string>();
   let current = candidate;
-  for (let depth = 0; depth < limits.parentSafetyHops; depth++) {
+  for (let depth = 0; depth <= limits.parentSafetyHops; depth++) {
     if (visited.has(current.externalId)) return result("pending_ancestor", null, "cycle");
     visited.add(current.externalId);
     const parentId = replyParent(current);
@@ -49,6 +49,7 @@ export function classifyFocal(
         ? result("out_of_focal")
         : result("pending_ancestor", null, "unknown_ancestry", [current.externalId]);
     }
+    if (depth === limits.parentSafetyHops) return result("pending_ancestor", null, "safety_limit");
     if (parentId === root.externalId) {
       const actualDepth = depth + 1;
       return result(actualDepth <= limits.maxReplyDepth ? "in_focal" : "beyond_depth", actualDepth);
