@@ -4,7 +4,7 @@ import path from "node:path";
 import test, { after, before, beforeEach } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { createIsolatedPostgres } from "../db/testing/postgres-cluster.mjs";
-import { PostgresLeaseStore, createDemoSyncConfig, inTransaction, root } from "./testing/compiled.mjs";
+import { PostgresLeaseStore, SyncBudget, createDemoSyncConfig, inTransaction, root } from "./testing/compiled.mjs";
 import { targetId, coverage, page, deferred } from "./testing/fixtures.mjs";
 
 const limits = {
@@ -304,4 +304,50 @@ test("DB work deadline tightens a caller's distant deadline and releases staged 
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM posts")).rows[0].n, 0);
   await assert.rejects(captured.query("SELECT 1"), /closed/);
   assert.equal((await lease.finishJob(token, "partial", coverage)).kind, "committed");
+});
+
+test("20ms request admission waiting on the real singleton lock cannot spend lane/commit reserve", async () => {
+  const startedMonotonicMs = performance.now();
+  const requestConfig = createDemoSyncConfig({
+    t11: { ...config.t11, requestCapMs: { resolveTarget: 20, fetchPage: 20, lookupPosts: 20 } },
+  });
+  const token = (await lease.beginJob(requestConfig, "demo")).token;
+  const admissionDeadlines = [];
+  let release, emitted = false, timer;
+  const budget = new SyncBudget({
+    config: requestConfig, token, startedMonotonicMs,
+    startedAt: new Date(Date.parse(token.expiresAt) - config.maxRuntimeMs - config.leaseGraceMs).toISOString(),
+    dueRootCount: 1, hasAnalysisBacklog: false, verifiedHostDeadline: null,
+    verifyLease: async (owner, cutoff) => {
+      admissionDeadlines.push(cutoff);
+      if (admissionDeadlines.length === 1) {
+        const checked = await lease.checkLease(owner, cutoff);
+        if (checked.kind === "committed") release = await lockRow();
+        return checked;
+      }
+      return lease.checkLease(owner, cutoff);
+    },
+  });
+  budget.finishInitialAnalysis(false);
+  try {
+    const grant = await budget.reserveRequest(token, "discovery", "fetchPage", new Date().toISOString(), null);
+    assert.equal(grant.kind, "permitted");
+    const outcome = await Promise.race([
+      budget.runRequest(grant.permit, async () => { emitted = true; }).then(
+        () => ({ kind: "success" }), error => ({ kind: "error", error }),
+      ),
+      new Promise(resolve => { timer = setTimeout(() => resolve({ kind: "stalled" }), 300); }),
+    ]);
+    assert.equal(outcome.kind, "error");
+    assert.ok(["request_timeout", "deadline_exceeded"].includes(outcome.error.code));
+    assert.equal(admissionDeadlines.length, 2, "the second owner check actually attempted admission");
+    assert.ok(Date.parse(admissionDeadlines[1]) <= Date.parse(grant.permit.deadline));
+    assert.equal(emitted, false);
+    assert.throws(() => budget.assertCanCommit(grant.permit));
+  } finally {
+    clearTimeout(timer);
+    await release?.();
+  }
+  assert.equal((await lease.finishJob(token, "partial", coverage)).kind, "committed");
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM sync_checkpoints")).rows[0].n, 0);
 });

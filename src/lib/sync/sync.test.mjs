@@ -3,7 +3,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   DemoLeaseStore, SyncBudget, createDemoSyncConfig, createDemoStore, metadataKey,
-  createValidatedConfigSnapshot, DEMO_T11_PROVENANCE, inTransaction,
+  createValidatedConfigSnapshot, DEMO_T11_PROVENANCE, inTransaction, limitTransactionTime,
 } from "./testing/compiled.mjs";
 import { clock, smallConfig, coverage, targetId, page, post, deferred } from "./testing/fixtures.mjs";
 
@@ -401,3 +401,73 @@ test("concurrent budget reservations cannot overspend; global cancellation abort
   body.resolve();
   assert.equal(s.budget.reserveAnalysis(), null);
 });
+
+test("synchronous CPU work cannot COMMIT past original or tightened transaction lifetime", async () => {
+  for (const tighten of [false, true]) {
+    const commands = [];
+    const pool = { connect: async () => ({
+      async query(sql) { commands.push(sql); return { rows: [], command: sql }; },
+      release() {},
+    }) };
+    await assert.rejects(inTransaction(pool, async (client) => {
+      await client.query("INSERT staged");
+      if (tighten) limitTransactionTime(client, 10);
+      const until = performance.now() + 30;
+      while (performance.now() < until) { /* Deliberately starve the timer phase. */ }
+    }, {
+      lockTimeoutMs: 1_000, statementTimeoutMs: 1_000, idleInTransactionTimeoutMs: 1_000,
+      transactionTimeoutMs: tighten ? 1_000 : 10,
+    }), /transaction_timeout/);
+    assert.ok(commands.includes("INSERT staged"));
+    assert.equal(commands.includes("COMMIT"), false);
+    assert.ok(commands.includes("ROLLBACK"));
+  }
+});
+
+for (const interruption of ["timeout", "external abort", "global cancel"]) {
+  test(`request ${interruption} bounds pending lease admission and rejects late admission`, async () => {
+    const admission = deferred(), entered = deferred();
+    let checks = 0, admissionDeadline, emitted = 0, timer;
+    const s = await setup({
+      config: { t11: {
+        ...smallConfig.t11, requestCapMs: { resolveTarget: 20, fetchPage: 20, lookupPosts: 20 },
+      } },
+      verifyLease: async (_token, cutoff) => {
+        checks += 1;
+        if (checks === 1) return { kind: "committed" };
+        admissionDeadline = cutoff;
+        entered.resolve();
+        return admission.promise;
+      },
+    });
+    s.budget.finishInitialAnalysis(false);
+    const grant = await request(s, "discovery", "fetchPage", deadline(s.clocks, 15));
+    const abort = new AbortController();
+    const running = s.budget.runRequest(grant.permit, async () => { emitted += 1; return page(); }, abort.signal);
+    const settled = running.then(
+      () => ({ kind: "success" }), error => ({ kind: "error", error }),
+    );
+    try {
+      await entered.promise;
+      if (interruption === "external abort") abort.abort();
+      if (interruption === "global cancel") s.budget.cancel();
+      const outcome = await Promise.race([
+        settled,
+        new Promise(resolve => { timer = setTimeout(() => resolve({ kind: "stalled" }), 250); }),
+      ]);
+      assert.equal(outcome.kind, "error", "admission must not hold the request until the lane deadline");
+      assert.equal(outcome.error.code, interruption === "timeout" ? "request_timeout" : "request_cancelled");
+      assert.equal(admissionDeadline, grant.permit.deadline, "admission uses earlier permit/host deadline");
+      assert.equal(emitted, 0);
+      assert.throws(() => s.budget.assertCanCommit(grant.permit),
+        error => error.code === "deadline_exceeded");
+    } finally {
+      clearTimeout(timer);
+      admission.resolve({ kind: "committed" });
+      await settled;
+    }
+    await delay(0);
+    assert.equal(emitted, 0, "late admission cannot send the abandoned request");
+    assert.equal(s.store.snapshot().checkpoints.length, 0);
+  });
+}
