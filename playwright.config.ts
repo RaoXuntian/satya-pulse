@@ -4,7 +4,7 @@ export default defineConfig({
   testDir: "./tests/ui",
   outputDir: "./.test-build/playwright-results",
   fullyParallel: true,
-  // Real 20ms analysis budgets must not compete with another browser worker.
+  // Keep browser/fixture compilation serial to avoid unnecessary host contention.
   workers: 1,
   retries: 0,
   reporter: [["list"]],

@@ -51,7 +51,9 @@ export const test = base.extend<{ start: Start }, { compiled: string }>({
           };
           child.stdout!.on("data", ready); child.stderr!.on("data", ready);
           child.once("error", (e) => { clearTimeout(timeout); reject(e); });
-          child.once("exit", (code) => { clearTimeout(timeout); reject(Error(`Next exit ${code}: ${output}`)); });
+          void owned.completed.then(({ exitCode, error }) => {
+            clearTimeout(timeout); reject(error ?? Error(`Next exit ${exitCode}: ${output}`));
+          });
         });
         expect([200, 503]).toContain((await request.get(`${origin}/api/status`)).status());
         return { origin, sync: () => request.post(`${origin}/api/sync`, {

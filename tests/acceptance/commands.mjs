@@ -17,7 +17,7 @@ function browser(id, config, command, minimumTests) {
 export const stages = [
   { id: "typecheck", kind: "command", command: "npm run typecheck", executable: "npm", args: ["run", "typecheck"] },
   nodeTests("unit", "test:unit", 373),
-  nodeTests("integration", "test:acceptance", 19),
+  nodeTests("integration", "test:acceptance", 20),
   { id: "build", kind: "command", command: "npm run build", executable: "npm", args: ["run", "build"] },
   nodeTests("http", "test:http:built", 12),
   nodeTests("postgres", "test:postgres", 100),

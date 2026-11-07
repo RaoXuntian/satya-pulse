@@ -1,40 +1,52 @@
-import { execFileSync, spawn } from "node:child_process";
-import { setTimeout as delay } from "node:timers/promises";
+import { spawn } from "node:child_process";
+import path from "node:path";
 
-function processes() {
-  // Only process identities/states, never another process's arguments or environment.
-  return execFileSync("ps", ["-eo", "pid=,ppid=,pgid=,stat="], { encoding: "utf8" }).trim().split("\n")
-    .map((line) => {
-      const [pid, parent, group, state] = line.trim().split(/\s+/);
-      return { pid: Number(pid), parent: Number(parent), group: Number(group), state };
-    });
-}
-function descendants(groups) {
-  const rows = processes();
-  const owned = new Set(rows.filter((row) => groups.has(row.group)).map((row) => row.pid));
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const row of rows) if (owned.has(row.parent) && !owned.has(row.pid)) {
-      owned.add(row.pid); changed = true;
-    }
-  }
-  for (const row of rows) if (owned.has(row.pid)) groups.add(row.group);
-  return rows.filter((row) => owned.has(row.pid) && !row.state.startsWith("Z"));
-}
-function signal(groups, name) {
-  for (const group of groups) {
-    try { process.kill(-group, name); }
-    catch (error) { if (error.code !== "ESRCH") throw error; }
-  }
-}
 export function spawnOwned(command, args, options = {}) {
-  if (process.platform === "win32") throw Error("Acceptance process ownership requires POSIX process groups");
-  // An isolated, awaited group, not an unref'ed/background daemon.
-  const child = spawn(command, args, { ...options, detached: true });
-  const completed = new Promise((resolve) => {
-    child.once("error", (error) => resolve({ exitCode: null, signal: null, error }));
-    child.once("exit", (exitCode, signal) => resolve({ exitCode, signal }));
+  if (process.platform !== "linux") throw Error("Acceptance process ownership requires Linux and Python 3");
+  const stdio = options.stdio ?? "pipe";
+  const streams = Array.isArray(stdio) ? stdio.slice(0, 3) : [stdio, stdio, stdio];
+  while (streams.length < 3) streams.push("pipe");
+  // The subreaper is established before spawning the stage, and survives launcher exit.
+  const child = spawn("python3", [path.resolve("tests/acceptance/process-supervisor.py"), command, ...args],
+    { ...options, detached: true, stdio: [...streams, "pipe"] });
+  const channel = child.stdio[3];
+  let resolveReady, resolveCompleted, resolveStopped, rejectStopped, stopped = false, noChild = false;
+  const ready = new Promise((resolve) => { resolveReady = resolve; });
+  const completed = new Promise((resolve) => { resolveCompleted = resolve; });
+  const shutdown = new Promise((resolve, reject) => { resolveStopped = resolve; rejectStopped = reject; });
+  void shutdown.catch(() => {}); // Failure may arrive before the owner calls stop().
+  let buffer = "";
+  channel.on("data", (chunk) => {
+    buffer += chunk;
+    const lines = buffer.split("\n");
+    buffer = lines.pop();
+    for (const line of lines) {
+      const message = JSON.parse(line);
+      if (message.type === "ready") resolveReady(true);
+      if (message.type === "completed") resolveCompleted(message);
+      if (message.type === "stopped") { stopped = true; resolveStopped(message); }
+      if (message.type === "error") {
+        noChild = true;
+        resolveReady(false);
+        resolveCompleted({ exitCode: null, signal: null, error: Error(message.error) });
+      }
+      if (message.type === "shutdown-error") rejectStopped(Error(message.error));
+    }
+  });
+  channel.on("error", rejectStopped);
+  child.once("error", (error) => {
+    noChild = !child.pid;
+    resolveReady(false);
+    resolveCompleted({ exitCode: null, signal: null, error });
+    rejectStopped(error);
+  });
+  channel.once("close", () => {
+    resolveReady(false);
+    if (!stopped) {
+      const error = Error("Owned supervisor exited before cleanup was verified");
+      resolveCompleted({ exitCode: null, signal: null, error });
+      rejectStopped(error);
+    }
   });
   const closed = new Promise((resolve) => child.once("close", resolve));
   let stopping;
@@ -42,25 +54,13 @@ export function spawnOwned(command, args, options = {}) {
     child, completed,
     stop({ graceMs = 5000, killMs = 3000 } = {}) {
       stopping ??= (async () => {
-        if (!child.pid) { await completed; await closed; return { escalated: false, groups: [] }; }
-        const groups = new Set([child.pid]);
-        let remaining = descendants(groups), escalated = false;
-        if (remaining.length) {
-          signal(groups, "SIGTERM");
-          const cutoff = Date.now() + graceMs;
-          while ((remaining = descendants(groups)).length && Date.now() < cutoff) await delay(50);
-          if (remaining.length) {
-            escalated = true;
-            signal(groups, "SIGKILL");
-            const killCutoff = Date.now() + killMs;
-            while ((remaining = descendants(groups)).length && Date.now() < killCutoff) {
-              signal(groups, "SIGKILL");
-              await delay(50);
-            }
-          }
+        if (!await ready) {
+          if (!noChild) await shutdown;
+          await closed;
+          return { escalated: false, groups: [] };
         }
-        if (remaining.length) throw Object.assign(Error("Owned process tree did not terminate"), { code: "owned_shutdown_incomplete" });
-        await completed;
+        channel.write(`${JSON.stringify({ action: "stop", graceMs, killMs })}\n`);
+        const { escalated, groups } = await shutdown;
         let timeout;
         try {
           await Promise.race([closed, new Promise((_, reject) => {
@@ -68,7 +68,7 @@ export function spawnOwned(command, args, options = {}) {
               { code: "owned_shutdown_incomplete" })), killMs);
           })]);
         } finally { clearTimeout(timeout); }
-        return { escalated, groups: [...groups] };
+        return { escalated, groups };
       })().catch((cause) => {
         throw Object.assign(Error("Owned process shutdown could not be verified", { cause }), { code: "owned_shutdown_incomplete" });
       });
