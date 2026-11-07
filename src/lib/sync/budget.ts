@@ -49,6 +49,8 @@ export class SyncBudget implements RequestBudget {
   private readonly host: Deadline;
   private phase: "initial" | "discovery" | "revisit" | "tail" = "initial";
   private discovery: Deadline;
+  private revisit: Deadline;
+  private reservedRevisitTimeMs = 0;
   private allowances: Record<Lane, number> = { discovery: 0, revisit: 0 };
   private httpAttempts = 0;
   private analysisSuccesses = 0;
@@ -86,6 +88,7 @@ export class SyncBudget implements RequestBudget {
       wall: Math.min(this.work.wall, start + usable * this.config.initialAnalysisShare),
     };
     this.discovery = { ...this.work };
+    this.revisit = { ...this.work };
     this.initialAnalysisNotRunReason = options.hasAnalysisBacklog && !this.analysisFits()
       ? "no_time" : null;
   }
@@ -108,7 +111,7 @@ export class SyncBudget implements RequestBudget {
       throw new BudgetFailure("lease_lost");
     }
   }
-  private laneDeadline(lane: Lane) { return lane === "discovery" ? this.discovery : this.work; }
+  private laneDeadline(lane: Lane) { return lane === "discovery" ? this.discovery : this.revisit; }
   private analysisFits() {
     if (this.analysisSuccesses >= this.config.maxAnalyses || this.isCancelled()) return false;
     const deadline = this.phase === "initial" ? this.initial : this.work;
@@ -127,6 +130,7 @@ export class SyncBudget implements RequestBudget {
     const remaining = Math.max(0, this.remaining(this.work));
     const http = this.config.maxHttpAttempts - this.httpAttempts;
     const discoveryTime = this.options.dueRootCount > 0 ? Math.floor(remaining / 2) : remaining;
+    this.reservedRevisitTimeMs = remaining - discoveryTime;
     this.discovery = {
       mono: this.clocks.monotonicNow() + discoveryTime,
       wall: this.clocks.wallNow() + discoveryTime,
@@ -146,6 +150,18 @@ export class SyncBudget implements RequestBudget {
       this.phase = "tail";
     }
     this.allowances.discovery = 0;
+  }
+
+  /** Stop incomplete discovery without transferring its unused time or permits. */
+  abandonDiscovery(): void {
+    if (this.phase !== "discovery") throw new Error("invalid_budget_phase");
+    const remaining = Math.min(this.reservedRevisitTimeMs, Math.max(0, this.remaining(this.work)));
+    this.revisit = {
+      mono: this.clocks.monotonicNow() + remaining,
+      wall: this.clocks.wallNow() + remaining,
+    };
+    this.allowances.discovery = 0;
+    this.phase = this.options.dueRootCount > 0 ? "revisit" : "tail";
   }
 
   finishCollection(): void {
@@ -191,7 +207,7 @@ export class SyncBudget implements RequestBudget {
         remainingHttpAttempts: this.allowances.discovery,
       }),
       revisit: Object.freeze({
-        lane: "revisit", deadline: this.wallDeadline(this.work),
+        lane: "revisit", deadline: this.wallDeadline(this.revisit),
         remainingHttpAttempts: this.allowances.revisit,
       }),
       remainingAnalysisTimeMs: Math.max(0, this.phase === "initial" ? this.remaining(this.initial)
@@ -306,6 +322,15 @@ export class SyncBudget implements RequestBudget {
       if (onAbort) controller.signal.removeEventListener("abort", onAbort);
       for (const source of sources) source.removeEventListener("abort", cancel);
     }
+  }
+
+  /** Recheck admission's original two-clock cutoff while a request is running. */
+  assertRequestActive(permit: RequestPermit): void {
+    const state = this.permits.get(permit);
+    if (!state || state.state !== "running" || this.phase !== permit.lane) throw new BudgetFailure("deadline_exceeded");
+    if (this.isCancelled() || state.signal?.aborted) throw new BudgetFailure("request_cancelled");
+    if (Math.min(this.remaining(state.end), this.remaining(state.host), this.remaining(this.work),
+      this.remaining(this.laneDeadline(permit.lane))) <= 0) throw new BudgetFailure("deadline_exceeded");
   }
 
   /** Recheck cancellation/time inside the fenced callback before it returns to COMMIT. */

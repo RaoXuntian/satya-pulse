@@ -119,6 +119,33 @@ The UI never imports the fixture harness, calls X, computes feedback membership,
 or enables another target. The server runtime still fails closed for Live; ST-15
 product routes and ST-17 integrated verification remain separate work.
 
+### Callable synthetic Demo application (ST-12)
+
+`src/lib/runtime/application.ts` now exports `createDemoApplication()`, a separate
+server-only composition root. Explicitly `await app.initialize()` once at server
+startup; `listTargets()`, `readSnapshot(targetId?)`, and `readJob(jobId)` are
+read-only. An authorized future POST can `await app.runSync(targetId?, { signal })`:
+this executes the real fenced analysis/discovery/revisit/ancestor/finalization
+pipeline, not a list of fixture operations. Feed, Overview and Detail consume the
+returned snapshot through the existing `src/lib/queries` functions.
+
+The default dataset is clearly synthetic, with authored posts, feedback, unknown
+identity, missing parents, unavailable content and depth limits. Constructor-only
+scenarios and the exact callable API are documented in
+[`docs/st12-handoff.md`](docs/st12-handoff.md). No fixture/scenario/budget overrides
+belong in HTTP request input. ST-15 still owns routes and cross-bundle instance
+sharing; the ST-02 status bootstrap and Live fail-closed behavior are unchanged.
+
+Demo state is process memory: restarting/recreating the application resets it.
+Transaction rollback is atomic, but it does not imply process-crash persistence.
+Production PostgreSQL lifecycle methods are tested separately against isolated
+real PostgreSQL; no Live provider or production database is enabled.
+
+```sh
+npm run test:orchestration
+npm run test:revisit:postgres  # isolated, UUID-owned local PostgreSQL container
+```
+
 ## Current documentation
 
 The owner accepted the R5 plan on 2026-11-06. The repository contains incremental
@@ -131,7 +158,9 @@ implementation work, not a completed or externally approved application.
 
 `Plan.md` replaces the old uppercase `PLAN.md`. These two English documents are the current implementation entry points.
 
-X-specific work is assigned primarily to Cursor. Other work defaults to Copilot using **GPT-6 Astra (`gpt-6-astra`), High reasoning**, with documented escalation to `xhigh` for complex tasks.
+Current owner assignments override the older Cursor routing: implementation is
+Copilot-only, with **GPT-6 Astra (`gpt-6-astra`)** requested and documented `xhigh`
+reasoning for cross-layer orchestration, fairness and crash invariants.
 
 Task assignments describe scoped work, not completed features. Real-data probing,
 storage, acceptance, and publication still require their separate evidence and permissions.

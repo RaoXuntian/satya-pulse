@@ -184,6 +184,13 @@ abstract class LeaseStore<T extends LeaseTransaction> {
   finishJob(
     token: LeaseToken, finalStatus: Exclude<JobStatus, "running">, coverage: CoverageDto,
   ): Promise<FencedWriteResult<void>> {
+    return this.finishWithMetadata(token, finalStatus, coverage);
+  }
+
+  protected finishWithMetadata(
+    token: LeaseToken, finalStatus: Exclude<JobStatus, "running">, coverage: CoverageDto,
+    prepare?: (job: SyncJobRecord) => SyncJobRecord,
+  ): Promise<FencedWriteResult<void>> {
     if (!["succeeded", "partial", "failed", "interrupted"].includes(finalStatus)) {
       throw new Error("invalid_job_status");
     }
@@ -193,13 +200,18 @@ abstract class LeaseStore<T extends LeaseTransaction> {
       await assertClock(session, lease, deadline);
       await session.bound(deadline);
       await session.saveJob({
-        ...job, status: finalStatus, finishedAt: iso(await session.now()), coverage,
+        ...(prepare ? prepare(job) : job), status: finalStatus, finishedAt: iso(await session.now()), coverage,
         errors: coverage.errors ?? job.errors,
       });
       await session.saveLease({ ...lease, ownerJobId: null, expiresAt: null });
       await assertClock(session, lease, deadline);
     });
   }
+}
+
+export interface DemoFinishMetadata {
+  readonly counts?: Readonly<Record<string, number>>;
+  readonly extensions?: Readonly<Record<string, unknown>>;
 }
 
 export class DemoLeaseStore extends LeaseStore<DemoLeaseTransaction> {
@@ -214,6 +226,18 @@ export class DemoLeaseStore extends LeaseStore<DemoLeaseTransaction> {
     this.clocks = options.clocks ?? systemClocks;
   }
   protected accepts(mode: Mode) { return mode === "demo"; }
+  override finishJob(
+    token: LeaseToken, finalStatus: Exclude<JobStatus, "running">, coverage: CoverageDto,
+    metadata?: DemoFinishMetadata,
+  ): Promise<FencedWriteResult<void>> {
+    const details = structuredClone(metadata ?? {});
+    const owned = new Set(["id", "mode", "status", "startedAt", "finishedAt", "config", "counts", "errors", "coverage"]);
+    if (Object.keys(details.extensions ?? {}).some((key) => owned.has(key))) throw new Error("invalid_job_metadata");
+    // Metadata only: finalization cannot reopen a content-write transaction.
+    return this.finishWithMetadata(token, finalStatus, coverage, (job) => ({
+      ...job, ...details.extensions, counts: { ...job.counts, ...details.counts },
+    }));
+  }
   protected transaction<R>(operation: (session: Session<DemoLeaseTransaction>) => Promise<R>, writeDeadline?: string) {
     const remaining = writeDeadline === undefined ? this.options.transactionTimeoutMs
       : Math.min(this.options.transactionTimeoutMs, instantMs(writeDeadline) - this.clocks.wallNow());

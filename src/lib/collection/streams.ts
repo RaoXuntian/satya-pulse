@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
-  Boundary, LeaseToken, NormalizedPage, PlatformAdapter, StreamCheckpoint, StreamKey,
+  Boundary, LeaseToken, NormalizedPage, PlatformAdapter, RequestContext, StreamCheckpoint, StreamKey,
   ValidatedConfigSnapshot,
 } from "../contracts";
 import { validateCheckpoint, validateExternalId } from "../store/validation";
@@ -83,6 +83,7 @@ export function invalidTokenCheckpoint(previous: StreamCheckpoint, now: string):
 interface PageUsage {
   readonly attempts: number;
   readonly manualRecoveryUsed: boolean;
+  readonly lastAttemptAt?: string;
 }
 type CollectionJob = Record<string, unknown> & { readonly collectionStreams?: Record<string, PageUsage> };
 
@@ -95,6 +96,8 @@ export interface DemoStreamOptions {
   readonly adapter: PlatformAdapter;
   readonly clocks?: SyncClocks;
   readonly verifiedHostDeadline: string | null;
+  /** Root scheduling stamp, after request admission and immediately before the adapter. */
+  readonly beforeRequest?: (context: RequestContext, guard: () => void) => Promise<void>;
 }
 
 export class DemoStreamCollector {
@@ -169,13 +172,22 @@ export class DemoStreamCollector {
           const usage = job.collectionStreams?.[key] ?? { attempts: 0, manualRecoveryUsed: false };
           if (usage.attempts >= config.maxPagesPerStream) return false;
           tx.repositories.metadataSet("jobs", token.jobId, {
-            ...job, collectionStreams: { ...job.collectionStreams, [key]: { ...usage, attempts: usage.attempts + 1 } },
+            ...job, collectionStreams: { ...job.collectionStreams, [key]: {
+              ...usage, attempts: usage.attempts + 1, lastAttemptAt: now(),
+            } },
           });
           return true;
         });
         if (admitted.kind !== "committed") return outcome(admitted.kind);
         if (!admitted.value) return await truncate();
-        const response = await budget.runRequest(grant.permit, (context) => {
+        const response = await budget.runRequest(grant.permit, async (context) => {
+          const guard = () => {
+            budget.assertRequestActive(grant.permit);
+            if (context.signal.aborted) throw new BudgetFailure("request_cancelled");
+          };
+          guard();
+          await this.options.beforeRequest?.(context, guard);
+          guard();
           attempts++;
           return adapter.fetchPage({
             targetExternalId: target.externalId!, stream, rootExternalId, conversationId: root?.conversationId ?? null,
