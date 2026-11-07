@@ -248,11 +248,26 @@ test("ST17 real backlog shows partial debt and bounded browser pages with distin
   await expect(page.getByRole("article")).toHaveCount(20);
   const firstIds = await page.getByRole("article").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label")));
   await page.getByRole("link", { name: /Next page/ }).click();
+  await expect(page.getByRole("article").first()).not.toHaveAttribute("aria-label", firstIds[0]!);
   await expect(page.getByRole("article")).toHaveCount(20);
   const nextIds = await page.getByRole("article").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label")));
   expect(nextIds.some((id) => firstIds.includes(id))).toBe(false);
   await openCoverage(page);
   await expect(page.getByText("Collection issue: analysis backlog", { exact: true })).toBeVisible();
+  const firstThread = await read(request, server.origin, `/api/posts/100?${scope}&pageSize=20`);
+  expect(firstThread.data.thread).toHaveLength(20);
+  expect(firstThread.nextCursor).toBeTruthy();
+  const nextThread = await read(request, server.origin,
+    `/api/posts/100?${scope}&pageSize=20&cursor=${firstThread.nextCursor}`);
+  expect(nextThread.data.thread).toHaveLength(20);
+  const threadIds = new Set(firstThread.data.thread.map((p: { id: string }) => p.id));
+  expect(nextThread.data.thread.some((p: { id: string }) => threadIds.has(p.id))).toBe(false);
+  await page.goto(`${server.origin}/posts/100`); await banner(page);
+  const thread = page.getByRole("list", { name: "Focal thread observations", exact: true });
+  await expect(thread.getByRole("article")).toHaveCount(20);
+  await page.getByRole("link", { name: /Next page/ }).click();
+  await expect(thread.getByRole("article")).toHaveCount(20);
+  await expect(thread.getByRole("article").first()).toHaveAttribute("aria-label", `Observation ${nextThread.data.thread[0].externalId}`);
 });
 
 test("ST17 synthetic deadline is an explicit failed job not a success or measured host limit", async ({ start, page, request }) => {

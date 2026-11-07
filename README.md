@@ -127,6 +127,9 @@ No retry or acceptance of `partial` as `succeeded` is enabled.
 commands. `npm run test:matrix` checks IDs, declarations and command membership,
 **not** execution. Only `verify:demo` accepts matching executed passing tests,
 with zero failures/skips/flaky retries and unchanged source/build identities.
+Identity is rechecked after every stage, including the last. Owned POSIX process
+groups receive graceful, bounded shutdown followed by awaited force termination
+when necessary; the verification lock remains held until cleanup is verified.
 Machine evidence lives under ignored `.test-build/acceptance/`; `latest.json`
 points to the latest attempt, including failures. See `docs/st17-handoff.md`.
 

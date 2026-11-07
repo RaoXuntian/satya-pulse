@@ -1,10 +1,11 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { expect, test as base, type APIRequestContext, type Page } from "@playwright/test";
 import type { ModeReadSuccessDto, SyncJobData } from "../../../src/lib/contracts";
+import { spawnOwned, type OwnedProcess } from "../processes.mjs";
 
 export const targetId = "11111111-1111-4111-8111-111111111111";
 export const scope = `mode=demo&targetId=${targetId}`;
@@ -22,7 +23,7 @@ export const test = base.extend<{ start: Start }, { compiled: string }>({
     } finally { rmSync(build, { recursive: true, force: true }); }
   }, { scope: "worker" }],
   start: async ({ compiled, request }, use) => {
-    const children: ReturnType<typeof spawn>[] = [];
+    const children: OwnedProcess[] = [];
     try {
       await use(async (scenario = "standard", fault = "", mode = "demo") => {
         const socket = net.createServer();
@@ -37,9 +38,10 @@ export const test = base.extend<{ start: Start }, { compiled: string }>({
         delete env.SATYA_PULSE_LOCAL_ISOLATION;
         delete env.DATABASE_URL;
         delete env.X_BEARER_TOKEN;
-        const child = spawn(process.execPath, ["scripts/local-server.mjs", "start", "--port", `${port}`],
+        const owned = spawnOwned(process.execPath, ["scripts/local-server.mjs", "start", "--port", `${port}`],
           { env, stdio: ["ignore", "pipe", "pipe"] });
-        children.push(child);
+        children.push(owned);
+        const child = owned.child;
         let output = "";
         await new Promise<void>((resolve, reject) => {
           const timeout = setTimeout(() => reject(Error(`Next startup timeout: ${output}`)), 30000);
@@ -57,14 +59,7 @@ export const test = base.extend<{ start: Start }, { compiled: string }>({
         }) };
       });
     } finally {
-      for (const child of children) {
-        if (child.exitCode !== null || child.signalCode !== null) continue;
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
-          child.once("exit", () => { clearTimeout(timer); resolve(); });
-          child.kill("SIGTERM");
-        });
-      }
+      for (const child of children) await child.stop();
     }
   },
 });

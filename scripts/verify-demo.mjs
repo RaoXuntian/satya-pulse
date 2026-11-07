@@ -1,10 +1,11 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { stages } from "../tests/acceptance/commands.mjs";
 import { matrix } from "../tests/acceptance/matrix.mjs";
 import { validateRegistry, verifyEvidence } from "../tests/acceptance/registry.mjs";
+import { runBoundStage } from "../tests/acceptance/processes.mjs";
 
 const root = process.cwd();
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
@@ -76,18 +77,24 @@ function browserResult(file) {
   return { tests, counts: { tests: tests.length, passed: tests.filter((t) => t.status === "passed").length,
     failed: s.unexpected, skipped: s.skipped, flaky: s.flaky, cancelled: 0, todo: 0 } };
 }
-let active, interrupted = false;
-const interrupt = () => { interrupted = true; active?.kill("SIGTERM"); };
+let active, interrupted = false, shutdownIncomplete = false;
+const interrupt = () => {
+  interrupted = true;
+  void active?.stop({ graceMs: 15000 }).catch(() => { shutdownIncomplete = true; });
+};
+function checkIdentity() {
+  if (hashTree() !== sourceTreeHash) throw Error("Source tree changed during execution; no acceptance.");
+  if (evidence.build && readFileSync(".next/BUILD_ID", "utf8").trim() !== evidence.build.buildId) {
+    throw Error("Production build changed during execution; no acceptance.");
+  }
+}
 process.once("SIGINT", interrupt); process.once("SIGTERM", interrupt);
 try {
   validateRegistry();
   save();
   for (const stage of stages) {
     if (interrupted) throw Error("Verification interrupted; no acceptance.");
-    if (hashTree() !== sourceTreeHash) throw Error("Source tree changed before stage; rerun complete pipeline.");
-    if (evidence.build && readFileSync(".next/BUILD_ID", "utf8").trim() !== evidence.build.buildId) {
-      throw Error("Production build changed during execution; no acceptance.");
-    }
+    checkIdentity();
     console.log(`\n[${stage.id}] ${stage.command}`);
     const output = path.join(directory, `${stage.id}.${stage.kind === "node" ? "jsonl" : "log"}`);
     const json = path.join(directory, `${stage.id}.json`);
@@ -99,12 +106,11 @@ try {
     const started = Date.now();
     let exitCode;
     try {
-      exitCode = await new Promise((resolve, reject) => {
-        active = spawn(stage.executable, stage.args, { cwd: root, env, stdio: ["ignore", stdout, stderr] });
-        active.once("error", reject);
-        active.once("exit", (code, signal) => resolve(signal ? 128 : code));
+      exitCode = await runBoundStage(stage.executable, stage.args, {
+        options: { cwd: root, env, stdio: ["ignore", stdout, stderr] },
+        checkIdentity, onActive: (owned) => { active = owned; },
       });
-    } finally { closeSync(stdout); closeSync(stderr); active = undefined; }
+    } finally { closeSync(stdout); closeSync(stderr); }
     const result = { id: stage.id, command: stage.command, argv: [stage.executable, ...stage.args],
       exitCode, durationMs: Date.now() - started, sourceTreeHash: hashTree(), output };
     evidence.stages.push(result);
@@ -118,12 +124,14 @@ try {
     }
     save();
   }
+  checkIdentity();
   evidence.matrix = verifyEvidence(matrix, evidence.stages, sourceTreeHash);
   evidence.status = "passed";
   evidence.finishedAt = new Date().toISOString();
   save();
   console.log(`\n63/63 executed obligations passed. Evidence: ${directory}/evidence.json`);
 } catch (error) {
+  if (error.code === "owned_shutdown_incomplete") shutdownIncomplete = true;
   evidence.status = "failed";
   evidence.failure = error.message;
   evidence.finishedAt = new Date().toISOString();
@@ -132,6 +140,7 @@ try {
   console.error(`Incomplete/failed evidence: ${directory}/evidence.json`);
   process.exitCode = 1;
 } finally {
-  rmSync(lock);
+  if (!shutdownIncomplete) rmSync(lock);
+  else console.error(`Shutdown was not proven complete; retaining ${lock} to prevent overlapping verification.`);
   process.removeListener("SIGINT", interrupt); process.removeListener("SIGTERM", interrupt);
 }
