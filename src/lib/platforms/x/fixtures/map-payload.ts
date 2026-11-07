@@ -29,7 +29,7 @@ export interface LookupMapping {
 
 export type SparseIdentityMerge =
   | { readonly ok: true; readonly post: NormalizedPost }
-  | { readonly ok: false; readonly reason: "external_id_mismatch" };
+  | { readonly ok: false; readonly reason: "external_id_mismatch" | "author_id_conflict" };
 
 const CANONICAL_ID = /^(0|[1-9][0-9]*)$/;
 
@@ -98,7 +98,7 @@ function metric(value: unknown): number | null | "invalid" {
   if (value === undefined || value === null) {
     return null;
   }
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
     return "invalid";
   }
   return value;
@@ -135,6 +135,7 @@ function referencesOf(value: unknown): readonly Reference[] | "invalid" | "absen
   }
   const references: Reference[] = [];
   const seen = new Set<string>();
+  const seenTypes = new Set<Reference["type"]>();
   for (const entry of value) {
     if (!isRecord(entry)) {
       return "invalid";
@@ -151,8 +152,15 @@ function referencesOf(value: unknown): readonly Reference[] | "invalid" | "absen
     if (seen.has(key)) {
       continue;
     }
+    if (seenTypes.has(type)) {
+      return "invalid";
+    }
     seen.add(key);
+    seenTypes.add(type);
     references.push({ type, externalId });
+  }
+  if (seenTypes.has("retweeted") && references.length !== 1) {
+    return "invalid";
   }
   return references;
 }
@@ -194,7 +202,12 @@ function usersById(body: Record<string, unknown>): Map<string, Record<string, un
       return "invalid";
     }
     const id = canonicalId(user.id);
-    if (id === null) {
+    if (
+      id === null ||
+      byId.has(id) ||
+      (user.username != null && typeof user.username !== "string") ||
+      (user.name != null && typeof user.name !== "string")
+    ) {
       return "invalid";
     }
     byId.set(id, user);
@@ -203,6 +216,9 @@ function usersById(body: Record<string, unknown>): Map<string, Record<string, un
 }
 
 function itemAvailability(item: Record<string, unknown>): Availability | "invalid" | "default" {
+  if ("withheld" in item && !isRecord(item.withheld)) {
+    return "invalid";
+  }
   if ("deleted" in item) {
     return item.deleted === true ? "deleted" : "invalid";
   }
@@ -260,19 +276,13 @@ function decodeItem(
   let authorExternalId: ExternalId | null = null;
   let authorHandle: string | null = null;
   let authorName: string | null = null;
-  if (item.author_id !== undefined) {
+  if (item.author_id !== undefined && item.author_id !== null) {
     authorExternalId = canonicalId(item.author_id);
     if (authorExternalId === null) {
       return "invalid";
     }
     const user = users.get(authorExternalId);
     if (user !== undefined) {
-      if (user.username !== undefined && typeof user.username !== "string") {
-        return "invalid";
-      }
-      if (user.name !== undefined && typeof user.name !== "string") {
-        return "invalid";
-      }
       authorHandle = blankToNull(user.username);
       authorName = blankToNull(user.name);
     }
@@ -293,7 +303,10 @@ function decodeItem(
   }
 
   if (pureRepost) {
-    if (mode === "page" && createdAt === null) {
+    if (
+      (item.text !== undefined && typeof item.text !== "string") ||
+      (mode === "page" && (createdAt === null || typeof item.text !== "string"))
+    ) {
       return "invalid";
     }
     return { orderingId, postedAt: createdAt, pureRepost: true, post: null };
@@ -302,7 +315,7 @@ function decodeItem(
   const idOnly =
     availabilitySignal === "default" &&
     item.text === undefined &&
-    item.author_id === undefined &&
+    (item.author_id === undefined || item.author_id === null) &&
     item.conversation_id === undefined &&
     item.created_at === undefined &&
     item.lang === undefined &&
@@ -382,14 +395,19 @@ function nextTokenOf(body: Record<string, unknown>): NextTokenResult {
 }
 
 function paginationTokenRejected(body: unknown): boolean {
-  if (!isRecord(body) || !Array.isArray(body.errors)) {
+  if (!isRecord(body) || !Array.isArray(body.errors) || body.errors.length === 0) {
     return false;
   }
-  return body.errors.some((error) => {
+  return body.errors.every((error) => {
     if (!isRecord(error) || !isRecord(error.parameters)) {
       return false;
     }
-    return Object.prototype.hasOwnProperty.call(error.parameters, "pagination_token");
+    const parameters = error.parameters;
+    return Object.keys(parameters).length === 1 &&
+      Array.isArray(parameters.pagination_token) &&
+      parameters.pagination_token.length > 0 &&
+      parameters.pagination_token.every((token: unknown) =>
+        typeof token === "string" && token.trim().length > 0);
   });
 }
 
@@ -473,11 +491,13 @@ export function mapCandidatePage(
     return fail("invalid_payload", response.httpStatus);
   }
   const decoded: DecodedItem[] = [];
+  const seenIds = new Set<ExternalId>();
   for (const item of response.body.data) {
     const result = decodeItem(item, users, "page");
-    if (result === "invalid") {
+    if (result === "invalid" || seenIds.has(result.orderingId)) {
       return fail("invalid_payload", response.httpStatus);
     }
+    seenIds.add(result.orderingId);
     decoded.push(result);
   }
   const token = nextTokenOf(response.body);
@@ -607,6 +627,13 @@ export function mergeSparseIdentity(
 ): SparseIdentityMerge {
   if (stored.externalId !== observed.externalId) {
     return { ok: false, reason: "external_id_mismatch" };
+  }
+  if (
+    stored.authorExternalId !== null &&
+    observed.authorExternalId !== null &&
+    stored.authorExternalId !== observed.authorExternalId
+  ) {
+    return { ok: false, reason: "author_id_conflict" };
   }
   return {
     ok: true,

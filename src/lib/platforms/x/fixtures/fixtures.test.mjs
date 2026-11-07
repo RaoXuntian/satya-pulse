@@ -1,18 +1,26 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createRequire } from "node:module";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import http2 from "node:http2";
+import net from "node:net";
+import tls from "node:tls";
+import dgram from "node:dgram";
+import dns from "node:dns";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import test, { after } from "node:test";
+import test, { after, mock } from "node:test";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../..");
 const require = createRequire(import.meta.url);
-const buildRoot = mkdtempSync(path.join(tmpdir(), "satya-pulse-st03-"));
+const buildRoot = path.join(repoRoot, ".test-build", `st03-${process.pid}`);
+mkdirSync(buildRoot, { recursive: true });
+after(() => rmSync(buildRoot, { recursive: true, force: true }));
 const fetchCalls = [];
-globalThis.fetch = () => {
-  fetchCalls.push("fetch");
+const denyNetwork = () => {
+  fetchCalls.push("network");
   throw new Error("synthetic fixtures must not call fetch");
 };
 
@@ -33,19 +41,40 @@ writeFileSync(
     files: [
       path.join(repoRoot, "src/lib/contracts/index.ts"),
       path.join(repoRoot, "src/lib/platforms/x/fixtures/index.ts"),
+      path.join(repoRoot, "src/lib/platforms/x/fixtures/contract-compatibility.typecheck.ts"),
     ],
   }),
 );
 
-execFileSync("tsc", ["--project", path.join(buildRoot, "tsconfig.json")], {
+execFileSync(process.execPath, [
+  path.join(repoRoot, "node_modules/typescript/bin/tsc"),
+  "--project", path.join(buildRoot, "tsconfig.json"),
+], {
   cwd: repoRoot,
   stdio: "inherit",
 });
 
+for (const [object, method] of [
+  [globalThis, "fetch"],
+  [http, "request"], [http, "get"],
+  [https, "request"], [https, "get"],
+  [http2, "connect"],
+  [net, "connect"], [net, "createConnection"], [net.Socket.prototype, "connect"],
+  [tls, "connect"], [dgram.Socket.prototype, "send"],
+  [dns, "lookup"], [dns, "resolve"],
+  [dns.promises, "lookup"], [dns.promises, "resolve"],
+]) {
+  mock.method(object, method, denyNetwork);
+}
+syncBuiltinESMExports();
+after(() => {
+  mock.restoreAll();
+  syncBuiltinESMExports();
+  assert.deepEqual(fetchCalls, [], "including fixture module initialization");
+});
+
 const fixtures = require(path.join(emitRoot, "platforms/x/fixtures/index.js"));
 const contracts = require(path.join(emitRoot, "contracts/index.js"));
-
-after(() => rmSync(buildRoot, { recursive: true, force: true }));
 
 function repliedTo(post) {
   return post.references.find((reference) => reference.type === "replied_to")?.externalId ?? null;
@@ -102,6 +131,15 @@ test("root quote remains a quote and is not treated as a repost", () => {
   const mapped = page(fixtures.rootQuotePage, "snowflake");
   assert.equal(mapped.posts.length, 1);
   assert.deepEqual(mapped.posts[0].references, [{ type: "quoted", externalId: "100" }]);
+  const mixed = structuredClone(fixtures.rootQuotePage);
+  mixed.body.data[0].referenced_tweets.push(
+    { type: "quoted", id: "100" },
+    { type: "replied_to", id: "310" },
+  );
+  assert.deepEqual(page(mixed, "snowflake").posts[0].references, [
+    { type: "quoted", externalId: "100" },
+    { type: "replied_to", externalId: "310" },
+  ]);
 });
 
 test("conversation payload retains focal chain, sibling, missing parent, and cycle", () => {
@@ -432,6 +470,254 @@ test("one global edge can carry two target scopes", () => {
   assert.equal(fixtures.sharedReplyScopes.length, 2);
   assert.equal(new Set(scopeKeys).size, 2);
   assert.equal(fixtures.sharedReplyScopes[0].targetId !== fixtures.sharedReplyScopes[1].targetId, true);
+});
+
+function responseWithItem(item, includes) {
+  return {
+    httpStatus: 200,
+    body: { data: [item], ...(includes === undefined ? {} : { includes }) },
+    retryAfterHeader: null,
+  };
+}
+
+function assertInvalid(result) {
+  assert.deepEqual(result, {
+    ok: false,
+    error: { code: "invalid_payload", httpStatus: 200, retryAfter: null },
+  });
+}
+
+test("repost exclusion cannot bypass text validation or swallow mixed quote references", () => {
+  const original = fixtures.timelinePage.body.data[1];
+  for (const text of [42, {}, null]) {
+    const response = responseWithItem({ ...original, text });
+    assertInvalid(fixtures.mapCandidatePage(response, "snowflake"));
+    assertInvalid(fixtures.mapCandidateLookup(response, ["110"]));
+  }
+  const mixed = responseWithItem({
+    ...original,
+    referenced_tweets: [
+      { type: "retweeted", id: "80" },
+      { type: "quoted", id: "100" },
+    ],
+  });
+  assertInvalid(fixtures.mapCandidatePage(mixed, "snowflake"));
+  assertInvalid(fixtures.mapCandidateLookup(mixed, ["110"]));
+});
+
+test("conflicting duplicate users and malformed expansion fields never invent identity", () => {
+  const original = fixtures.timelinePage.body.data[0];
+  for (const users of [
+    [{ id: "1", username: "fixture_target" }, { id: "1", username: "fixture_other" }],
+    [{ id: "1", name: 7 }],
+    [{ id: "999", username: 7 }],
+  ]) {
+    const response = responseWithItem(original, { users });
+    assertInvalid(fixtures.mapCandidatePage(response, "snowflake"));
+    assertInvalid(fixtures.mapCandidateLookup(response, ["100"]));
+  }
+});
+
+test("sparse null author fields preserve absence without weakening canonical ID checks", () => {
+  const item = fixtures.timelinePage.body.data[0];
+  const nullAuthor = page(responseWithItem({ ...item, author_id: null }), "snowflake").posts[0];
+  assert.equal(nullAuthor.authorExternalId, null);
+  assert.equal(nullAuthor.authorHandle, null);
+  const nullExpansion = page(responseWithItem(item, {
+    users: [{ id: "1", username: null, name: null }],
+  }), "snowflake").posts[0];
+  assert.equal(nullExpansion.authorExternalId, "1");
+  assert.equal(nullExpansion.authorHandle, null);
+  assert.equal(nullExpansion.authorName, null);
+  assertInvalid(fixtures.mapCandidatePage(responseWithItem({ ...item, author_id: "01" }), "snowflake"));
+});
+
+test("unsafe metrics and conflicting page IDs or parent pointers fail the entire page", () => {
+  const item = fixtures.timelinePage.body.data[0];
+  for (const badItem of [
+    { ...item, public_metrics: { like_count: Number.MAX_SAFE_INTEGER + 1 } },
+    { ...item, referenced_tweets: [{ type: "replied_to", id: "80" }, { type: "replied_to", id: "90" }] },
+    { ...item, deleted: true, withheld: null },
+  ]) {
+    const response = responseWithItem(badItem);
+    assertInvalid(fixtures.mapCandidatePage(response, "snowflake"));
+    assertInvalid(fixtures.mapCandidateLookup(response, ["100"]));
+  }
+  const duplicate = responseWithItem(item);
+  duplicate.body.data.push({ ...item, author_id: "2" });
+  assertInvalid(fixtures.mapCandidatePage(duplicate, "snowflake"));
+  assertInvalid(fixtures.mapCandidateLookup(duplicate, ["100"]));
+});
+
+test("malformed or mixed token parameters do not masquerade as confirmed token expiry", () => {
+  for (const errors of [
+    [{ parameters: { pagination_token: null } }],
+    [{ parameters: { pagination_token: [] } }],
+    [{ parameters: { pagination_token: ["synthetic"], query: ["synthetic"] } }],
+    [{ parameters: { pagination_token: ["synthetic"] } }, { parameters: { query: ["synthetic"] } }],
+  ]) {
+    const response = { ...fixtures.expiredPageToken, body: { errors } };
+    for (const result of [
+      fixtures.mapCandidatePage(response, "snowflake"),
+      fixtures.mapCandidateLookup(response, ["800"]),
+    ]) {
+      assert.equal(result.ok, false);
+      assert.equal(result.error.code, "invalid_payload");
+    }
+  }
+});
+
+test("sparse merge rejects contradictory known authors without mixing identity fields", () => {
+  const stored = page(fixtures.sparseStoredObservation, "snowflake").posts[0];
+  const observed = { ...stored, authorExternalId: "1", authorHandle: null, authorName: null };
+  const snapshot = structuredClone(stored);
+  assert.deepEqual(fixtures.mergeSparseIdentity(stored, observed), {
+    ok: false,
+    reason: "author_id_conflict",
+  });
+  assert.deepEqual(stored, snapshot);
+});
+
+test("unknown enrichment to target or other is idempotent and strictly identity-only", () => {
+  const before = page(fixtures.enrichedBefore, "snowflake").posts[0];
+  const target = { externalId: "1", handle: "fixture_target" };
+  assert.equal(contracts.classifyAuthorIdentity(before, target), "unknown");
+  for (const [response, expected] of [
+    [fixtures.enrichedObservation, "other"],
+    [fixtures.enrichedTargetObservation, "target"],
+  ]) {
+    const observed = page(response, "snowflake").posts[0];
+    const result = fixtures.mergeSparseIdentity(before, {
+      ...observed, text: "synthetic:ignored-change", availability: "deleted", references: [],
+    });
+    assert.equal(result.ok, true);
+    assert.equal(contracts.classifyAuthorIdentity(result.post, target), expected);
+    for (const key of Object.keys(before).filter((key) => !key.startsWith("author"))) {
+      assert.deepEqual(result.post[key], before[key], key);
+    }
+    assert.deepEqual(fixtures.mergeSparseIdentity(result.post, observed), result);
+    assert.deepEqual(fixtures.mergeSparseIdentity(result.post, before), result);
+    assert.equal(contracts.classifyAuthorIdentity(before, target), "unknown");
+  }
+});
+
+test("unknown mention/reply and quote fixtures use shared membership, never default to other", () => {
+  for (const [response, type, hasMention] of [
+    [fixtures.unknownMentionReplyPage, "replied_to", true],
+    [fixtures.unknownQuotePage, "quoted", false],
+  ]) {
+    const post = page(response, "snowflake").posts[0];
+    assert.deepEqual(post.references, [{ type, externalId: "100" }]);
+    const identity = contracts.classifyAuthorIdentity(post, { externalId: "1", handle: "fixture_target" });
+    const evidence = {
+      identity,
+      hasTargetLink: hasMention,
+      hasTargetMentionLink: hasMention,
+      scopedEdges: [{ type, attribution: "in_focal" }],
+    };
+    assert.equal(identity, "unknown");
+    assert.equal(contracts.isUnknownIdentityMember(evidence), true);
+    assert.equal(contracts.isConfirmedFeedbackMember(evidence), false);
+    assert.equal(post.availability, "available");
+  }
+});
+
+test("a single normalized post is target-relative and uses all shared identity vectors", () => {
+  const post = page(fixtures.timelinePage, "snowflake").posts[0];
+  for (const [target, expected] of [
+    [{ externalId: "1", handle: "different_cached_handle" }, "target"],
+    [{ externalId: "2", handle: post.authorHandle }, "other"],
+    [{ externalId: null, handle: null }, "unknown"],
+    [{ externalId: null, handle: " FIXTURE_TARGET " }, "target"],
+    [{ externalId: null, handle: "fixture_other" }, "other"],
+  ]) {
+    assert.equal(contracts.classifyAuthorIdentity(post, target), expected);
+  }
+  assert.equal("authorIdentity" in post, false);
+  for (const vector of contracts.authorIdentityVectors) {
+    assert.equal(
+      contracts.classifyAuthorIdentity(vector.evidence.post, vector.evidence.target),
+      vector.expected,
+      vector.name,
+    );
+  }
+});
+
+test("branch context and ancestor lookup supply facts without claiming focal classification", () => {
+  const roots = page(fixtures.conversationRootsPage, "snowflake").posts;
+  const focal = postById(roots, fixtures.conversationBranchNotes.focalRoot);
+  assert.equal(focal.conversationId, "1000");
+  assert.equal(repliedTo(focal), "1000");
+  assert.equal(repliedTo(postById(roots, "1000")), null);
+  const mapped = fixtures.mapCandidateLookup(fixtures.missingAncestorLookup, ["1399"]);
+  assert.equal(mapped.ok, true);
+  assert.equal(repliedTo(mapped.value.posts[0]), focal.externalId);
+  assert.deepEqual(mapped.value.unresolvedIds, []);
+  assert.equal("attribution" in mapped.value.posts[0], false);
+});
+
+test("lookup result partitions requested IDs with no fabricated posts or shared DTO additions", () => {
+  const response = {
+    httpStatus: 200,
+    body: {
+      data: [
+        ...fixtures.withheldLookup.body.data,
+        ...fixtures.deletedItemLookup.body.data,
+        ...fixtures.idOnlyLookup.body.data,
+        ...fixtures.lookupRepost.body.data,
+      ],
+      errors: fixtures.notFoundLookup.body.errors,
+    },
+    retryAfterHeader: null,
+  };
+  const result = fixtures.mapCandidateLookup(response, ["800", "801", "802", "803", "804", "805", "805"]);
+  assert.equal(result.ok, true);
+  assert.deepEqual(Object.keys(result.value).sort(), ["excludedPureRepostIds", "posts", "unresolvedIds"]);
+  assert.deepEqual(result.value.posts.map((post) => post.externalId), ["800", "801", "802"]);
+  assert.deepEqual(result.value.unresolvedIds, ["803", "805"]);
+  assert.deepEqual(result.value.excludedPureRepostIds, ["804"]);
+  assert.deepEqual(response.body.data[0], fixtures.withheldLookup.body.data[0]);
+  assert.deepEqual(Object.keys(result.value.posts[0]).sort(), [
+    "authorExternalId", "authorHandle", "authorName", "availability", "conversationId",
+    "externalId", "lang", "metrics", "postedAt", "references", "text", "url",
+  ].sort());
+  const conflicting = structuredClone(response);
+  conflicting.body.errors.push({ title: "Not Found Error", resource_type: "tweet", resource_id: "800" });
+  assertInvalid(fixtures.mapCandidateLookup(conflicting, ["800", "801", "802", "803", "804"]));
+});
+
+test("well-formed empty lookup differs from malformed containers and preserves sanitized errors", () => {
+  for (const body of [null, [], {}, { meta: {} }, { data: null }, { errors: {} }, { data: [], errors: null }]) {
+    assertInvalid(fixtures.mapCandidateLookup({ ...fixtures.idOnlyLookup, body }, ["802"]));
+  }
+  for (const body of [{ data: [] }, { errors: [] }, { data: [], errors: [] }]) {
+    const result = fixtures.mapCandidateLookup({ ...fixtures.idOnlyLookup, body }, ["802"]);
+    assert.deepEqual(result, {
+      ok: true, value: { posts: [], unresolvedIds: ["802"], excludedPureRepostIds: [] },
+    });
+  }
+  for (const response of [fixtures.permissionDenied, fixtures.unauthorized, fixtures.rateLimited, fixtures.upstream500, fixtures.upstream503]) {
+    const result = fixtures.mapCandidateLookup(response, ["802"], fixtures.mappingNow);
+    assert.deepEqual(result, fixtures.mapCandidatePage(response, "snowflake", fixtures.mappingNow));
+  }
+});
+
+test("large snowflakes, exact decoded text, and repost time boundaries remain lossless", () => {
+  const item = fixtures.timelinePage.body.data[0];
+  const response = responseWithItem({
+    ...item, id: "9007199254740993", text: "  synthetic:保留\\n\n e\u0301 😀  ",
+  });
+  response.body.data.push({ ...item, id: "9007199254740992" });
+  const mapped = page(response, "snowflake");
+  assert.equal(mapped.candidateBoundary.value, "9007199254740993");
+  assert.equal(mapped.posts[0].text, response.body.data[0].text);
+  assert.equal(page(fixtures.timelinePage, "time").candidateBoundary.value, "2026-01-01T00:00:11.000Z");
+  const emptyBody = page(responseWithItem({ ...item, text: "" }), "time").posts[0];
+  assert.equal(emptyBody.availability, "available");
+  assert.equal(emptyBody.text, "");
+  const missingTime = { ...item };
+  delete missingTime.created_at;
+  assertInvalid(fixtures.mapCandidateLookup(responseWithItem(missingTime), ["100"]));
 });
 
 test("fixture sources do not name live X hosts, credentials, or sockets", () => {

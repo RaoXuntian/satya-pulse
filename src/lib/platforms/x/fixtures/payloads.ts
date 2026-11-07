@@ -337,3 +337,65 @@ export const enrichedBefore = ok({
     },
   ],
 });
+
+export const enrichedTargetObservation = ok({
+  data: [{
+    id: "901",
+    text: "synthetic:identity:901",
+    author_id: "1",
+    conversation_id: "901",
+    created_at: "2026-01-01T00:09:01.000Z",
+  }],
+  includes: { users: [{ id: "1", username: "fixture_target", name: "Fixture Target" }] },
+});
+
+export const unknownMentionReplyPage = ok({
+  data: [{
+    id: "411",
+    text: "synthetic:unknown-mention-reply:411",
+    conversation_id: "100",
+    created_at: "2026-01-01T00:04:01.000Z",
+    referenced_tweets: [{ type: "replied_to", id: "100" }],
+  }],
+});
+
+export const unknownQuotePage = ok({
+  data: [{
+    id: "412",
+    text: "synthetic:unknown-quote:412",
+    conversation_id: "412",
+    created_at: "2026-01-01T00:04:02.000Z",
+    referenced_tweets: [{ type: "quoted", id: "100" }],
+  }],
+});
+
+export const conversationRootsPage = ok({
+  data: [
+    {
+      id: "1000",
+      text: "synthetic:conversation-root:1000",
+      author_id: "3",
+      conversation_id: "1000",
+      created_at: "2026-01-01T00:00:00.000Z",
+    },
+    {
+      id: "1100",
+      text: "synthetic:focal-mention-reply:1100",
+      author_id: "2",
+      conversation_id: "1000",
+      created_at: "2026-01-01T00:01:00.000Z",
+      referenced_tweets: [{ type: "replied_to", id: "1000" }],
+    },
+  ],
+});
+
+export const missingAncestorLookup = ok({
+  data: [{
+    id: "1399",
+    text: "synthetic:resolved-parent:1399",
+    author_id: "3",
+    conversation_id: "1000",
+    created_at: "2026-01-01T00:03:00.000Z",
+    referenced_tweets: [{ type: "replied_to", id: "1100" }],
+  }],
+});
