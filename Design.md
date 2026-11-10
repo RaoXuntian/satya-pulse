@@ -787,7 +787,9 @@ anonymous dashboard reads and server-only collection authorization. This superse
 local-only access assumption, not the evidence or no-fallback requirements. The server
 operator approves public display/read for an exact scope; anonymous visitors never inherit
 the operator's right to send X requests. The remote activation process and its finite initial
-capacity are documented in [render-deployment.md](docs/render-deployment.md).
+capacity are documented in [live-activation.md](docs/live-activation.md). The selected
+VM topology and isolated runtime are in [vm-deployment.md](docs/vm-deployment.md);
+the existing port 443 service is not replaced.
 
 The follow-up X-login requirement adds an OAuth 2.0 PKCE session as a refresh-admission
 credential; it does not replace the operator's endpoint/policy/billing authorization.

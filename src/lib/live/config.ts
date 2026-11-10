@@ -1,4 +1,6 @@
 import "server-only";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
 import { createValidatedConfigSnapshot, type RuntimeConfigInput, type ValidatedConfigSnapshot } from "../contracts";
 import {
   evaluateActivityGate, type ActivityScope, type EvidenceRecord, type GateContext, type HttpAuthorization,
@@ -66,7 +68,14 @@ function configInput(value: unknown): value is RuntimeConfigInput {
 }
 export function readLiveSettings(environment: RuntimeEnvironment = process.env): LiveSettings {
   try {
-    const input: unknown = JSON.parse(environment.SATYA_PULSE_LIVE_SETTINGS ?? "");
+    let raw = environment.SATYA_PULSE_LIVE_SETTINGS ?? "";
+    const file = environment.SATYA_PULSE_LIVE_SETTINGS_FILE;
+    if (file) {
+      if (raw.trim() || !isAbsolute(file) || statSync(file).size > 65536) throw new LiveConfigurationError("invalid_config");
+      raw = readFileSync(file, "utf8");
+    }
+    if (Buffer.byteLength(raw, "utf8") > 65536) throw new LiveConfigurationError("invalid_config");
+    const input: unknown = JSON.parse(raw);
     if (!record(input) || !scope(input.scope) || !http(input.http) || !configInput(input.config) ||
         (input.login !== undefined && (!http(input.login) || input.login.kind !== "probe")) ||
         !record(input.credits) || !nonempty(input.credits.id) ||
@@ -83,6 +92,16 @@ export function readLiveSettings(environment: RuntimeEnvironment = process.env):
       throw new LiveConfigurationError("invalid_config");
     }
     const config = createValidatedConfigSnapshot(input.config);
+    let deployedVersion = environment.SATYA_PULSE_APPLICATION_VERSION ?? environment.RENDER_GIT_COMMIT;
+    const manifest = resolve("release.json");
+    if (existsSync(manifest)) {
+      if (statSync(manifest).size > 65536) throw new LiveConfigurationError("invalid_config");
+      const release: unknown = JSON.parse(readFileSync(manifest, "utf8"));
+      if (!record(release) || !nonempty(release.sourceRevision)) throw new LiveConfigurationError("invalid_config");
+      if (deployedVersion && deployedVersion !== release.sourceRevision) throw new LiveConfigurationError("invalid_config");
+      deployedVersion = release.sourceRevision;
+    }
+    if (deployedVersion && input.scope.applicationVersion !== deployedVersion) throw new LiveConfigurationError("invalid_config");
     if (config.mode !== "live" || config.maxRuntimeMs > 25_000 || config.maxHttpAttempts > 80 ||
         config.maxNewRoots > 20 || config.maxRevisitRoots > 30 || config.maxPagesPerStream > 5 ||
         config.maxAnalyses > 200 || config.maxLookupIdsPerRoot > 20 || config.requestedPageSize > 100 ||

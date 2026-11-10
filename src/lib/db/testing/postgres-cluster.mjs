@@ -3,13 +3,19 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 
-const image = "postgres:17-alpine@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac";
+const images = {
+  "16": "postgres:16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139",
+  "17": "postgres:17-alpine@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac",
+};
 
 export async function createIsolatedPostgres({
   command = execFileSync,
   environment = process.env,
   Pool = pg.Pool,
 } = {}) {
+  const version = environment.SATYA_TEST_POSTGRES_MAJOR ?? "17";
+  if (!Object.hasOwn(images, version)) throw new Error("Tests support only the pinned PostgreSQL 16/17 images");
+  const image = images[version];
   const cliEnvironment = Object.freeze({ ...environment });
   const execute = (args, env) => command("docker", args, {
     encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"], env,

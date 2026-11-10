@@ -2,13 +2,16 @@
 
 Satya-first public-conversation monitor with a runnable synthetic Next.js Demo
 for authored posts, mentions, scoped replies/quotes, and heuristic text emotion.
-The local Demo remains synthetic. A separate **Render/Live deployment path** now
+The local Demo remains synthetic. A separate **VM/Live deployment path** now
 exists, but actual X capabilities, data policy, host configuration and deployment
 must be supplied and verified; this repository is not proof of a real-data deployment.
 
 ## Remote public dashboard and real-data setup
 
-See [Render deployment and activation](docs/render-deployment.md) and `render.yaml`.
+See [Ubuntu VM deployment](docs/vm-deployment.md) and [Live activation](docs/live-activation.md).
+The selected setup uses the owner's existing Ubuntu 24.04 x86_64 VM and local PostgreSQL 16.
+An independent HTTPS endpoint on port 8443 leaves the existing port 443 application untouched.
+The deployment package supplies Node 22 without replacing the server's existing NVM installation.
 The remote profile supports anonymous reads, a separate admin-token-protected sync,
 official X HTTP transport with durable authorization/credit caps, and persistent Postgres
 storage using the existing recovery/identity/analysis contracts. Anonymous visitors read
@@ -17,9 +20,9 @@ budget. Private admin authorization remains available for initial import. There 
 fixture fallback for Live failures. Deleted-original archival/display is not enabled.
 
 `npm start` still means **localhost Demo**. Use `npm run start:remote` only with
-explicit remote configuration. The Blueprint proposes paid services; review and
-approve current platform pricing before creating them. No cloud account, service,
-X token or permission has been created by committing this code.
+explicit remote configuration. No new managed-hosting/database subscription is required.
+The old paid Render Blueprint was removed. Existing VM charges still apply; no cloud
+account, X token, certificate, remote installation or permission is created merely by this code.
 
 Startup, reproducible scenarios, exact verification, per-ST revisions/PRs,
 merge order and external blocks: [Demo delivery runbook](docs/demo-runbook.md).

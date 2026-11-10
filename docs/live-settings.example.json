@@ -1,7 +1,7 @@
 {
   "scope": {
     "designRevision": "replace-with-the-reviewed-commit",
-    "environmentId": "replace-with-your-render-service-id",
+    "environmentId": "replace-with-your-vm-environment-id",
     "targetId": "22222222-2222-4222-8222-222222222222",
     "databaseIdentity": "replace-with-database-identity-from-migration-output",
     "accountId": "replace-with-your-x-app-id-not-a-token",

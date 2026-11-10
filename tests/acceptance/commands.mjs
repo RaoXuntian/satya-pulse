@@ -25,6 +25,7 @@ export const stages = [
   nodeTests("http", "test:http:built", 12),
   nodeTests("postgres", "test:postgres", 100),
   nodeTests("remote-live-integration", "test:live", 8),
+  nodeTests("vm-config", "test:vm", 3),
   browser("ui", "playwright.config.ts", "npm run test:ui -- --workers=1", 69),
   browser("browser", "playwright.acceptance.config.ts", "npm run test:ui:acceptance -- --workers=1", 14),
 ];

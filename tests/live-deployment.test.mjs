@@ -111,6 +111,12 @@ test("Live configuration requires explicit limits and real-scope evidence; token
   const input = settingsFor("synthetic:db");
   const env = { DATABASE_URL: "synthetic", SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(input) };
   assert.equal(readLiveSettings(env).config.mode, "live");
+  const file = path.join(output, "synthetic-settings.json");
+  const { writeFileSync } = require("node:fs");
+  writeFileSync(file, JSON.stringify(input), { mode: 0o600 });
+  assert.equal(readLiveSettings({ DATABASE_URL: "synthetic", SATYA_PULSE_LIVE_SETTINGS_FILE: file }).config.mode, "live");
+  assert.throws(() => readLiveSettings({ ...env, SATYA_PULSE_LIVE_SETTINGS_FILE: file }));
+  assert.throws(() => readLiveSettings({ ...env, SATYA_PULSE_APPLICATION_VERSION: "another-build" }));
   for (const mutate of [
     value => { value.config.mode = "demo"; },
     value => { value.config.t11.commitGuardMs = 0; },

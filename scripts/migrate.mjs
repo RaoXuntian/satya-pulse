@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import { Pool } from "pg";
 
 if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required; no Demo fallback");
@@ -33,8 +34,15 @@ try {
   }
   const { rows } = await client.query("SELECT current_database() || ':' || id::text AS identity FROM deployment_identity WHERE singleton");
   console.log(`Database identity (non-secret): ${rows[0].identity}`);
-  if (process.env.SATYA_PULSE_LIVE_SETTINGS) {
-    const settings = JSON.parse(process.env.SATYA_PULSE_LIVE_SETTINGS);
+  let settingsText = process.env.SATYA_PULSE_LIVE_SETTINGS ?? "";
+  const settingsFile = process.env.SATYA_PULSE_LIVE_SETTINGS_FILE;
+  if (settingsFile) {
+    if (settingsText.trim() || !isAbsolute(settingsFile) || (await stat(settingsFile)).size > 65536) throw new Error("invalid_settings_source");
+    settingsText = await readFile(settingsFile, "utf8");
+  }
+  if (Buffer.byteLength(settingsText, "utf8") > 65536) throw new Error("settings_too_large");
+  if (settingsText.trim()) {
+    const settings = JSON.parse(settingsText);
     const id = settings?.scope?.targetId;
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id ?? "") ||
         settings.scope.databaseIdentity !== rows[0].identity) throw new Error("invalid_database_scope");

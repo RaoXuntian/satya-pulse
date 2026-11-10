@@ -1,0 +1,11 @@
+.git
+.next
+.test-build
+node_modules
+.env*
+!.env.example
+*.tsbuildinfo
+npm-debug.log*
+deploy/*.env
+deploy/live-settings.json
+deploy/backups

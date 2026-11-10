@@ -57,7 +57,7 @@ const registry = globalThis as typeof globalThis & { __satyaLiveApplication?: {
 export function getLiveService(environment: RuntimeEnvironment = process.env) {
   const settings = readLiveSettings(environment);
   const config = JSON.stringify([environment.DATABASE_URL, environment.X_BEARER_TOKEN,
-    environment.SATYA_PULSE_LIVE_SETTINGS, environment.SATYA_PULSE_X_SEND_ENABLED]);
+    settings, environment.SATYA_PULSE_X_SEND_ENABLED]);
   // Configuration changes require a clean restart; never mix credentials/scopes within one runtime.
   if (registry.__satyaLiveApplication && registry.__satyaLiveApplication.config !== config) throw new Error("invalid_config");
   if (!registry.__satyaLiveApplication) {

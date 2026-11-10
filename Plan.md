@@ -10,9 +10,11 @@ This is the canonical English delivery plan for the approved R5 design. The owne
 - This file replaces the old uppercase `PLAN.md`, which contained the superseded R2 plan. Do not maintain a second active plan.
 - The later explicit repository-session assignment authorizes synthetic implementation, tests, one task PR per ST and non-main integration. It supersedes the earlier documentation-only scope and Cursor ownership, not the technical design or external gates. On 2026-11-10, the owner additionally authorized the dashboard's English/Chinese toggle, merging the integrated Demo into `main`, and deleting the remaining branches. Real X requests, deployment and publication remain separately gated.
 - The subsequent 2026-11-10 remote/real-data request authorizes implementation of anonymous
-  read-only browsing, protected collection, Render deployment configuration and a persistent
+  read-only browsing, protected collection, deployment configuration and a persistent
   Live path. It does not invent account entitlements, content-policy decisions, billing
-  consent or successful deployment evidence. See [the activation runbook](docs/render-deployment.md).
+  consent or successful deployment evidence. The owner subsequently selected an existing
+  Ubuntu 24.04 VM with local PostgreSQL instead of managed hosting. See
+  [VM deployment](docs/vm-deployment.md) and [Live activation](docs/live-activation.md).
 - The follow-up requests X-login-gated public refresh, database-backed historical browsing,
   recent-24-hour new collection windows, and a shared finite read budget. These are implemented
   as server-enforced controls, not browser-only buttons. Keeping/displaying deleted originals
