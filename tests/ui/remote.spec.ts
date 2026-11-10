@@ -4,7 +4,7 @@ import { spawnOwned } from "../acceptance/processes.mjs";
 import { createDemoSyncConfig } from "../../src/lib/sync/demo-config";
 import { targets, overview, sync } from "./fixtures";
 
-async function startRemote(mode: "demo" | "live", overrides: NodeJS.ProcessEnv = {}) {
+async function startRemote(mode: "demo" | "live", overrides: Partial<NodeJS.ProcessEnv> = {}) {
   const socket = net.createServer();
   await new Promise<void>(resolve => socket.listen(0, "127.0.0.1", resolve));
   const address = socket.address();
