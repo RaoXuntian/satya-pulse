@@ -1,6 +1,7 @@
 .git
 .next
 .test-build
+vm-artifacts
 node_modules
 .env*
 !.env.example

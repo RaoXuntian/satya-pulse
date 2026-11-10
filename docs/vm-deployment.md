@@ -51,6 +51,22 @@ If GitHub CLI on the VM is not authenticated, use `gh auth login --web --git-pro
 and complete the device flow yourself. Do not post the resulting token in chat. Download
 the exact artifact version supplied by the maintainer, not an unreviewed branch.
 
+The repository includes a manual **Package Ubuntu VM** Actions workflow. It has read-only
+repository permissions, no production secrets, no deployment step and no Release writes.
+Check that the account has free Actions quota before choosing **Run workflow** on `main`;
+do not enable paid usage if that quota is unavailable. The private artifact is named
+`satya-pulse-vm-<full source commit>` and expires after one day to minimize storage use.
+Download it from the successful run's Artifacts section or with:
+
+```sh
+gh run download RUN_ID --repo RaoXuntian/satya-pulse \
+  --name satya-pulse-vm-FULL_COMMIT_SHA
+```
+
+The current cloud-agent channel cannot modify GitHub Releases. This workflow does not
+attempt to bypass that restriction or publish a release; it produces an ordinary private
+Actions build artifact after the owner explicitly starts it.
+
 ## 2. Firewall and IP-only HTTPS
 
 Allow inbound **TCP 80 and 8443** for this site in the cloud firewall. Preserve existing
