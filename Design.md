@@ -49,9 +49,9 @@ Use Next.js App Router, TypeScript, Tailwind, and shadcn/ui. Use the existing sl
 | `src/lib/runtime/` | Explicit mode, server-only configuration, composition | ST-02 / Copilot |
 | `src/lib/db/`, `src/lib/store/`, `db/migrations/` | Constraints, transactions, repositories, Demo parity | ST-04 / Copilot |
 | `src/lib/sync/lease.ts`, `budget.ts` | Fenced writes, clocks, request/time permits | ST-05 / Copilot |
-| `src/lib/platforms/x/` | Official requests, payload decoding, synthetic X fixtures | ST-03, ST-06 / Cursor |
-| `src/lib/collection/` | Identity, scope, streams, pages, ancestors, lifecycle, revisit | ST-07, ST-08, ST-09, ST-12 / Cursor |
-| `src/lib/sync/job.ts` | Complete discovery/analysis/revisit orchestration | ST-12 / Cursor |
+| `src/lib/platforms/x/` | Official requests, payload decoding, synthetic X fixtures | ST-03, ST-06 / Copilot |
+| `src/lib/collection/` | Identity, scope, streams, pages, ancestors, lifecycle, revisit | ST-07, ST-08, ST-09, ST-12 / Copilot |
+| `src/lib/sync/job.ts` | Complete discovery/analysis/revisit orchestration | ST-12 / Copilot |
 | `src/lib/analyze/` | Pure analysis and persisted catch-up | ST-10, ST-11 / Copilot |
 | `src/lib/queries/` | Single shared classification and read-model layer | ST-13 / Copilot |
 | `src/lib/access/` | Authorization records, runtime gates, host integration | ST-14 / Copilot |
@@ -308,7 +308,7 @@ Both author ID and handle may legitimately be absent from a normalized item. Pre
 
 Validate response IDs, required fields, references, timestamps, and token types at runtime. Reject a malformed page without advancing its checkpoint; do not convert it to an empty successful page. `postedAt=null` is allowed only for a bodyless lookup placeholder that cannot contribute a time watermark. New available content requires its actual source timestamp; do not substitute collection time.
 
-### 5.2 X mapping owned by Cursor
+### 5.2 X mapping owned by the Copilot X-module task
 
 Candidate official surfaces are user-by-username resolution, user timeline, mentions, quote tweets, recent conversation search, and ID lookup. Their current routes, authentication, parameter support, access tier, quotas, and fees must be verified under E1, not assumed from this list.
 
@@ -320,7 +320,7 @@ Request the verified equivalents of ID, author, text, language, creation time, c
 - Pure reposts do not create posts or roots; quotes remain eligible under their own relation.
 - `candidateBoundary` reflects the source page's valid ordering keys even when some candidates are excluded from storage. This does not authorize persisting irrelevant candidates.
 
-HTTP errors, lookup-level unavailable items, and malformed payloads are different. Cursor must not label arbitrary 400 responses as token expiry or convert 401/403 into content deletion.
+HTTP errors, lookup-level unavailable items, and malformed payloads are different. The adapter must not label arbitrary 400 responses as token expiry or convert 401/403 into content deletion.
 
 ## 6. Identity and focal attribution
 
@@ -780,7 +780,7 @@ Operational counters are observations, not the source of truth for checkpoints o
 
 ## 17. Authorization and external evidence
 
-P0 design approval is recorded in Plan.md. This documentation task does not itself start an implementation task or authorize external activity.
+P0 design approval is recorded in Plan.md. The later explicit assignment authorizes isolated synthetic implementation. The owner's 2026-11-10 instruction separately authorizes merging the integrated bilingual Demo into `main` and cleaning up its branches. External activity and publication remain separately gated.
 
 An evidence record identifies activity, exact design revision, environment/account/data scope, affirmative conclusion, evidence references, approver, approval time, expiration/review condition, and revocation state. Runtime gates reject missing, contradictory, expired, or revoked evidence.
 
@@ -804,7 +804,7 @@ External facts:
 - **External E5:** applicable display, caching, retention, deletion, and analytical-use terms.
 - **External E6:** no Live probe has been performed by this documentation work; it is a fact record, not a permission.
 
-These external E identifiers are distinct from R5's edge-identity invariants also labeled E1-E3. Cursor owns X-specific evidence and content policy under ST-19; Copilot owns host/access infrastructure under ST-14. Neither may infer the other's gate has passed.
+These external E identifiers are distinct from R5's edge-identity invariants also labeled E1-E3. Copilot owns X-specific evidence/content policy under ST-19 and host/access infrastructure under ST-14. These remain independent activity gates; passing one cannot imply the other passed.
 
 ## 18. Acceptance matrix
 
@@ -908,4 +908,4 @@ Do not add dependencies during the present documentation task. ST-02 chooses and
 
 Missing P11 details, T11 values, quality thresholds, actual capabilities, and release authorization are concrete remaining gate inputs, not permission for an agent to invent favorable defaults. Conversely, an external fact not yet verified is not a reason to reopen accepted product scope or spawn another design revision automatically.
 
-Follow the task DAG and routing in Plan.md. X-specific modules and evidence default to Cursor. Other tasks default to Copilot using GPT-6 Astra (`gpt-6-astra`) at `high`; complex reasoning can be raised to `xhigh` as recorded in the handoff. No implementation agent is launched by this specification alone.
+Follow the task DAG and routing in Plan.md. The owner's later assignment routes all tasks, including X modules/evidence, to Copilot using GPT-6 Astra (`gpt-6-astra`) at `high`; complex reasoning can be raised to `xhigh` as recorded in the handoff. This ownership update changes no technical requirement or external authorization gate.

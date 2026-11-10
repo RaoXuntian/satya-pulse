@@ -6,23 +6,61 @@
     "node": ">=20.9.0"
   },
   "scripts": {
-    "dev": "NEXT_TELEMETRY_DISABLED=1 next dev",
+    "check:evidence": "node scripts/check-live-evidence.mjs",
+    "test:evidence": "node --conditions=react-server --test tests/live-evidence.test.mjs",
+    "dev": "node scripts/local-server.mjs dev",
     "build": "NEXT_TELEMETRY_DISABLED=1 next build",
-    "start": "NEXT_TELEMETRY_DISABLED=1 next start",
+    "start": "node scripts/local-server.mjs start",
     "typecheck": "NEXT_TELEMETRY_DISABLED=1 next typegen && tsc --noEmit",
-    "test": "node --conditions=react-server --test src/lib/contracts/contracts.test.mjs src/lib/runtime/runtime.test.mjs",
-    "test:runtime": "node --conditions=react-server --test src/lib/runtime/runtime.test.mjs"
+    "test": "npm run test:unit && npm run test:http:server",
+    "test:unit": "node --conditions=react-server --test --test-concurrency=1 src/lib/contracts/contracts.test.mjs src/lib/runtime/runtime.test.mjs src/lib/analyze/analyzer.test.mjs src/lib/store/store.test.mjs src/lib/platforms/x/fixtures/fixtures.test.mjs src/lib/collection/classification.test.mjs src/lib/queries/queries.test.mjs src/lib/platforms/x/adapter.test.mjs src/lib/sync/sync.test.mjs src/lib/access/access.test.mjs src/lib/analyze/catch-up.test.mjs src/lib/collection/streams.test.mjs src/lib/collection/ancestors.test.mjs src/lib/sync/job.test.mjs src/lib/http/http.test.mjs",
+    "test:http": "node --conditions=react-server --test src/lib/http/http.test.mjs && npm run test:http:server",
+    "test:http:server": "npm run build && npm run test:http:built",
+    "test:http:built": "node --test --test-concurrency=1 tests/http/server.test.mjs",
+    "test:catch-up": "node --test src/lib/analyze/catch-up.test.mjs",
+    "test:catch-up:postgres": "node --test --test-concurrency=1 src/lib/analyze/catch-up.postgres.test.mjs",
+    "test:collection": "node --conditions=react-server --test src/lib/collection/streams.test.mjs src/lib/collection/ancestors.test.mjs",
+    "test:queries": "node --conditions=react-server --test src/lib/queries/queries.test.mjs",
+    "test:classification": "node --conditions=react-server --test src/lib/collection/classification.test.mjs",
+    "test:analyzer": "node --conditions=react-server --test src/lib/analyze/analyzer.test.mjs",
+    "test:quality": "node --test evaluation/quality/quality.test.mjs",
+    "quality:prepare": "node scripts/quality.mjs prepare",
+    "quality:evaluate": "node scripts/quality.mjs evaluate",
+    "test:runtime": "node --conditions=react-server --test src/lib/runtime/runtime.test.mjs",
+    "test:adapter": "node --conditions=react-server --test src/lib/platforms/x/adapter.test.mjs",
+    "test:ui": "playwright test",
+    "test:ui:acceptance": "playwright test --config playwright.acceptance.config.ts",
+    "test:acceptance": "node --conditions=react-server --test --test-concurrency=1 tests/acceptance/integration.test.mjs tests/acceptance/registry.test.mjs tests/acceptance/processes.test.mjs tests/acceptance/source-tree.test.mjs",
+    "test:matrix": "node tests/acceptance/registry.mjs",
+    "verify:demo": "node scripts/verify-demo.mjs",
+    "test:sync": "node --test src/lib/sync/sync.test.mjs",
+    "test:orchestration": "node --conditions=react-server --test src/lib/sync/job.test.mjs",
+    "test:revisit:postgres": "node --conditions=react-server --test src/lib/collection/revisit.postgres.test.mjs",
+    "test:access": "node --conditions=react-server --test src/lib/access/access.test.mjs",
+    "test:postgres": "node --conditions=react-server --test --test-concurrency=1 src/lib/db/postgres.test.mjs src/lib/sync/lease.postgres.test.mjs src/lib/analyze/catch-up.postgres.test.mjs src/lib/collection/pages.postgres.test.mjs src/lib/collection/ancestors.postgres.test.mjs src/lib/collection/revisit.postgres.test.mjs",
+    "test:postgres:safety": "node --test src/lib/db/testing/postgres-cluster.test.mjs"
   },
   "dependencies": {
+    "@fontsource/ibm-plex-mono": "^5.2.6",
+    "@fontsource/ibm-plex-sans": "^5.2.8",
+    "@radix-ui/react-slot": "^1.2.3",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^0.468.0",
     "next": "16.4.5",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "server-only": "0.0.1"
+    "server-only": "0.0.1",
+    "tailwind-merge": "^3.3.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.56.1",
+    "@tailwindcss/postcss": "^4.1.17",
     "@types/node": "24.19.2",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "tailwindcss": "^4.1.17",
+    "pg": "8.16.3"
   }
 }
