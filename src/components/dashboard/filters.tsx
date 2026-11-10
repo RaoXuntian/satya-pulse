@@ -1,5 +1,7 @@
 "use client";
 
+import { useLanguage } from "./language";
+
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, Search, SlidersHorizontal, X } from "lucide-react";
@@ -48,6 +50,7 @@ export function filtersValid(params: URLSearchParams) {
 }
 
 export function Filters({ compact = false }: { compact?: boolean }) {
+  const { t, label: localizeLabel } = useLanguage();
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
@@ -65,21 +68,21 @@ export function Filters({ compact = false }: { compact?: boolean }) {
     router.push(`${pathname}?${query}`);
   }
   return (
-    <form key={params.toString()} action={apply} className="filter-bar" aria-label="Filter observations">
+    <form key={params.toString()} action={apply} className="filter-bar" aria-label={t("Filter observations")}>
       {!compact && <>
-        <label className="filter-field"><span>Show</span><select name="filter" defaultValue={params.get("filter") ?? "all"} className="input">
-          <option value="all">All observations</option><option value="feedback">Confirmed feedback</option><option value="authored">Target-authored</option><option value="unknown_identity">Unknown author identity</option>
-          {memberships.filter((value) => !["all", "feedback", "authored", "unknown_identity"].includes(value)).map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+        <label className="filter-field"><span>{t("Show")}</span><select name="filter" defaultValue={params.get("filter") ?? "all"} className="input">
+          <option value="all">{t("All observations")}</option><option value="feedback">{t("Confirmed feedback")}</option><option value="authored">{t("Target-authored")}</option><option value="unknown_identity">{t("Unknown author identity")}</option>
+          {memberships.filter((value) => !["all", "feedback", "authored", "unknown_identity"].includes(value)).map((value) => <option key={value} value={value}>{localizeLabel(value)}</option>)}
         </select></label>
-        <label className="filter-field"><span>Relation</span><select name="relation" defaultValue={params.get("relation") ?? ""} className="input"><option value="">All relations</option><option value="authored">Authored</option><option value="mention">Mention</option><option value="replied_to">Reply</option><option value="quoted">Quote</option></select></label>
-        <label className="filter-field"><span>Text emotion</span><select name="sentiment" defaultValue={params.get("sentiment") ?? ""} className="input"><option value="">All sentiments</option>{sentiments.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-        <label className="filter-field"><span>Theme</span><select name="theme" className="input" defaultValue={params.get("theme") ?? ""}><option value="">Any theme</option>{themeOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        <label className="filter-field"><span>{t("Relation")}</span><select name="relation" defaultValue={params.get("relation") ?? ""} className="input"><option value="">{t("All relations")}</option><option value="authored">{t("Authored")}</option><option value="mention">{t("Mention")}</option><option value="replied_to">{t("Reply")}</option><option value="quoted">{t("Quote")}</option></select></label>
+        <label className="filter-field"><span>{t("Text emotion")}</span><select name="sentiment" defaultValue={params.get("sentiment") ?? ""} className="input"><option value="">{t("All sentiments")}</option>{sentiments.map((value) => <option key={value} value={value}>{localizeLabel(value)}</option>)}</select></label>
+        <label className="filter-field"><span>{t("Theme")}</span><select name="theme" className="input" defaultValue={params.get("theme") ?? ""}><option value="">{t("Any theme")}</option>{themeOptions.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}</select></label>
       </>}
-      <label className="filter-field"><span>From · UTC</span><input type="date" name="from" className="input" defaultValue={params.get("from") ?? ""} /></label>
-      <label className="filter-field"><span>Through · UTC</span><input type="date" name="through" className="input" defaultValue={params.get("through") ?? ""} /></label>
-      <label className="filter-field min-w-40 flex-1"><span>Search observations</span><span className="relative block"><Search className="pointer-events-none absolute top-3 left-3 size-4 text-slate-400" /><input name="search" className="input w-full pl-9" placeholder="Search collected text…" maxLength={200} defaultValue={params.get("search") ?? ""} /></span></label>
-      <Button type="submit" variant="outline"><SlidersHorizontal />Apply</Button>
-      {hasFilters && <Button asChild variant="ghost" size="icon"><Link aria-label="Reset filters" href={pathname + (target ? `?targetId=${encodeURIComponent(target.id)}` : "")}><X /></Link></Button>}
+      <label className="filter-field"><span>{t("From · UTC")}</span><input type="date" name="from" className="input" defaultValue={params.get("from") ?? ""} /></label>
+      <label className="filter-field"><span>{t("Through · UTC")}</span><input type="date" name="through" className="input" defaultValue={params.get("through") ?? ""} /></label>
+      <label className="filter-field min-w-40 flex-1"><span>{t("Search observations")}</span><span className="relative block"><Search className="pointer-events-none absolute top-3 left-3 size-4 text-slate-400" /><input name="search" className="input w-full pl-9" placeholder={t("Search collected text…")} maxLength={200} defaultValue={params.get("search") ?? ""} /></span></label>
+      <Button type="submit" variant="outline"><SlidersHorizontal />{t("Apply")}</Button>
+      {hasFilters && <Button asChild variant="ghost" size="icon"><Link aria-label={t("Reset filters")} href={pathname + (target ? `?targetId=${encodeURIComponent(target.id)}` : "")}><X /></Link></Button>}
     </form>
   );
 }
@@ -97,6 +100,7 @@ export function scopeLink(path: string, params: URLSearchParams, additions: Reco
 }
 
 export function Pagination({ nextCursor, count }: { nextCursor: string | null | undefined; count: number }) {
+  const { t } = useLanguage();
   const pathname = usePathname();
   const params = useSearchParams();
   const next = new URLSearchParams(params);
@@ -104,11 +108,11 @@ export function Pagination({ nextCursor, count }: { nextCursor: string | null | 
   first.delete("cursor");
   if (nextCursor) next.set("cursor", nextCursor);
   return (
-    <nav aria-label="Results pagination" className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-4">
-      <p className="text-xs text-muted-foreground"><span className="font-mono text-foreground">{count}</span> on this page · up to 20 per page{params.has("cursor") ? " · continued snapshot" : ""}</p>
+    <nav aria-label={t("Results pagination")} className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-4">
+      <p className="text-xs text-muted-foreground"><span className="font-mono text-foreground">{count}</span>{" "}{t("on this page · up to 20 per page")}{params.has("cursor") ? ` · ${t("continued snapshot")}` : ""}</p>
       <div className="flex gap-2">
-        {params.has("cursor") ? <Link className={buttonVariants({ variant: "outline", size: "sm" })} href={`${pathname}?${first}`}><ArrowLeft />First page</Link> : <span aria-disabled="true" className={cn(buttonVariants({ variant: "outline", size: "sm" }), "opacity-40")}><ArrowLeft />First page</span>}
-        {nextCursor ? <Link className={buttonVariants({ variant: "outline", size: "sm" })} href={`${pathname}?${next}`}><span>Next page</span><ArrowRight /></Link> : <span aria-disabled="true" className={cn(buttonVariants({ variant: "outline", size: "sm" }), "opacity-40")}>Next page<ArrowRight /></span>}
+        {params.has("cursor") ? <Link className={buttonVariants({ variant: "outline", size: "sm" })} href={`${pathname}?${first}`}><ArrowLeft />{t("First page")}</Link> : <span aria-disabled="true" className={cn(buttonVariants({ variant: "outline", size: "sm" }), "opacity-40")}><ArrowLeft />{t("First page")}</span>}
+        {nextCursor ? <Link className={buttonVariants({ variant: "outline", size: "sm" })} href={`${pathname}?${next}`}><span>{t("Next page")}</span><ArrowRight /></Link> : <span aria-disabled="true" className={cn(buttonVariants({ variant: "outline", size: "sm" }), "opacity-40")}>{t("Next page")}<ArrowRight /></span>}
       </div>
     </nav>
   );

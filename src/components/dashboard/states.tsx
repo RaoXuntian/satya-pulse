@@ -1,5 +1,7 @@
 "use client";
 
+import { useLanguage } from "./language";
+
 import { AlertCircle, ArrowRight, Database, RefreshCw, ShieldAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
@@ -7,9 +9,10 @@ import { Card, CardContent } from "@/components/ui/card";
 import { ApiReadError, errorDescription } from "./api";
 
 export function LoadingState({ label = "Loading the latest snapshot" }: { label?: string }) {
+  const { t } = useLanguage();
   return (
-    <Card aria-busy="true" aria-label={label} className="p-6">
-      <p role="status" className="mb-6 flex items-center gap-2 text-sm text-muted-foreground"><RefreshCw className="size-4 motion-safe:animate-spin" />{label}…</p>
+    <Card aria-busy="true" aria-label={t(label)} className="p-6">
+      <p role="status" className="mb-6 flex items-center gap-2 text-sm text-muted-foreground"><RefreshCw className="size-4 motion-safe:animate-spin" />{t(label)}…</p>
       <div className="grid gap-4 sm:grid-cols-3" aria-hidden="true">
         {[1, 2, 3].map((item) => <div key={item} className="h-24 rounded-lg bg-slate-100 motion-safe:animate-pulse" />)}
       </div>
@@ -19,16 +22,17 @@ export function LoadingState({ label = "Loading the latest snapshot" }: { label?
 }
 
 export function ErrorState({ error, retry, live = false }: { error: ApiReadError; retry?: () => void; live?: boolean }) {
+  const { t } = useLanguage();
   return (
     <Card className="border-rose-200">
       <CardContent className="py-10">
         <div role="alert" className="mx-auto max-w-lg text-center">
           <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-full bg-rose-50 text-rose-700"><ShieldAlert className="size-6" /></div>
-          <h2 className="text-xl font-semibold">{live ? "Live data unavailable" : "We couldn’t load this view"}</h2>
-          <p className="mt-3 text-sm leading-6 text-muted-foreground">{errorDescription(error.code) ?? "The request failed. The view is unavailable; this does not mean there are no posts."}</p>
+          <h2 className="text-xl font-semibold">{live ? t("Live data unavailable") : t("We couldn’t load this view")}</h2>
+          <p className="mt-3 text-sm leading-6 text-muted-foreground">{t(errorDescription(error.code) ?? "The request failed. The view is unavailable; this does not mean there are no posts.")}</p>
           <p className="mt-3 font-mono text-xs text-rose-800">{error.status ? `HTTP ${error.status} · ` : ""}{error.code.replace(/[^a-z0-9_]/gi, "").slice(0, 64)}</p>
         </div>
-        {retry && <div className="mt-6 text-center"><Button variant="outline" onClick={retry}><RefreshCw />Retry read</Button></div>}
+        {retry && <div className="mt-6 text-center"><Button variant="outline" onClick={retry}><RefreshCw />{t("Retry read")}</Button></div>}
       </CardContent>
     </Card>
   );

@@ -19,6 +19,15 @@ POST performs the bounded synthetic job. No X requests or real bodies are used.
 The basic actual HTTP/browser checks supplement the inherited mocked UI suite.
 ST-17 adds the complete executable synthetic acceptance pipeline below.
 
+Use the **中文 / English** button in the dashboard header to switch the interface
+in one click. The choice is kept in a same-site language cookie for one year and
+applies immediately to Overview, Feed, Detail, Targets, filters, coverage, sync,
+and error messages; it survives navigation and reloads without resetting filters
+or an in-progress job. The server renders the saved language and matching HTML
+`lang` attribute. English remains the default. Post bodies, account names, IDs,
+timestamps (UTC), and API/query values are not translated or changed. If browser
+cookies are disabled, switching still works for the current page session.
+
 Use Node.js 20.9+ and npm in a POSIX shell:
 
 ```sh
