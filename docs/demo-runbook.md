@@ -2,11 +2,13 @@
 
 **Scope: local synthetic Demo. Live is not approved. Nothing is published.**
 
-The deliverable is `copilot/st-20-demo-delivery`, an integrated task branch for
-review against main. Record its exact commit with `git rev-parse HEAD`; the final
-PR evidence comment records the verified clean head and machine-artifact hash.
-The source input to ST20 is `11e069dbdeedca10f90237ffb9494471cbf65b6a`.
-No main merge is authorized by this runbook.
+The owner's 2026-11-10 instruction authorizes the integrated Demo's merge into
+`main` and deletion of the remaining branches. The final integration uses PR #29
+and preserves its task ancestry, including the English/Chinese dashboard toggle.
+Record the exact checkout commit with `git rev-parse HEAD`; machine acceptance
+records the tested source/build identity. Use `main` after integration, not the
+retired task branches. Live access and publication are still not authorized.
+The original source input to ST20 was `11e069dbdeedca10f90237ffb9494471cbf65b6a`.
 
 ## Start and operate
 
@@ -17,7 +19,8 @@ the Demo.
 
 ```sh
 git fetch origin
-git switch copilot/st-20-demo-delivery
+git switch main
+git pull --ff-only
 npm ci
 npm run dev
 # Open http://127.0.0.1:3000
@@ -216,7 +219,10 @@ All follow-up work was Copilot-owned. Closed experimental work was not restored.
 | 19 | `b94b631` | #27 | Offline evidence delivered; external verification **blocked**; [handoff](st19-evidence-register.md) |
 | 20 | This branch's clean verified head | #29 | Demo delivery; Live/release **blocked**; [handoff](st20-handoff.md) |
 
-### Non-main integration exception and merge order
+### Historical non-main integration exception and merge order
+
+The following describes the pre-2026-11-10 delivery state. It does not override
+the owner's subsequent main-merge and branch-cleanup authorization above.
 
 Main remained **`dc708c74e3eaa5a254e8528efcbef2144942c491`** at final input
 verification. No main push or merge was performed.
@@ -236,7 +242,7 @@ is not a formal APPROVED vote.
 
 After explicit merge authorization, the **preferred integration unit is this
 final ST20 PR against main**, containing the tested task commits and corrections.
-Use normal protection/checks; do not merge now or duplicate the implementation.
+Use normal protection/checks and preserve ancestry; do not duplicate the implementation.
 If reviewing individual tasks first, dependency order is:
 03/04/10, then 05/06/07, then 13/14/16 and 08, then 09/11, then 12,
 15, 17, 18/19, 20. Retarget/revalidate stacked PRs only after their prerequisites

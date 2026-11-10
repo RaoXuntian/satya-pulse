@@ -780,7 +780,7 @@ Operational counters are observations, not the source of truth for checkpoints o
 
 ## 17. Authorization and external evidence
 
-P0 design approval is recorded in Plan.md. The later explicit assignment authorizes isolated synthetic implementation. Neither design approval nor that implementation assignment authorizes external activity, main merges or publication.
+P0 design approval is recorded in Plan.md. The later explicit assignment authorizes isolated synthetic implementation. The owner's 2026-11-10 instruction separately authorizes merging the integrated bilingual Demo into `main` and cleaning up its branches. External activity and publication remain separately gated.
 
 An evidence record identifies activity, exact design revision, environment/account/data scope, affirmative conclusion, evidence references, approver, approval time, expiration/review condition, and revocation state. Runtime gates reject missing, contradictory, expired, or revoked evidence.
 

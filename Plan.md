@@ -8,7 +8,7 @@ This is the canonical English delivery plan for the approved R5 design. The owne
 - This file defines scope, delivery sequencing, agent ownership, and completion criteria.
 - [The original R5](docs/design-r5.md), its [disposition](docs/design-r5-disposition.md), and earlier documents remain historical evidence. Their pre-approval wording is historical, not a new veto on the owner's subsequent approval.
 - This file replaces the old uppercase `PLAN.md`, which contained the superseded R2 plan. Do not maintain a second active plan.
-- The later explicit repository-session assignment authorizes synthetic implementation, tests, one task PR per ST and non-main integration. It supersedes the earlier documentation-only scope and Cursor ownership, not the technical design or external gates. It does not authorize real X requests, main merges, deployment or publication.
+- The later explicit repository-session assignment authorizes synthetic implementation, tests, one task PR per ST and non-main integration. It supersedes the earlier documentation-only scope and Cursor ownership, not the technical design or external gates. On 2026-11-10, the owner additionally authorized the dashboard's English/Chinese toggle, merging the integrated Demo into `main`, and deleting the remaining branches. Real X requests, deployment and publication remain separately gated.
 
 Implementation and executed Demo evidence are recorded in [the delivery runbook](docs/demo-runbook.md), with per-ST revisions and remaining gates. New technical names and module boundaries must not weaken R5 behavior. Any necessary behavioral deviation must be documented and approved before implementation.
 
@@ -253,7 +253,7 @@ Accept dated evidence with account/environment, permitted fields and calls, requ
 
 Integrate accepted work without reopening parallel implementations. Assemble Demo evidence, analysis quality, host evidence, and the separately authorized bounded X run results against explicit per-stream acceptance criteria. Missing external evidence remains blocked; it does not prevent delivery of the independently verified synthetic Demo.
 
-Release only after affirmative acceptance and a separate version/environment/data-scope release authorization. Task PRs are authorized by the later implementation assignment; main merges and publication are not.
+Release only after affirmative acceptance and a separate version/environment/data-scope release authorization. The 2026-11-10 instruction authorizes this integrated synthetic Demo's main merge and branch cleanup, not external access or publication.
 
 ## 7. Definition of done
 
