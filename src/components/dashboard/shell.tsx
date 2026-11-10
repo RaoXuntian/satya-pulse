@@ -16,6 +16,7 @@ import { useSync } from "./use-sync";
 import { ErrorState, LoadingState } from "./states";
 import { SyncControl } from "./sync-control";
 import { cn } from "@/components/ui/utils";
+import { useXLogin, XLoginControl } from "./x-login";
 
 const DashboardContext = createContext<{
   mode: Mode;
@@ -41,6 +42,7 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
   const params = useSearchParams();
   const [generation, setGeneration] = useState(0);
   const runtimeError = "error" in status ? new ApiReadError(status.error.code, 503) : undefined;
+  const login = useXLogin(status.readOnly === true && status.mode === "live" && !runtimeError);
   const { state: targets, refresh: refreshTargets } = useApi(runtimeError ? null : `/api/targets?mode=${status.mode}`, status.mode, isTargets, generation);
   const configured = targets.status === "success" ? targets.response.data.targets.find((item) => item.enabled && item.handle.replace(/^@/, "").toLowerCase() === "satyanadella") : undefined;
   const requested = params.get("targetId");
@@ -51,7 +53,7 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
     setGeneration((value) => value + 1);
     refreshTargets();
   }, [refreshTargets]);
-  const readOnly = status.readOnly === true;
+  const readOnly = status.readOnly === true && !login.signedIn;
   const sync = useSync({ mode: status.mode, targetId: target?.id, disabled: !!runtimeError || readOnly, refresh });
   const navigation = [
     { href: "/", label: t("Overview"), icon: LayoutDashboard },
@@ -87,11 +89,12 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
           </div>
         </aside>
         <div className="workspace">
-          <header className="workspace-header">
+          <header className="workspace-header flex-wrap py-2">
             <div className="flex items-center gap-2 text-xs text-muted-foreground"><Radio className="size-4 text-teal-700" /><span>{t("Conversation intelligence")}</span><span className="hidden text-slate-300 sm:inline">/</span><span className="hidden sm:inline">{t("X · public conversation")}</span></div>
-            <div className="flex items-center gap-3">
+            <div className="flex max-w-full flex-wrap items-center gap-3">
               <span className="hidden items-center gap-1 font-mono text-[10px] tracking-wider text-muted-foreground lg:flex"><Activity className="size-3" />{t("COVERAGE ≠ COMPLETENESS")}</span>
               <LanguageToggle />
+              {status.readOnly && status.mode === "live" && <XLoginControl login={login} />}
             </div>
           </header>
           <div className={cn("mode-banner", status.mode === "live" && "live")}>
@@ -100,7 +103,11 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
             <span>{status.mode === "demo" ? t("Synthetic workspace. No real posts or X requests.") : t("No sample fallback. Live access must be explicitly authorized.")}</span>
             <Badge className="ml-auto hidden sm:inline-flex" tone={status.mode === "demo" ? "teal" : "rose"}>{status.mode === "demo" ? t("DEMO") : t("LIVE")}</Badge>
           </div>
-          <main id="main-content" tabIndex={-1} className="main-content">{children}</main>
+          <main id="main-content" tabIndex={-1} className="main-content">
+            {params.get("login") === "failed" && <p role="alert" className="mb-4 text-sm text-rose-800">{t("X sign-in failed or expired. No refresh was started.")}</p>}
+            {status.mode === "live" && <p className="mb-4 text-xs text-muted-foreground">{t("Browsing always reads the database. Signed-in refresh updates the recent 24-hour window; historical posts remain cached.")}</p>}
+            {children}
+          </main>
           <footer className="workspace-footer"><span>{t("Heuristic text emotion, not a measure of public opinion.")}</span><a href="/api/status" className="inline-flex items-center gap-1">{t("Runtime status")}<ArrowUpRight className="size-3" /></a></footer>
         </div>
       </div>

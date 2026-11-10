@@ -10,9 +10,11 @@ must be supplied and verified; this repository is not proof of a real-data deplo
 
 See [Render deployment and activation](docs/render-deployment.md) and `render.yaml`.
 The remote profile supports anonymous reads, a separate admin-token-protected sync,
-official X HTTP transport with durable authorization caps, and persistent Postgres
-storage using the existing recovery/identity/analysis contracts. Public visitors
-cannot trigger collection. There is no fixture fallback for Live failures.
+official X HTTP transport with durable authorization/credit caps, and persistent Postgres
+storage using the existing recovery/identity/analysis contracts. Anonymous visitors read
+cached data; X OAuth login permits rate-limited recent-24-hour refresh under the shared app
+budget. Private admin authorization remains available for initial import. There is no
+fixture fallback for Live failures. Deleted-original archival/display is not enabled.
 
 `npm start` still means **localhost Demo**. Use `npm run start:remote` only with
 explicit remote configuration. The Blueprint proposes paid services; review and
@@ -235,7 +237,7 @@ Live requires explicitly provisioned **Postgres** on the chosen host. The owner
 must provision the database, inject `DATABASE_URL` into the server environment,
 and verify the database/environment identity, credentials, connectivity,
 transaction limits and request lifetime. Do **not** assume automatic database
-injection works. Migrations 001–005 and isolated PostgreSQL tests now exist, but
+injection works. Migrations 001–006 and isolated PostgreSQL tests now exist, but
 their execution against an intended deployed database (including lease
 initialization), host limits and route authentication remain separately gated.
 There is no authorized production migration or deployment/injection evidence.

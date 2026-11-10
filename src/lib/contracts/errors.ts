@@ -17,6 +17,7 @@ export type ErrorCode =
   | "active_lease"
   | "live_unavailable"
   | "database_unavailable"
+  | "read_budget_exhausted"
   | "identity_conflict"
   | "identity_anomaly"
   | "missing_conversation_id"

@@ -10,6 +10,7 @@
     "applicationVersion": "replace-with-the-deployed-commit"
   },
   "operator": "replace-with-the-authorizing-operator",
+  "credits": { "id": "replace-with-a-stable-credit-grant-id", "totalUnits": 1600, "dailyUnits": 200 },
   "http": {
     "taskId": "replace-with-a-dated-bounded-sync-authorization",
     "kind": "sync",

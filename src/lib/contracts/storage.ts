@@ -20,6 +20,7 @@ export interface OpenCheckpointWindow {
   readonly candidateHighWater: Boundary | null;
   readonly pagesCommitted: number;
   readonly automaticRescanCount: 0 | 1;
+  readonly queryStartTime?: string;
 }
 
 export interface StreamCheckpoint {

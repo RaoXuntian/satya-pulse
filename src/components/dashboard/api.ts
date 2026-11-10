@@ -145,6 +145,8 @@ const errorMessages: Readonly<Record<string, string>> = {
   permission_denied: "Permission was denied. Collection coverage is unknown, not zero.",
   unauthenticated: "Sign-in is required before this resource can be read.",
   unauthorized: "This operation is not authorized.",
+  rate_limited: "Refresh is rate limited. Cached data remains available; try again later.",
+  read_budget_exhausted: "The shared API read budget is exhausted. Cached data remains available.",
   active_lease: "A sync already owns the active lease. Check its persisted status; no second sync was started.",
   transport_error: "The server could not be reached. Try refreshing the read.",
   invalid_response: "The API response did not match the shared contract or runtime mode. Results were withheld.",

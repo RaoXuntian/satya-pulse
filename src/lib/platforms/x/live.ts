@@ -22,12 +22,19 @@ export function createLiveXAdapter(options: AuthorizedXTransportOptions) {
   }
   const request = async (input: CandidateRequest, context: RequestContext) => {
     let authorizationDenied = false;
+    let authorizationError: Error | undefined;
     const transport: LiveTransport = {
       kind: "live",
       async send(candidate, signal) {
         // Debit the durable authorization cap immediately before the single outbound attempt.
         if (signal.aborted) throw new Error("request_cancelled");
-        if (!await options.authorize(candidate, context)) {
+        let allowed: boolean;
+        try { allowed = await options.authorize(candidate, context); }
+        catch (error) {
+          authorizationError = error instanceof Error ? error : new Error("live_unavailable");
+          throw authorizationError;
+        }
+        if (!allowed) {
           authorizationDenied = true;
           throw new XAdapterPreflightError("live_unavailable");
         }
@@ -65,6 +72,7 @@ export function createLiveXAdapter(options: AuthorizedXTransportOptions) {
       },
     };
     const result = await createBoundedClient({ transport, endpointRequestCapMs: options.requestCapMs }).request(input, context);
+    if (authorizationError) throw authorizationError;
     if (authorizationDenied) throw new XAdapterPreflightError("live_unavailable");
     return result;
   };

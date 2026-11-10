@@ -25,6 +25,8 @@ const { createLiveApplication } = load("live/application");
 const { createDemoSyncConfig } = load("sync/demo-config");
 const { runLiveSync } = load("live/runner");
 const { inTransaction } = load("db/repositories");
+const { reserveReadCredits, readUnits } = load("live/credits");
+const { createXLoginHandlers, authorizeSignedInRefresh } = load("http/x-login");
 
 const origin = "https://synthetic.example";
 const admin = "synthetic-admin-token-01234567890123456789";
@@ -91,8 +93,9 @@ function settingsFor(identity) {
     t11: { perAnalysisBudgetMs: 500, requestCapMs: { resolveTarget: 2000, fetchPage: 2000, lookupPosts: 2000 }, commitGuardMs: 2000 } }), mode: "live" };
   return {
     scope, operator: http.operator, http, config, publicReadApproved: true, publicReadReference: "synthetic test only",
+    credits: { id: "synthetic-grant", totalUnits: 1600, dailyUnits: 200 },
     hostRequestLimitMs: 30000, transactionTimeoutMs: 1500, retentionDays: 1,
-    initialReplyFrom: new Date(Date.now() - 3_600_000).toISOString(),
+    initialReplyFrom: new Date(Date.now() - 3 * 86400_000).toISOString(),
     evidence: ["implementation_assignment", "database_identity", "http_authorization", "endpoint_capabilities",
       "window_scope", "host_capabilities", "content_policy", "read_approval"].map(permission => ({
         ...scope, permission, approved: true, revoked: false, approver: "synthetic-test-only",
@@ -146,6 +149,7 @@ test("production path persists real-shaped data in isolated Postgres, preserves 
       const post = (id, author, text) => ({ id, author_id: author, text, created_at: new Date().toISOString(),
         conversation_id: id, public_metrics: { like_count: 1, retweet_count: 0, reply_count: 0, quote_count: 0 } });
       if (url.pathname === "/2/users/by/username/satyanadella") return Response.json({ data: users[0] });
+      assert.ok(Date.parse(url.searchParams.get("start_time")) >= Date.now() - 86400_000 - 10000);
       if (url.pathname.endsWith("/tweets")) return Response.json({ data: [post("100", "500", "Synthetic only: great Copilot tools")], includes: { users }, meta: { result_count: 1 } });
       if (url.pathname.endsWith("/mentions")) return Response.json({ data: [post("101", "600", "Synthetic only: helpful Copilot @satyanadella")], includes: { users }, meta: { result_count: 1 } });
       return Response.json({ data: [], meta: { result_count: 0 } });
@@ -175,6 +179,11 @@ test("production path persists real-shaped data in isolated Postgres, preserves 
     const denied = await h.sync(new Request(`${origin}/api/sync`, { method: "POST",
       headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: "live", targetId: settings.scope.targetId }) }));
     assert.equal(denied.status, 403); assert.equal(calls, before);
+    const wrongMode = await h.sync(new Request(`${origin}/api/sync`, { method: "POST",
+      headers: { authorization: `Bearer ${admin}`, "content-type": "application/json" },
+      body: JSON.stringify({ mode: "demo", targetId: settings.scope.targetId }) }));
+    assert.equal(wrongMode.status, 503);
+    assert.equal(calls, before, "A Demo request must never trigger Live collection");
     const limited = await runLiveSync(pool, settings, env);
     assert.equal(limited.kind, "rejected"); assert.equal(limited.code, "rate_limited"); assert.equal(calls, before);
     const ledger = (await pool.query("SELECT sum(attempts)::int AS count FROM http_authorization_ledger")).rows[0].count;
@@ -199,4 +208,124 @@ test("production path persists real-shaped data in isolated Postgres, preserves 
     assert.ok(expired.store.posts.every(post => post.text === null));
     assert.equal(expired.analyses.length, 0);
   } finally { globalThis.fetch = originalFetch; await cluster.dispose(); }
+});
+
+test("post-read units conservatively account for pages, lookups and repeated requests", () => {
+  assert.equal(readUnits({ path: "/2/users/1/tweets", query: { max_results: "10" } }), 10);
+  assert.equal(readUnits({ path: "/2/tweets", query: { ids: "1,2,3" } }), 3);
+  assert.equal(readUnits({ path: "/2/users/by/username/satyanadella", query: {} }), 1);
+  assert.throws(() => readUnits({ path: "/2/users/1/tweets", query: { max_results: "999" } }));
+});
+
+test("recent-window filtering freezes request parameters and preserves explicit unavailability", async () => {
+  const cutoff = new Date(Date.now() - 86400_000).toISOString();
+  const input = {
+    targetExternalId: "500", stream: "authored_timeline", rootExternalId: null, conversationId: null,
+    lowerBound: { kind: "snowflake", value: null }, pageToken: null, requestedPageSize: 10, startTime: cutoff,
+  };
+  const adapter = createLiveXAdapter({
+    bearerToken: "synthetic-token", requestCapMs: 2000, frozenTargets: [], rootRelations: () => ["authored"],
+    authorize: async () => true,
+    fetch: async url => {
+      assert.equal(new URL(url).searchParams.get("start_time"), cutoff);
+      input.startTime = new Date(Date.now() + 86400_000).toISOString();
+      return Response.json({ data: [
+        { id: "100", text: "Synthetic historical body", author_id: "500", created_at: new Date(Date.now() - 2 * 86400_000).toISOString() },
+        { id: "101", text: "Synthetic recent body", author_id: "500", created_at: new Date().toISOString() },
+        { id: "99", created_at: new Date(Date.now() - 2 * 86400_000).toISOString(), withheld: { country_codes: ["ZZ"] } },
+      ], meta: { result_count: 3 } });
+    },
+  });
+  const result = await adapter.fetchPage(input, context());
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(result.value.posts.map(post => post.externalId), ["101", "99"]);
+  assert.equal(result.value.posts[1].availability, "unavailable");
+  assert.equal(result.value.posts[1].text, null);
+});
+
+test("X OAuth uses one-use state/PKCE, private sessions and shared durable credit/rate limits", async () => {
+  const cluster = await createIsolatedPostgres();
+  const { pool } = cluster;
+  try {
+    for (const file of readdirSync(path.join(root, "db/migrations")).filter(file => file.endsWith(".sql")).sort()) {
+      await pool.query(readFileSync(path.join(root, "db/migrations", file), "utf8"));
+    }
+    const identity = await inTransaction(pool, databaseIdentity);
+    const raw = settingsFor(identity);
+    raw.login = { taskId: "synthetic-login", kind: "probe", operator: raw.operator,
+      endpoints: ["/2/oauth2/token", "/2/users/me"], fields: ["id", "access_token"], requestTypes: ["GET", "POST"], maxRequests: 10 };
+    raw.evidence.push({ ...raw.evidence.find(row => row.permission === "http_authorization"), http: raw.login });
+    const env = { ...deployment, DATABASE_URL: "injected-pool", X_BEARER_TOKEN: "synthetic-app-token",
+      X_OAUTH_CLIENT_ID: "synthetic-client", X_OAUTH_CLIENT_SECRET: "synthetic-client-secret",
+      SATYA_PULSE_AUTH_SECRET: "synthetic-session-key-01234567890123456789", SATYA_PULSE_X_SEND_ENABLED: "true",
+      SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(raw) };
+    const settings = readLiveSettings(env);
+    const app = createLiveApplication(pool, settings, env);
+    const service = () => ({ settings, pool, app, config: "synthetic" });
+    let calls = 0;
+    let verifier;
+    const auth = createXLoginHandlers({ environment: env, service, fetch: async (url, init) => {
+      calls++;
+      assert.equal(init.redirect, "error");
+      if (String(url).endsWith("/oauth2/token")) {
+        verifier = init.body.get("code_verifier");
+        assert.ok(verifier.length >= 43);
+        assert.equal(init.body.get("redirect_uri"), `${origin}/api/auth/x/callback`);
+        return Response.json({ access_token: "synthetic-user-token", token_type: "bearer" });
+      }
+      assert.equal(String(url), "https://api.x.com/2/users/me?user.fields=id");
+      return Response.json({ data: { id: "777", name: "Synthetic only" } });
+    } });
+    const signedOut = await (await auth.session(new Request(`${origin}/api/auth/session`))).json();
+    assert.deepEqual(signedOut, { enabled: true, signedIn: false });
+    const begin = await auth.begin(new Request(`${origin}/api/auth/x/start`));
+    assert.equal(begin.status, 303);
+    const authorization = new URL(begin.headers.get("location"));
+    assert.equal(authorization.origin, "https://x.com");
+    assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
+    const state = authorization.searchParams.get("state");
+    const stateCookie = begin.headers.get("set-cookie").split(";")[0];
+    assert.match(begin.headers.get("set-cookie"), /HttpOnly; Secure; SameSite=Lax/);
+    const bad = await auth.callback(new Request(`${origin}/api/auth/x/callback?state=bad&code=synthetic`, { headers: { cookie: stateCookie } }));
+    assert.equal(bad.headers.get("location"), `${origin}/?login=failed`);
+    assert.equal(calls, 0);
+    const callbackRequest = () => new Request(`${origin}/api/auth/x/callback?state=${state}&code=synthetic`, { headers: { cookie: stateCookie } });
+    const callback = await auth.callback(callbackRequest());
+    assert.equal(callback.headers.get("location"), `${origin}/`);
+    assert.equal(calls, 2);
+    const crypto = await import("node:crypto");
+    assert.equal(crypto.createHash("sha256").update(verifier).digest("base64url"), authorization.searchParams.get("code_challenge"));
+    const sessionCookie = callback.headers.getSetCookie().find(value => value.startsWith("satya-x-session=")).split(";")[0];
+    assert.ok(!JSON.stringify(await (await auth.session(new Request(`${origin}/api/auth/session`, { headers: { cookie: sessionCookie } }))).json()).includes("777"));
+    const row = (await pool.query("SELECT * FROM x_login_sessions")).rows[0];
+    assert.notEqual(row.token_hash, sessionCookie.split("=")[1]);
+    assert.notEqual(row.subject_hash, "777");
+    const replay = await auth.callback(callbackRequest());
+    assert.equal(replay.headers.get("location"), `${origin}/?login=failed`);
+    assert.equal(calls, 2);
+    const refreshRequest = (headers = {}) => new Request(`${origin}/api/sync`, { method: "POST",
+      headers: { cookie: sessionCookie, origin, ...headers } });
+    assert.equal(await authorizeSignedInRefresh(refreshRequest({ origin: "https://other.example" }), env, service), "unauthenticated");
+    assert.equal(await authorizeSignedInRefresh(refreshRequest(), env, service), "allowed");
+    assert.equal(await authorizeSignedInRefresh(refreshRequest(), env, service), "rate_limited");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await pool.query("UPDATE x_refresh_limits SET not_before=clock_timestamp()-interval '1 second'");
+      assert.equal(await authorizeSignedInRefresh(refreshRequest(), env, service), "allowed");
+    }
+    await pool.query("UPDATE x_refresh_limits SET not_before=clock_timestamp()-interval '1 second'");
+    assert.equal(await authorizeSignedInRefresh(refreshRequest(), env, service), "rate_limited", "Daily per-subject cap persists independently of the cooldown");
+    const logout = await auth.logout(new Request(`${origin}/api/auth/logout`, { method: "POST", headers: { cookie: sessionCookie, origin } }));
+    assert.equal(logout.status, 204);
+    assert.equal(await authorizeSignedInRefresh(refreshRequest(), env, service), "unauthenticated");
+    assert.equal((await pool.query("SELECT used_units FROM read_credit_balances WHERE budget_id=$1", [settings.credits.id])).rows[0].used_units, 1);
+
+    const credit = { id: "synthetic-small-grant", totalUnits: 20, dailyUnits: 10 };
+    const results = await Promise.allSettled([1, 2].map(() => inTransaction(pool, tx => reserveReadCredits(tx, credit, 6))));
+    assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+    assert.equal((await pool.query("SELECT used_units FROM read_credit_balances WHERE budget_id=$1", [credit.id])).rows[0].used_units, 6);
+    await pool.query("UPDATE read_credit_balances SET usage_day=usage_day-1 WHERE budget_id=$1", [credit.id]);
+    await inTransaction(pool, tx => reserveReadCredits(tx, credit, 8));
+    await assert.rejects(inTransaction(pool, tx => reserveReadCredits(tx, { ...credit, totalUnits: 100 }, 8)), /read_budget_exhausted/);
+    assert.equal((await pool.query("SELECT used_units FROM read_credit_balances WHERE budget_id=$1", [credit.id])).rows[0].used_units, 14);
+  } finally { await cluster.dispose(); }
 });

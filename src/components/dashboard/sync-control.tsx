@@ -10,13 +10,13 @@ import { useDashboard } from "./shell";
 
 export function SyncControl() {
   const { t, label: localizeLabel } = useLanguage();
-  const { target, runtimeError, sync } = useDashboard();
+  const { target, runtimeError, sync, mode } = useDashboard();
   const { pending, result, error, jobId, setJobId, expanded, setExpanded, run } = sync;
   return (
     <div className="relative">
       <div className="flex">
         <Button className="rounded-r-none" onClick={() => run()} disabled={pending || !target || !!runtimeError}>
-          <RefreshCw className={pending ? "motion-safe:animate-spin" : ""} />{pending ? t("Syncing…") : t("Sync now")}
+          <RefreshCw className={pending ? "motion-safe:animate-spin" : ""} />{pending ? t("Syncing…") : t(mode === "live" ? "Refresh last 24 hours" : "Sync now")}
         </Button>
         <Button className="rounded-l-none border-l border-teal-600 px-2" aria-label={t("Sync status and recovery")} aria-expanded={expanded} aria-controls="sync-status" onClick={() => setExpanded(!expanded)}><ChevronDown /></Button>
       </div>

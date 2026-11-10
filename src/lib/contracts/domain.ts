@@ -84,6 +84,7 @@ export interface PageRequest {
   readonly lowerBound: Boundary;
   readonly pageToken: string | null;
   readonly requestedPageSize: number;
+  readonly startTime?: Instant;
 }
 
 export interface RequestContext {

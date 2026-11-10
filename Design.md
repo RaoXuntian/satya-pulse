@@ -789,6 +789,15 @@ operator approves public display/read for an exact scope; anonymous visitors nev
 the operator's right to send X requests. The remote activation process and its finite initial
 capacity are documented in [render-deployment.md](docs/render-deployment.md).
 
+The follow-up X-login requirement adds an OAuth 2.0 PKCE session as a refresh-admission
+credential; it does not replace the operator's endpoint/policy/billing authorization.
+Anonymous GETs always read Postgres. New collection windows cover the recent 24 hours;
+in-progress pagination retains its original frozen time filter for safe recovery.
+A persistent shared post-read reservation budget and per-subject/global admission limits
+bound collective use. These are conservative accounting limits, not verified invoices.
+The Deleted-original retention/display proposal is unresolved; existing body-clearing
+behavior remains in force and anonymization is not treated as platform permission.
+
 An evidence record identifies activity, exact design revision, environment/account/data scope, affirmative conclusion, evidence references, approver, approval time, expiration/review condition, and revocation state. Runtime gates reject missing, contradictory, expired, or revoked evidence.
 
 | Activity | Required positive evidence |

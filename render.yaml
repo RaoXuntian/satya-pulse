@@ -20,7 +20,13 @@ services:
         value: live
       - key: SATYA_PULSE_ADMIN_TOKEN
         generateValue: true
+      - key: SATYA_PULSE_AUTH_SECRET
+        generateValue: true
       - key: X_BEARER_TOKEN
+        sync: false
+      - key: X_OAUTH_CLIENT_ID
+        sync: false
+      - key: X_OAUTH_CLIENT_SECRET
         sync: false
       - key: SATYA_PULSE_LIVE_SETTINGS
         sync: false

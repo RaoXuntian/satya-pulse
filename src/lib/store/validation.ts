@@ -29,6 +29,7 @@ export function validateCheckpoint(checkpoint: StreamCheckpoint): void {
       (window.pageToken !== null && typeof window.pageToken !== "string") ||
       (window.candidateHighWater !== null && !validBoundary(window.candidateHighWater)) ||
       !Number.isInteger(window.pagesCommitted) || window.pagesCommitted < 0 ||
+      (window.queryStartTime !== undefined && (typeof window.queryStartTime !== "string" || !Number.isFinite(Date.parse(window.queryStartTime)))) ||
       ![0, 1].includes(window.automaticRescanCount)
     ))
   ) throw new Error("invalid_checkpoint");

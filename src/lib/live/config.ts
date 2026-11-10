@@ -4,6 +4,7 @@ import {
   evaluateActivityGate, type ActivityScope, type EvidenceRecord, type GateContext, type HttpAuthorization,
 } from "../access";
 import type { RuntimeEnvironment } from "../runtime/environment";
+import type { ReadCredits } from "./credits";
 
 export class LiveConfigurationError extends Error {
   constructor(readonly code: "invalid_config" | "live_unavailable" | "database_unavailable" = "live_unavailable") {
@@ -23,6 +24,8 @@ export interface LiveSettings {
   readonly retentionDays: number;
   readonly initialReplyFrom: string;
   readonly transactionTimeoutMs: number;
+  readonly credits: ReadCredits;
+  readonly login?: HttpAuthorization;
 }
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -65,6 +68,10 @@ export function readLiveSettings(environment: RuntimeEnvironment = process.env):
   try {
     const input: unknown = JSON.parse(environment.SATYA_PULSE_LIVE_SETTINGS ?? "");
     if (!record(input) || !scope(input.scope) || !http(input.http) || !configInput(input.config) ||
+        (input.login !== undefined && (!http(input.login) || input.login.kind !== "probe")) ||
+        !record(input.credits) || !nonempty(input.credits.id) ||
+        !positive(input.credits.totalUnits) || input.credits.totalUnits > 2000 ||
+        !positive(input.credits.dailyUnits) || input.credits.dailyUnits > input.credits.totalUnits ||
         !nonempty(input.operator) || !Array.isArray(input.evidence) || !input.evidence.every(evidence) ||
         !nonempty(input.scope.databaseIdentity) || !nonempty(input.scope.accountId) || !nonempty(input.scope.applicationVersion) ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(input.scope.targetId)) ||
@@ -81,6 +88,7 @@ export function readLiveSettings(environment: RuntimeEnvironment = process.env):
         config.maxAnalyses > 200 || config.maxLookupIdsPerRoot > 20 || config.requestedPageSize > 100 ||
         input.hostRequestLimitMs < config.maxRuntimeMs + config.leaseGraceMs ||
         input.transactionTimeoutMs > config.t11.commitGuardMs || input.http.operator !== input.operator || input.http.kind !== "sync" ||
+        (input.login !== undefined && http(input.login) && input.login.operator !== input.operator) ||
         config.revisitTtlMs !== 14 * 86400_000 || config.baseVisitIntervalMs !== 12 * 3600_000 ||
         config.maxVisitIntervalMs !== 48 * 3600_000 || config.maxReplyDepth !== 3 ||
         Date.parse(input.initialReplyFrom) > Date.now()) throw new LiveConfigurationError("invalid_config");
@@ -91,6 +99,8 @@ export function readLiveSettings(environment: RuntimeEnvironment = process.env):
       publicReadApproved: input.publicReadApproved, publicReadReference: input.publicReadReference,
       hostRequestLimitMs: input.hostRequestLimitMs, retentionDays: input.retentionDays,
       initialReplyFrom: input.initialReplyFrom, transactionTimeoutMs: input.transactionTimeoutMs,
+      credits: { id: input.credits.id, totalUnits: input.credits.totalUnits, dailyUnits: input.credits.dailyUnits },
+      ...(input.login && http(input.login) ? { login: input.login } : {}),
     });
   } catch (error) {
     if (error instanceof LiveConfigurationError) throw error;

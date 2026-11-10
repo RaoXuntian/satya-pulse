@@ -51,17 +51,23 @@ export function createLiveApplication(pool: SqlPool, settings: LiveSettings, env
 }
 
 export type LiveApplication = ReturnType<typeof createLiveApplication>;
-const registry = globalThis as typeof globalThis & { __satyaLiveApplication?: { config: string; app: LiveApplication } };
-export async function getLiveApplication(environment: RuntimeEnvironment = process.env): Promise<LiveApplication> {
+const registry = globalThis as typeof globalThis & { __satyaLiveApplication?: {
+  config: string; app: LiveApplication; pool: SqlPool; settings: LiveSettings;
+} };
+export function getLiveService(environment: RuntimeEnvironment = process.env) {
   const settings = readLiveSettings(environment);
   const config = JSON.stringify([environment.DATABASE_URL, environment.X_BEARER_TOKEN,
     environment.SATYA_PULSE_LIVE_SETTINGS, environment.SATYA_PULSE_X_SEND_ENABLED]);
   // Configuration changes require a clean restart; never mix credentials/scopes within one runtime.
   if (registry.__satyaLiveApplication && registry.__satyaLiveApplication.config !== config) throw new Error("invalid_config");
   if (!registry.__satyaLiveApplication) {
+    const pool = createLivePool(environment.DATABASE_URL!);
     registry.__satyaLiveApplication = {
-      config, app: createLiveApplication(createLivePool(environment.DATABASE_URL!), settings, environment),
+      config, app: createLiveApplication(pool, settings, environment), pool, settings,
     };
   }
-  return registry.__satyaLiveApplication.app;
+  return registry.__satyaLiveApplication;
+}
+export async function getLiveApplication(environment: RuntimeEnvironment = process.env): Promise<LiveApplication> {
+  return getLiveService(environment).app;
 }

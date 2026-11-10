@@ -10,6 +10,7 @@ import { authorizationRequest } from "./authorization";
 import { authorizeRemoteRequest, isRemote } from "./deployment";
 import { getLiveApplication, type LiveApplication } from "../live/application";
 import { LiveConfigurationError } from "../live/config";
+import { authorizeSignedInRefresh } from "./x-login";
 import { externalId, FILTER_KEYS, filters, HttpInputError, mode, pagination, parameters, syncBody, uuid } from "./validation";
 
 type Surface = "targets" | "overview" | "posts" | "detail" | "sync" | "job";
@@ -36,6 +37,7 @@ function jobData(job: DemoJobRecord): SyncJobData {
 const UPSTREAM: readonly ErrorCode[] = [
   "permission_denied", "rate_limited", "transient_upstream", "page_token_invalid", "invalid_payload",
   "request_timeout", "request_cancelled", "transport_error", "identity_conflict", "identity_anomaly",
+  "read_budget_exhausted",
 ];
 type ProductApplication = HttpApplication | LiveApplication;
 async function jobCoverage(app: ProductApplication, targetId: string, job: DemoJobRecord): Promise<CoverageDto> {
@@ -53,7 +55,7 @@ async function jobResponse(
   if (post && job.status === "failed") {
     const code = job.errors.find((error) => UPSTREAM.includes(error.code))?.code ?? "unexpected_internal";
     const extra = { data: body.data, coverage, jobId: job.id };
-    return code === "unexpected_internal" ? unexpected(extra) : failure(app.mode, 502, code, extra);
+    return code === "unexpected_internal" ? unexpected(extra) : failure(app.mode, code === "read_budget_exhausted" ? 429 : 502, code, extra);
   }
   return json(body);
 }
@@ -89,9 +91,14 @@ export function createHttpHandlers(dependencies: HttpDependencies = {}) {
       const remote = isRemote(environment);
       const authorization = authorizationRequest(request);
       const requestUrl = new URL(authorization.url);
-      const authorized = remote
+      let authorized = remote
         ? { allowed: authorizeRemoteRequest(request, surface === "sync", environment) }
         : authorizeLocalDemoRequest(authorization, surface === "sync", readLocalIsolation(environment));
+      if (remote && serverMode === "live" && surface === "sync" && !authorized.allowed) {
+        const signedIn = await authorizeSignedInRefresh(request, environment);
+        if (signedIn === "rate_limited") return fail(429, "rate_limited");
+        authorized = { allowed: signedIn === "allowed" };
+      }
       if (!authorized.allowed || (!remote && (
           requestUrl.protocol !== "http:" ||
           (request.headers.has("x-forwarded-proto") && request.headers.get("x-forwarded-proto") !== "http") ||
@@ -114,6 +121,7 @@ export function createHttpHandlers(dependencies: HttpDependencies = {}) {
       const filter = surface === "overview" || surface === "posts" ? filters(query) : undefined;
       const page = surface === "posts" || surface === "detail" ? pagination(query) : undefined;
       const resourceId = surface === "detail" ? externalId(id) : surface === "job" ? uuid(id) : undefined;
+      if (input.mode !== serverMode) return fail(503, "live_unavailable");
       if (responseMode === "live" && (!remote || serverMode !== "live")) return fail(503, "live_unavailable");
       if (request.signal.aborted) return fail(400, "request_cancelled");
       const app: ProductApplication = responseMode === "live"

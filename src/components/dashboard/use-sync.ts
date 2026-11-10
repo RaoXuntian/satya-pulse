@@ -44,7 +44,7 @@ export function useSync({
     } catch (caught) {
       const failure = caught instanceof ApiReadError ? caught : new ApiReadError("request_failed", 0);
       setError(failure);
-      if (failure.jobId) setJobId(failure.jobId);
+      if (failure.jobId) { setJobId(failure.jobId); refresh(); }
     } finally {
       busy.current = false;
       setPending(false);

@@ -54,10 +54,21 @@ export class LiveCollector {
     }
     const read = await lease.withLease(token, phase.deadline, tx => readPostgresCheckpoint(tx, targetId, stream));
     if (read.kind !== "committed") return result(read.kind);
+    const refreshFrom = new Date(Math.max(Date.now() - 86400_000, Date.parse(settings.initialReplyFrom))).toISOString();
     const initial: Boundary = stream.startsWith("replies:")
-      ? { kind: "time", value: settings.initialReplyFrom } : { kind: "snowflake", value: null };
+      ? { kind: "time", value: refreshFrom } : { kind: "snowflake", value: null };
     checkpoint = read.value;
-    await save(checkpoint, openStreamWindow(checkpoint, initial, now(), config.searchOverlapMs, true));
+    if (checkpoint?.openWindow && !checkpoint.openWindow.queryStartTime) return result("invalid_checkpoint");
+    const opened = openStreamWindow(checkpoint, initial, now(), config.searchOverlapMs, true);
+    if (opened.openWindow) {
+      const startTime = checkpoint?.openWindow?.queryStartTime ?? refreshFrom;
+      await save(checkpoint, { ...opened, openWindow: {
+        ...opened.openWindow, queryStartTime: startTime,
+        lowerBound: opened.cursorKind === "time"
+          ? { kind: "time", value: new Date(Math.max(Date.parse(opened.openWindow.lowerBound.value ?? startTime), Date.parse(startTime))).toISOString() }
+          : opened.openWindow.lowerBound,
+      } });
+    }
     let retried = false;
     while (checkpoint?.openWindow) {
       const previous = checkpoint;
@@ -81,6 +92,7 @@ export class LiveCollector {
           targetExternalId: target.externalId!, stream, rootExternalId: rootId,
           conversationId: root?.conversationId ?? null, lowerBound: previous.openWindow!.lowerBound,
           pageToken: previous.openWindow!.pageToken, requestedPageSize: config.requestedPageSize,
+          startTime: previous.openWindow!.queryStartTime,
         }, context);
       });
       if (!response.ok) {

@@ -15,6 +15,7 @@ import type { CandidateRequest } from "../platforms/x/client";
 import { databaseIdentity, liveLimits, readLiveSnapshot } from "./database";
 import { liveContext, LiveConfigurationError, type LiveSettings } from "./config";
 import { LiveCollector } from "./collector";
+import { readUnits, reserveReadCredits } from "./credits";
 
 const now = () => new Date().toISOString();
 const knownErrors = new Set<ErrorCode>([
@@ -24,6 +25,7 @@ const knownErrors = new Set<ErrorCode>([
   "ancestor_lookup_capped", "analysis_backlog", "analysis_not_run", "no_time", "lease_lost",
   "lease_expired", "deadline_exceeded", "transaction_failed", "invalid_checkpoint",
   "invalid_analysis", "cursor_recovery", "live_unavailable", "database_unavailable", "unexpected_internal",
+  "read_budget_exhausted",
 ]);
 function safeCode(reason: string): ErrorCode {
   for (const code of knownErrors) if (reason === code) return code;
@@ -135,6 +137,7 @@ export async function runLiveSync(pool: SqlPool, settings: LiveSettings, environ
               return row ? Number(row.attempts) : null;
             },
           });
+          if (decision.allowed) await reserveReadCredits(tx, settings.credits, readUnits(request));
           return decision.allowed;
         });
         return allowed.kind === "committed" && allowed.value;

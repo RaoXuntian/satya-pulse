@@ -48,6 +48,7 @@ function pageRequest(
   if (!record(input) || !canonicalId(input.targetExternalId) ||
       typeof input.stream !== "string" || !record(input.lowerBound) ||
       !Number.isInteger(input.requestedPageSize) || input.requestedPageSize < 1 ||
+      (input.startTime !== undefined && instantMillis(input.startTime) === null) ||
       input.requestedPageSize > xCandidateCapabilities.localMaxPageSize ||
       (input.pageToken !== null && (typeof input.pageToken !== "string" || !input.pageToken.trim()))) {
     return null;
@@ -87,6 +88,10 @@ function pageRequest(
   }
   if (input.pageToken !== null) {
     query[isReplies ? "next_token" : "pagination_token"] = input.pageToken;
+  }
+  if (input.startTime !== undefined) {
+    query.start_time = new Date(Math.max(Date.parse(input.startTime),
+      query.start_time ? Date.parse(query.start_time) : -Infinity)).toISOString();
   }
   return { method: "GET", path, query };
 }
@@ -151,20 +156,27 @@ export function createNormalizedXAdapter(
       if (request === null) return failure("invalid_payload");
       // Snapshot the frozen boundary/token before the first await.
       const { kind, value: lower } = input.lowerBound;
+      const startTime = input.startTime;
       const hasToken = input.pageToken !== null;
       const response = await client.request(request, context);
       if (!response.ok) return response;
       const mapped = mapCandidatePage(response.value, kind, new Date(clock.now()).toISOString());
       const result = hasToken ? mapped : noTokenError(mapped);
-      if (!result.ok || lower === null) return result;
+      if (!result.ok) return result;
       // Candidate start_time may be inclusive; enforce the shared exclusive boundary locally.
       return {
         ok: true,
         value: {
           ...result.value,
-          posts: result.value.posts.filter((post) => kind === "snowflake"
-            ? BigInt(post.externalId) > BigInt(lower)
-            : post.postedAt !== null && Date.parse(post.postedAt) > Date.parse(lower)),
+          posts: result.value.posts.filter((post) => {
+            if (startTime !== undefined) {
+              if (post.availability === "deleted" || post.availability === "unavailable") return true;
+              if (post.postedAt === null || Date.parse(post.postedAt) < Date.parse(startTime)) return false;
+            }
+            return lower === null || (kind === "snowflake"
+              ? BigInt(post.externalId) > BigInt(lower)
+              : post.postedAt !== null && Date.parse(post.postedAt) > Date.parse(lower));
+          }),
         },
       };
     },

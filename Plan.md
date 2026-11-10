@@ -13,6 +13,10 @@ This is the canonical English delivery plan for the approved R5 design. The owne
   read-only browsing, protected collection, Render deployment configuration and a persistent
   Live path. It does not invent account entitlements, content-policy decisions, billing
   consent or successful deployment evidence. See [the activation runbook](docs/render-deployment.md).
+- The follow-up requests X-login-gated public refresh, database-backed historical browsing,
+  recent-24-hour new collection windows, and a shared finite read budget. These are implemented
+  as server-enforced controls, not browser-only buttons. Keeping/displaying deleted originals
+  after anonymization remains pending applicable-policy evidence; no such archival mode is enabled.
 
 Implementation and executed Demo evidence are recorded in [the delivery runbook](docs/demo-runbook.md), with per-ST revisions and remaining gates. New technical names and module boundaries must not weaken R5 behavior. Any necessary behavioral deviation must be documented and approved before implementation.
 

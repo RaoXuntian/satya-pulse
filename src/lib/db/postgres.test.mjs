@@ -36,7 +36,8 @@ const migrations = readdirSync(path.join(root, "db/migrations")).filter((file) =
 const tables = ["watch_targets", "posts", "post_target_links", "post_edges", "edge_target_scopes",
   "analyses", "sync_checkpoints", "revisit_roots", "sync_jobs", "sync_lease", "ancestor_lookups",
   "analysis_cursor", "analysis_attempts", "content_events", "deployment_identity",
-  "http_authorization_ledger", "sync_rate_limit"];
+  "http_authorization_ledger", "sync_rate_limit", "read_credit_balances", "x_oauth_states",
+  "x_login_sessions", "x_refresh_limits"];
 
 before(async () => {
   cluster = await createIsolatedPostgres();
