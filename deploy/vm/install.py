@@ -124,6 +124,7 @@ Wants=network-online.target
 Type=simple
 DynamicUser=true
 StateDirectory=satya-pulse-proxy
+StateDirectoryMode=0700
 Environment=XDG_DATA_HOME=/var/lib/satya-pulse-proxy/data
 Environment=XDG_CONFIG_HOME=/var/lib/satya-pulse-proxy/config
 ExecStart=/opt/satya-pulse/current/proxy/caddy run --config /etc/satya-pulse-proxy/Caddyfile --adapter caddyfile
@@ -229,7 +230,7 @@ def preflight(ip, port):
     elif shutil.which("psql") or Path("/etc/postgresql").exists():
         raise RuntimeError("An existing PostgreSQL installation needs review before adoption; it will not be overwritten")
     else:
-        if (ROOT.exists() and any(ROOT.iterdir())) or (CONFIG.exists() and any(CONFIG.iterdir())):
+        if any(directory.exists() and any(directory.iterdir()) for directory in (ROOT, CONFIG, STATE)):
             raise RuntimeError("Unmanaged application files already exist; review them before installation")
         try:
             pwd.getpwnam("satya-pulse")

@@ -71,6 +71,10 @@ X must separately accept `https://PUBLIC_IP:8443/api/auth/x/callback` in the app
 OAuth configuration. If it refuses IP callbacks, use an acceptable HTTPS hostname rather
 than weakening login security.
 
+Different ports are not a browser-cookie isolation boundary. Keep other applications on the
+same IP under the same trusted administration; separate hostnames are needed if untrusted
+applications must be isolated from this login session.
+
 ## 3. Install from the VM administrator terminal
 
 Place the three artifact files together, review the installer, then run:
