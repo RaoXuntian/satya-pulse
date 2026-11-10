@@ -86,6 +86,7 @@ export function classify(snapshot: ReadSnapshot): readonly Classified[] {
         text: post.availability === "available" ? post.text : null,
         relations, metrics: post.metrics, references: post.references,
         effectiveAnalysis, ...(attribution ? { attribution } : {}),
+        ...(snapshot.mode === "live" ? { source: { authorName: post.authorName, authorHandle: post.authorHandle } } : {}),
       },
       feedback, unknown, authored,
       visible: authored || feedback || unknown || scopes.some((scope) => scope.attribution !== "in_focal"),

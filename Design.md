@@ -782,6 +782,13 @@ Operational counters are observations, not the source of truth for checkpoints o
 
 P0 design approval is recorded in Plan.md. The later explicit assignment authorizes isolated synthetic implementation. The owner's 2026-11-10 instruction separately authorizes merging the integrated bilingual Demo into `main` and cleaning up its branches. External activity and publication remain separately gated.
 
+The subsequent remote/real-data request authorizes a remote deployment implementation with
+anonymous dashboard reads and server-only collection authorization. This supersedes the
+local-only access assumption, not the evidence or no-fallback requirements. The server
+operator approves public display/read for an exact scope; anonymous visitors never inherit
+the operator's right to send X requests. The remote activation process and its finite initial
+capacity are documented in [render-deployment.md](docs/render-deployment.md).
+
 An evidence record identifies activity, exact design revision, environment/account/data scope, affirmative conclusion, evidence references, approver, approval time, expiration/review condition, and revocation state. Runtime gates reject missing, contradictory, expired, or revoked evidence.
 
 | Activity | Required positive evidence |

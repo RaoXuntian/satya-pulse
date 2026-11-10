@@ -32,6 +32,8 @@ export const chinese: Readonly<Record<string, string>> = {
   "Heuristic text emotion, not a measure of public opinion.": "启发式文本情绪分析，不代表整体公众观点。",
   "Runtime status": "运行状态",
   "Refresh snapshot": "刷新快照",
+  "Public read-only view": "公开只读视图",
+  "View original on X": "在 X 查看原帖",
   "Loading target configuration": "正在加载目标配置",
   "Loading workspace…": "正在加载工作区…",
   "Workspace / Overview": "工作区 / 总览",

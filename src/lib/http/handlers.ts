@@ -7,6 +7,9 @@ import { QueryValidationError, readDetail, readFeed, readOverview } from "../que
 import { demoCoverage, type DemoJobRecord } from "../sync/job";
 import { getApplication, HttpConfigurationError, readDemoScenario, type ApplicationProvider, type HttpApplication } from "./application";
 import { authorizationRequest } from "./authorization";
+import { authorizeRemoteRequest, isRemote } from "./deployment";
+import { getLiveApplication, type LiveApplication } from "../live/application";
+import { LiveConfigurationError } from "../live/config";
 import { externalId, FILTER_KEYS, filters, HttpInputError, mode, pagination, parameters, syncBody, uuid } from "./validation";
 
 type Surface = "targets" | "overview" | "posts" | "detail" | "sync" | "job";
@@ -34,22 +37,23 @@ const UPSTREAM: readonly ErrorCode[] = [
   "permission_denied", "rate_limited", "transient_upstream", "page_token_invalid", "invalid_payload",
   "request_timeout", "request_cancelled", "transport_error", "identity_conflict", "identity_anomaly",
 ];
-function jobCoverage(app: HttpApplication, targetId: string, job: DemoJobRecord): CoverageDto {
+type ProductApplication = HttpApplication | LiveApplication;
+async function jobCoverage(app: ProductApplication, targetId: string, job: DemoJobRecord): Promise<CoverageDto> {
   if (job.coverage) return job.coverage;
   // The target snapshot's coverage may belong to a successor; pin runs/errors to this job.
-  const snapshot = app.readSnapshot(targetId);
+  const snapshot = await app.readSnapshot(targetId);
   return demoCoverage(snapshot.store, targetId, job.config, job.finishedAt ?? new Date().toISOString(), job);
 }
-function jobResponse(
-  app: HttpApplication, targetId: string, job: DemoJobRecord, post: boolean,
+async function jobResponse(
+  app: ProductApplication, targetId: string, job: DemoJobRecord, post: boolean,
   unexpected: (extra: object) => Response,
-): Response {
-  const coverage = jobCoverage(app, targetId, job);
-  const body = { ...tags("demo"), data: jobData(job), coverage };
+): Promise<Response> {
+  const coverage = await jobCoverage(app, targetId, job);
+  const body = { ...tags(app.mode), data: jobData(job), coverage };
   if (post && job.status === "failed") {
     const code = job.errors.find((error) => UPSTREAM.includes(error.code))?.code ?? "unexpected_internal";
     const extra = { data: body.data, coverage, jobId: job.id };
-    return code === "unexpected_internal" ? unexpected(extra) : failure("demo", 502, code, extra);
+    return code === "unexpected_internal" ? unexpected(extra) : failure(app.mode, 502, code, extra);
   }
   return json(body);
 }
@@ -57,6 +61,7 @@ function jobResponse(
 export interface HttpDependencies {
   readonly environment?: RuntimeEnvironment;
   readonly application?: ApplicationProvider;
+  readonly liveApplication?: (environment: RuntimeEnvironment) => Promise<LiveApplication>;
   readonly log?: (metadata: { readonly code: "unexpected_internal"; readonly correlationId: string; readonly surface: Surface }) => void;
 }
 
@@ -81,14 +86,17 @@ export function createHttpHandlers(dependencies: HttpDependencies = {}) {
       catch { return fail(503, "invalid_config"); }
       responseMode = serverMode;
       if (new URL(request.url).searchParams.get("mode") === "live") responseMode = "live";
+      const remote = isRemote(environment);
       const authorization = authorizationRequest(request);
       const requestUrl = new URL(authorization.url);
-      const authorized = authorizeLocalDemoRequest(authorization, surface === "sync", readLocalIsolation(environment));
-      if (!authorized.allowed ||
+      const authorized = remote
+        ? { allowed: authorizeRemoteRequest(request, surface === "sync", environment) }
+        : authorizeLocalDemoRequest(authorization, surface === "sync", readLocalIsolation(environment));
+      if (!authorized.allowed || (!remote && (
           requestUrl.protocol !== "http:" ||
           (request.headers.has("x-forwarded-proto") && request.headers.get("x-forwarded-proto") !== "http") ||
           (request.headers.has("x-forwarded-port") && request.headers.get("x-forwarded-port") !== (requestUrl.port || "80")) ||
-          ["authorization", "proxy-authorization", "x-api-key"].some((key) => request.headers.has(key))) {
+          ["authorization", "proxy-authorization", "x-api-key"].some((key) => request.headers.has(key))))) {
         return fail(403, "unauthorized");
       }
       const allowed = surface === "sync" ? [] : surface === "targets" ? ["mode"] : [
@@ -106,17 +114,18 @@ export function createHttpHandlers(dependencies: HttpDependencies = {}) {
       const filter = surface === "overview" || surface === "posts" ? filters(query) : undefined;
       const page = surface === "posts" || surface === "detail" ? pagination(query) : undefined;
       const resourceId = surface === "detail" ? externalId(id) : surface === "job" ? uuid(id) : undefined;
-      if (responseMode === "live") return fail(503, "live_unavailable");
-      const scenario = readDemoScenario(environment);
+      if (responseMode === "live" && (!remote || serverMode !== "live")) return fail(503, "live_unavailable");
       if (request.signal.aborted) return fail(400, "request_cancelled");
-      const app = await (dependencies.application ?? getApplication)(scenario);
-      const targets = app.listTargets();
+      const app: ProductApplication = responseMode === "live"
+        ? await (dependencies.liveApplication ?? getLiveApplication)(environment)
+        : await (dependencies.application ?? getApplication)(readDemoScenario(environment));
+      const targets = await app.listTargets();
       const target = surface === "targets" ? targets.find((value) => value.enabled)
         : targets.find((value) => value.id === targetId && value.enabled);
       if (!target) return fail(404, "invalid_input");
       if (surface === "targets") {
         const data: TargetsData = { targets };
-        return json({ ...tags("demo"), data, coverage: app.readSnapshot(target.id).coverage });
+        return json({ ...tags(app.mode), data, coverage: (await app.readSnapshot(target.id)).coverage });
       }
       if (surface === "sync") {
         const result = await app.runSync(target.id, { signal: request.signal });
@@ -124,22 +133,22 @@ export function createHttpHandlers(dependencies: HttpDependencies = {}) {
           jobId: result.jobId, leaseExpiresAt: result.expiresAt,
         });
         if (result.kind === "rejected") {
-          const status = result.code === "invalid_input" || result.code === "request_cancelled" ? 400
+          const status = result.code === "rate_limited" ? 429 : result.code === "invalid_input" || result.code === "request_cancelled" ? 400
             : result.code === "unauthorized" || result.code === "unauthenticated" ? 403 : 503;
           return fail(status, result.code);
         }
-        if (result.kind === "finished") return jobResponse(app, target.id, result.job, true, unexpected);
-        const job = app.readJob(result.jobId);
+        if (result.kind === "finished") return await jobResponse(app, target.id, result.job, true, unexpected);
+        const job = await app.readJob(result.jobId);
         return fail(503, result.kind, {
-          jobId: result.jobId, ...(job ? { data: jobData(job), coverage: jobCoverage(app, target.id, job) } : {}),
+          jobId: result.jobId, ...(job ? { data: jobData(job), coverage: await jobCoverage(app, target.id, job) } : {}),
         });
       }
       if (surface === "job") {
-        const job = app.readJob(resourceId!);
+        const job = await app.readJob(resourceId!);
         if (!job || job.orchestration?.targetId !== target.id) return fail(404, "invalid_input");
-        return jobResponse(app, target.id, job, false, unexpected);
+        return await jobResponse(app, target.id, job, false, unexpected);
       }
-      const snapshot = app.readSnapshot(target.id);
+      const snapshot = await app.readSnapshot(target.id);
       if (surface === "overview") return json(readOverview(snapshot, filter!));
       if (surface === "posts") return json(readFeed(snapshot, filter!, page!));
       const detail = readDetail(snapshot, resourceId!, page!);
@@ -147,6 +156,7 @@ export function createHttpHandlers(dependencies: HttpDependencies = {}) {
     } catch (error) {
       if (error instanceof HttpInputError || error instanceof QueryValidationError) return fail(400, "invalid_input");
       if (error instanceof HttpConfigurationError) return fail(503, "invalid_config");
+      if (error instanceof LiveConfigurationError) return fail(503, error.code);
       return unexpected();
     }
   }

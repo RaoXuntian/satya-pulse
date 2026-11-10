@@ -22,6 +22,7 @@ export interface SyncJobRecord {
   readonly counts: Readonly<Record<string, number>>;
   readonly errors: readonly SanitizedError[];
   readonly coverage: CoverageDto | null;
+  readonly orchestration?: Readonly<Record<string, unknown>>;
 }
 
 interface LeaseRow {
@@ -268,6 +269,7 @@ type SqlJobRow = {
   id: string; mode: Mode; status: JobStatus; started_at: Date; finished_at: Date | null;
   config_snapshot: ValidatedConfigSnapshot; counts: Record<string, number>;
   sanitized_errors: SanitizedError[]; coverage: CoverageDto | null;
+  orchestration?: Readonly<Record<string, unknown>>;
 };
 
 export class PostgresLeaseStore extends LeaseStore<PostgresLeaseTransaction> {
@@ -281,6 +283,15 @@ export class PostgresLeaseStore extends LeaseStore<PostgresLeaseTransaction> {
     this.limits = Object.freeze({ ...limits });
   }
   protected accepts(mode: Mode) { return mode === "demo" || mode === "live"; }
+  override finishJob(
+    token: LeaseToken, finalStatus: Exclude<JobStatus, "running">, coverage: CoverageDto,
+    metadata: { counts?: Readonly<Record<string, number>>; orchestration?: Readonly<Record<string, unknown>> } = {},
+  ): Promise<FencedWriteResult<void>> {
+    return this.finishWithMetadata(token, finalStatus, coverage, job => ({
+      ...job, counts: metadata.counts ?? job.counts,
+      ...(metadata.orchestration ? { orchestration: metadata.orchestration } : {}),
+    }));
+  }
   protected transaction<R>(operation: (session: Session<PostgresLeaseTransaction>) => Promise<R>, writeDeadline?: string) {
     const remaining = writeDeadline === undefined ? this.limits.transactionTimeoutMs
       : Math.min(this.limits.transactionTimeoutMs, instantMs(writeDeadline) - Date.now());
@@ -327,18 +338,21 @@ export class PostgresLeaseStore extends LeaseStore<PostgresLeaseTransaction> {
             startedAt: row.started_at.toISOString(), finishedAt: row.finished_at?.toISOString() ?? null,
             config: row.config_snapshot, counts: row.counts, errors: row.sanitized_errors,
             coverage: row.coverage,
+            ...(row.orchestration ? { orchestration: row.orchestration } : {}),
           };
         },
         saveJob: async (job) => {
           await client.query(
             `INSERT INTO sync_jobs
               (id, mode, status, manual_trigger, started_at, finished_at, config_snapshot,
-               counts, sanitized_errors, coverage)
-             VALUES ($1,$2,$3,true,$4,$5,$6,$7,$8,$9)
+               counts, sanitized_errors, coverage, orchestration)
+             VALUES ($1,$2,$3,true,$4,$5,$6,$7,$8,$9,$10)
              ON CONFLICT (id) DO UPDATE SET status=EXCLUDED.status, finished_at=EXCLUDED.finished_at,
-               counts=EXCLUDED.counts, sanitized_errors=EXCLUDED.sanitized_errors, coverage=EXCLUDED.coverage`,
+               counts=EXCLUDED.counts, sanitized_errors=EXCLUDED.sanitized_errors, coverage=EXCLUDED.coverage,
+               orchestration=COALESCE(EXCLUDED.orchestration,sync_jobs.orchestration)`,
             [job.id, job.mode, job.status, job.startedAt, job.finishedAt, JSON.stringify(job.config),
-              JSON.stringify(job.counts), JSON.stringify(job.errors), JSON.stringify(job.coverage)],
+              JSON.stringify(job.counts), JSON.stringify(job.errors), JSON.stringify(job.coverage),
+              job.orchestration ? JSON.stringify(job.orchestration) : null],
           );
         },
         saveLease: async (lease) => {

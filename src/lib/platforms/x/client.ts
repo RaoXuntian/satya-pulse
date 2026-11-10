@@ -48,6 +48,10 @@ export interface FixtureTransport {
   readonly kind: "fixture";
   send(request: CandidateRequest, signal: AbortSignal): Promise<FixtureResponse>;
 }
+export interface LiveTransport {
+  readonly kind: "live";
+  send(request: CandidateRequest, signal: AbortSignal): Promise<FixtureResponse>;
+}
 
 export interface FixtureClock {
   /** UTC epoch milliseconds, for timestamps and the absolute context deadline. */
@@ -86,8 +90,18 @@ export function createCandidateClient(options: CandidateClientOptions) {
   if (!options || options.mode !== "demo") {
     throw new XAdapterPreflightError("live_unavailable");
   }
+  if (!options.transport || options.transport.kind !== "fixture") throw new XAdapterPreflightError("invalid_input");
+  return createBoundedClient(options);
+}
+
+/** Transport authentication/authorization is owned by the separate Live transport, never by URL input. */
+export function createBoundedClient(options: {
+  readonly transport: FixtureTransport | LiveTransport;
+  readonly endpointRequestCapMs: number;
+  readonly clock?: FixtureClock;
+}) {
   const { transport, endpointRequestCapMs, clock = systemFixtureClock } = options;
-  if (!transport || transport.kind !== "fixture" || typeof transport.send !== "function" ||
+  if (!transport || !["fixture", "live"].includes(transport.kind) || typeof transport.send !== "function" ||
       !Number.isSafeInteger(endpointRequestCapMs) || endpointRequestCapMs <= 0 ||
       endpointRequestCapMs > 2_147_483_647 ||
       !clock || typeof clock.now !== "function" || typeof clock.monotonicNow !== "function" ||

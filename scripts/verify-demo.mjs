@@ -93,7 +93,9 @@ try {
     const stdout = openSync(output, "w"), stderr = openSync(path.join(directory, `${stage.id}.stderr.log`), "w");
     const env = { ...process.env, TMPDIR: runtime, PLAYWRIGHT_BROWSERS_PATH: path.resolve(".test-build/browsers"),
       NEXT_TELEMETRY_DISABLED: "1", SATYA_PULSE_MODE: "demo" };
-    for (const key of ["DATABASE_URL", "X_BEARER_TOKEN", "NODE_OPTIONS", "SATYA_PULSE_LOCAL_ISOLATION", "SATYA_PULSE_DEMO_SCENARIO"]) delete env[key];
+    for (const key of ["DATABASE_URL", "X_BEARER_TOKEN", "NODE_OPTIONS", "SATYA_PULSE_LOCAL_ISOLATION", "SATYA_PULSE_DEMO_SCENARIO",
+      "SATYA_PULSE_DEPLOYMENT", "SATYA_PULSE_PUBLIC_ORIGIN", "SATYA_PULSE_ADMIN_TOKEN", "SATYA_PULSE_LIVE_SETTINGS",
+      "SATYA_PULSE_X_SEND_ENABLED", "RENDER_EXTERNAL_URL"]) delete env[key];
     if (stage.kind === "browser") env.PLAYWRIGHT_JSON_OUTPUT_NAME = path.resolve(json);
     const started = Date.now();
     let exitCode;

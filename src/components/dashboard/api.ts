@@ -74,6 +74,7 @@ export const isOverview = (value: unknown): value is OverviewData =>
 
 function post(value: unknown): value is TargetPostDto {
   return record(value) && typeof value.id === "string" && typeof value.externalId === "string" &&
+    (value.source === undefined || (record(value.source) && nullableString(value.source.authorName) && nullableString(value.source.authorHandle))) &&
     stringEnum(value.authorIdentity, ["target", "other", "unknown"]) &&
     stringEnum(value.availability, ["available", "unavailable", "deleted", "unknown"]) &&
     nullableString(value.text) && nullableString(value.postedAt) &&

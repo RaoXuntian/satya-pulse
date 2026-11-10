@@ -18,7 +18,7 @@ const child = spawn(process.execPath, [
   "--hostname", "127.0.0.1", "--port", port,
 ], {
   stdio: "inherit",
-  env: { ...process.env, NEXT_TELEMETRY_DISABLED: "1", SATYA_PULSE_LOCAL_ISOLATION: "loopback-no-proxy-v1" },
+  env: { ...process.env, NEXT_TELEMETRY_DISABLED: "1", SATYA_PULSE_DEPLOYMENT: "local", SATYA_PULSE_LOCAL_ISOLATION: "loopback-no-proxy-v1" },
 });
 child.on("error", (error) => { console.error(error.message); process.exitCode = 1; });
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));

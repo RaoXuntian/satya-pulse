@@ -2,7 +2,22 @@
 
 Satya-first public-conversation monitor with a runnable synthetic Next.js Demo
 for authored posts, mentions, scoped replies/quotes, and heuristic text emotion.
-**Live is not approved; nothing is published.**
+The local Demo remains synthetic. A separate **Render/Live deployment path** now
+exists, but actual X capabilities, data policy, host configuration and deployment
+must be supplied and verified; this repository is not proof of a real-data deployment.
+
+## Remote public dashboard and real-data setup
+
+See [Render deployment and activation](docs/render-deployment.md) and `render.yaml`.
+The remote profile supports anonymous reads, a separate admin-token-protected sync,
+official X HTTP transport with durable authorization caps, and persistent Postgres
+storage using the existing recovery/identity/analysis contracts. Public visitors
+cannot trigger collection. There is no fixture fallback for Live failures.
+
+`npm start` still means **localhost Demo**. Use `npm run start:remote` only with
+explicit remote configuration. The Blueprint proposes paid services; review and
+approve current platform pricing before creating them. No cloud account, service,
+X token or permission has been created by committing this code.
 
 Startup, reproducible scenarios, exact verification, per-ST revisions/PRs,
 merge order and external blocks: [Demo delivery runbook](docs/demo-runbook.md).
@@ -65,7 +80,8 @@ curl -X POST 'http://127.0.0.1:3000/api/sync' \
 
 Server `SATYA_PULSE_MODE` defaults to `demo`; explicit `live` remains unavailable
 and cannot be overridden by `mode=demo`. A requested `mode=live` never falls back
-to Demo. Invalid server mode fails closed. No Live factory is installed.
+to Demo. Invalid server mode fails closed. The local profile does not install a Live factory;
+remote Live requires the separate deployment setup above.
 
 Optional **trusted startup configuration** selects one finite Demo scenario:
 
@@ -205,9 +221,10 @@ separate ST-12 seeded product application used by the four dashboard pages.
 The status DTO reuses the frozen success/failure, normalized-post and coverage
 contracts; an empty bootstrap coverage list does not claim successful collection.
 
-Live is deliberately unavailable even when `DATABASE_URL` and `X_BEARER_TOKEN`
-are present and well formed. ST-02 does not read those values, connect, send, seed,
-or test credentials. Raw configuration/error values are never returned or logged.
+In the default local profile, Live is deliberately unavailable even when
+`DATABASE_URL` and `X_BEARER_TOKEN` are present. The separate remote profile requires
+scoped settings/evidence, the correct database identity, and explicit send permission;
+token presence alone still does not activate it. Raw configuration/error values are never returned or logged.
 Keep these names server-only; never create `NEXT_PUBLIC_DATABASE_URL` or
 `NEXT_PUBLIC_X_BEARER_TOKEN`, commit credentials, or put them in URLs or browser
 code. Query parameters cannot inject credentials or override server mode.
@@ -218,7 +235,7 @@ Live requires explicitly provisioned **Postgres** on the chosen host. The owner
 must provision the database, inject `DATABASE_URL` into the server environment,
 and verify the database/environment identity, credentials, connectivity,
 transaction limits and request lifetime. Do **not** assume automatic database
-injection works. Migrations 001–004 and isolated PostgreSQL tests now exist, but
+injection works. Migrations 001–005 and isolated PostgreSQL tests now exist, but
 their execution against an intended deployed database (including lease
 initialization), host limits and route authentication remain separately gated.
 There is no authorized production migration or deployment/injection evidence.
@@ -226,9 +243,11 @@ There is no authorized production migration or deployment/injection evidence.
 X credentials alone grant no authorization. Live remains blocked pending the
 implementation and evidence gates in `Plan.md` and `Design.md`, including
 read/send authorization, endpoint capability and retention/deletion policy.
-No real data or external X calls are authorized by this scaffold.
+No token or scaffold alone authorizes external X calls. The owner's remote/real-data request
+authorizes implementation; concrete account, host, policy and bounded-run evidence still
+must be supplied to the remote activation gate.
 
-The current offline gap index is `docs/live-evidence.json`; run
+The historical offline gap index is `docs/live-evidence.json`; run
 `npm run check:evidence` and `npm run test:evidence` to check its consistency and
 the actual default-deny gate. A valid index explicitly returns
 `grantsAuthorization=false`, **Live blocked / publication blocked**.
@@ -261,7 +280,7 @@ sharing; the ST-02 status bootstrap and Live fail-closed behavior are unchanged.
 Demo state is process memory: restarting/recreating the application resets it.
 Transaction rollback is atomic, but it does not imply process-crash persistence.
 Production PostgreSQL lifecycle methods are tested separately against isolated
-real PostgreSQL; no Live provider or production database is enabled.
+real PostgreSQL; those tests do not activate any production database or real X provider.
 
 ```sh
 npm run test:orchestration

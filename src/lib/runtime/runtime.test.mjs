@@ -77,14 +77,14 @@ function assertUnavailable(status) {
   assert.equal("coverage" in status, false);
 }
 
-test("A27 Demo reads only its mode, never secrets/dependencies or the network", async () => {
+test("A27 Demo reads only public mode/deployment selectors, never secrets/dependencies or the network", async () => {
   for (const mode of [undefined, "demo"]) {
     const accesses = [];
     const environment = new Proxy({}, {
       get(_target, key) {
         accesses.push(key);
-        assert.equal(key, "SATYA_PULSE_MODE");
-        return mode;
+        assert.ok(["SATYA_PULSE_MODE", "SATYA_PULSE_DEPLOYMENT"].includes(key));
+        return key === "SATYA_PULSE_MODE" ? mode : undefined;
       },
       ownKeys() {
         assert.fail("Environment must not be enumerated or copied");
@@ -125,7 +125,7 @@ test("A27 Demo reads only its mode, never secrets/dependencies or the network", 
     assert.equal(status.usedSampleData, true);
     assert.deepEqual(status.data, []);
     assert.deepEqual(status.coverage.streams, []);
-    assert.deepEqual(accesses, ["SATYA_PULSE_MODE", "SATYA_PULSE_MODE"]);
+    assert.deepEqual(accesses, ["SATYA_PULSE_MODE", "SATYA_PULSE_DEPLOYMENT", "SATYA_PULSE_MODE", "SATYA_PULSE_DEPLOYMENT"]);
     assert.equal(networkAttempts, 0);
   }
 });

@@ -56,6 +56,7 @@ export async function inTransaction<T>(
   pool: SqlPool,
   operation: (client: SqlClient) => Promise<T>,
   limits?: TransactionLimits,
+  options: { readonly readOnlySnapshot?: boolean } = {},
 ): Promise<T> {
   if (limits && Object.values(limits).some((value) =>
     !Number.isInteger(value) || value <= 0 || value > 2_147_483_647
@@ -110,7 +111,8 @@ export async function inTransaction<T>(
   let began = false;
   let destroy = false;
   try {
-    await Promise.race([connection.query("BEGIN ISOLATION LEVEL READ COMMITTED"), timeout]);
+    await Promise.race([connection.query(options.readOnlySnapshot === true
+      ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" : "BEGIN ISOLATION LEVEL READ COMMITTED"), timeout]);
     began = true;
     activeTransactions.set(scoped, state);
     if (limits) {

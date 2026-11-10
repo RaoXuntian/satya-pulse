@@ -95,6 +95,7 @@ export interface TargetPostDto {
   readonly references: readonly Reference[];
   readonly effectiveAnalysis: EffectiveAnalysisDto | null;
   readonly attribution?: "in_focal" | "pending_ancestor" | "beyond_depth";
+  readonly source?: { readonly authorName: string | null; readonly authorHandle: string | null };
 }
 
 export interface EffectiveAnalysisDto {

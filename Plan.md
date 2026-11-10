@@ -9,6 +9,10 @@ This is the canonical English delivery plan for the approved R5 design. The owne
 - [The original R5](docs/design-r5.md), its [disposition](docs/design-r5-disposition.md), and earlier documents remain historical evidence. Their pre-approval wording is historical, not a new veto on the owner's subsequent approval.
 - This file replaces the old uppercase `PLAN.md`, which contained the superseded R2 plan. Do not maintain a second active plan.
 - The later explicit repository-session assignment authorizes synthetic implementation, tests, one task PR per ST and non-main integration. It supersedes the earlier documentation-only scope and Cursor ownership, not the technical design or external gates. On 2026-11-10, the owner additionally authorized the dashboard's English/Chinese toggle, merging the integrated Demo into `main`, and deleting the remaining branches. Real X requests, deployment and publication remain separately gated.
+- The subsequent 2026-11-10 remote/real-data request authorizes implementation of anonymous
+  read-only browsing, protected collection, Render deployment configuration and a persistent
+  Live path. It does not invent account entitlements, content-policy decisions, billing
+  consent or successful deployment evidence. See [the activation runbook](docs/render-deployment.md).
 
 Implementation and executed Demo evidence are recorded in [the delivery runbook](docs/demo-runbook.md), with per-ST revisions and remaining gates. New technical names and module boundaries must not weaken R5 behavior. Any necessary behavioral deviation must be documented and approved before implementation.
 
@@ -217,7 +221,10 @@ Accept no duplicate counts across relations/roots/targets, no target-author or u
 
 Deliver default-deny gate evaluation, protected route integration, database/environment identity checks, migration procedure, and measured host constraints when separately authorized. Do not turn a token's existence into an authorization record.
 
-Accept explicit rejection for each missing/revoked/expired permission and unauthenticated route access. Missing host evidence blocks Live, not synthetic development.
+Accept explicit rejection for missing/revoked/expired activity evidence and unauthenticated
+write access. The remote profile may serve anonymous reads only under the operator's explicit
+public-read/data-display scope; it must never grant collection rights to those visitors.
+Missing host evidence blocks Live, not synthetic development.
 
 ### ST-15: HTTP surface
 

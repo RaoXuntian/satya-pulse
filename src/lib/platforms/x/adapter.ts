@@ -93,6 +93,13 @@ function pageRequest(
 
 export function createXAdapter(options: XAdapterOptions): PlatformAdapter {
   const client = createCandidateClient(options);
+  return createNormalizedXAdapter(client, options);
+}
+
+export function createNormalizedXAdapter(
+  client: ReturnType<typeof createCandidateClient>,
+  options: Pick<XAdapterOptions, "clock" | "rootRelations" | "frozenTargets">,
+): PlatformAdapter {
   const clock = options.clock ?? systemFixtureClock;
   if ((options.frozenTargets !== undefined && !Array.isArray(options.frozenTargets)) ||
       (options.rootRelations !== undefined && typeof options.rootRelations !== "function")) {

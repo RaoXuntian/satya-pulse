@@ -1,0 +1,38 @@
+services:
+  - type: web
+    name: satya-pulse
+    runtime: node
+    plan: starter
+    numInstances: 1
+    buildCommand: npm ci --no-audit --no-fund && npm run build
+    preDeployCommand: npm run db:migrate
+    startCommand: npm run start:remote
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NEXT_TELEMETRY_DISABLED
+        value: "1"
+      - key: SATYA_PULSE_DEPLOYMENT
+        value: remote
+      - key: SATYA_PULSE_MODE
+        value: live
+      - key: SATYA_PULSE_ADMIN_TOKEN
+        generateValue: true
+      - key: X_BEARER_TOKEN
+        sync: false
+      - key: SATYA_PULSE_LIVE_SETTINGS
+        sync: false
+      - key: SATYA_PULSE_X_SEND_ENABLED
+        value: "false"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: satya-pulse-db
+          property: connectionString
+
+databases:
+  - name: satya-pulse-db
+    plan: basic-256mb
+    databaseName: satya_pulse
+    user: satya_pulse

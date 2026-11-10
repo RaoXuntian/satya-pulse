@@ -9,9 +9,11 @@ import type { TargetPostDto } from "@/lib/contracts/read-models";
 import { Badge } from "@/components/ui/badge";
 import { timestamp } from "./coverage";
 import { scopeLink } from "./filters";
+import { useDashboard } from "./shell";
 
 export function PostCard({ post, targetId, root = false }: { post: TargetPostDto; targetId: string; root?: boolean }) {
   const { t, label: localizeLabel } = useLanguage();
+  const { mode } = useDashboard();
   const params = useSearchParams();
   const scope = new URLSearchParams(params);
   scope.set("targetId", targetId);
@@ -24,7 +26,8 @@ export function PostCard({ post, targetId, root = false }: { post: TargetPostDto
         <span className={`post-avatar identity-${post.authorIdentity}`} aria-hidden="true">{post.authorIdentity === "target" ? <PenLine className="size-4" /> : post.authorIdentity === "unknown" ? <CircleHelp className="size-5" /> : <MessageSquare className="size-4" />}</span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <h3 className="text-sm font-semibold">{author}</h3>
+            <h3 className="text-sm font-semibold">{mode === "live" && post.source?.authorName ? post.source.authorName : author}</h3>
+            {mode === "live" && post.source?.authorHandle && <span className="text-xs text-muted-foreground">@{post.source.authorHandle}</span>}
             <span className="font-mono text-[11px] text-muted-foreground">{post.postedAt ? t(timestamp(post.postedAt)) : t("Source date unknown")}</span>
             {!root && <Link href={scopeLink(`/posts/${encodeURIComponent(post.externalId)}`, scope)} className="ml-auto inline-flex items-center gap-1 rounded px-1 text-xs text-teal-800" aria-label={t("Open observation {id}", { id: post.externalId })}>{t("Details")}<ArrowUpRight className="size-3.5" /></Link>}
           </div>
@@ -49,6 +52,8 @@ export function PostCard({ post, targetId, root = false }: { post: TargetPostDto
             {analysis && !invalidAnalysis && (analysis.validity === "ok" || analysis.validity === "low_confidence") && analysis.themes.map((theme) => <span key={theme} className="text-xs text-muted-foreground">#{t(theme).replaceAll(" ", "_")}</span>)}
           </div>}
           <p className="mt-3 break-all font-mono text-[10px] text-muted-foreground">POST {post.externalId}{analysis ? ` · ${analysis.analyzerVersion}` : ""}</p>
+          {mode === "live" && /^[0-9]+$/.test(post.externalId) && <a className="mt-2 inline-flex items-center gap-1 text-xs text-teal-800"
+            href={`https://x.com/i/status/${post.externalId}`} target="_blank" rel="noopener noreferrer">{t("View original on X")}<ArrowUpRight className="size-3" /></a>}
         </div>
       </div>
     </article>

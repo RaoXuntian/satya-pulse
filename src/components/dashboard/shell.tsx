@@ -26,6 +26,7 @@ const DashboardContext = createContext<{
   sync: ReturnType<typeof useSync>;
   targetError?: ApiReadError;
   runtimeError?: ApiReadError;
+  readOnly: boolean;
 } | null>(null);
 
 export function useDashboard() {
@@ -50,7 +51,8 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
     setGeneration((value) => value + 1);
     refreshTargets();
   }, [refreshTargets]);
-  const sync = useSync({ mode: status.mode, targetId: target?.id, disabled: !!runtimeError, refresh });
+  const readOnly = status.readOnly === true;
+  const sync = useSync({ mode: status.mode, targetId: target?.id, disabled: !!runtimeError || readOnly, refresh });
   const navigation = [
     { href: "/", label: t("Overview"), icon: LayoutDashboard },
     { href: "/feed", label: t("Feed"), icon: ListFilter },
@@ -58,7 +60,7 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
   ];
 
   return (
-    <DashboardContext.Provider value={{ mode: status.mode, target, targets, generation, refresh, sync, targetError, runtimeError }}>
+    <DashboardContext.Provider value={{ mode: status.mode, target, targets, generation, refresh, sync, targetError, runtimeError, readOnly }}>
       <a className="skip-link" href="#main-content">{t("Skip to content")}</a>
       <div className="dashboard-shell">
         <aside className="sidebar">
@@ -108,11 +110,11 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
 
 export function PageHeader({ eyebrow, title, description, actions = true }: { eyebrow: string; title: string; description: string; actions?: boolean }) {
   const { t } = useLanguage();
-  const { refresh, runtimeError } = useDashboard();
+  const { refresh, runtimeError, readOnly } = useDashboard();
   return (
     <div className="page-heading">
       <div><p className="eyebrow">{eyebrow}</p><h1>{title}</h1><p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">{description}</p></div>
-      {actions && <div className="flex shrink-0 items-center gap-2"><Button variant="outline" aria-label={t("Refresh snapshot")} onClick={refresh} disabled={!!runtimeError}><RefreshCw /></Button><SyncControl /></div>}
+      {actions && <div className="flex shrink-0 items-center gap-2"><Button variant="outline" aria-label={t("Refresh snapshot")} onClick={refresh} disabled={!!runtimeError}><RefreshCw /></Button>{readOnly ? <Badge>{t("Public read-only view")}</Badge> : <SyncControl />}</div>}
     </div>
   );
 }
