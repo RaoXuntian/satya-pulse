@@ -89,7 +89,8 @@ function pageRequest(
   if (input.pageToken !== null) {
     query[isReplies ? "next_token" : "pagination_token"] = input.pageToken;
   }
-  if (input.startTime !== undefined) {
+  // quote_tweets rejects start_time; fetchPage still applies input.startTime locally.
+  if (input.startTime !== undefined && !input.stream.startsWith("quotes:")) {
     query.start_time = new Date(Math.max(Date.parse(input.startTime),
       query.start_time ? Date.parse(query.start_time) : -Infinity)).toISOString();
   }
