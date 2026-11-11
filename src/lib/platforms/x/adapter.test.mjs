@@ -316,6 +316,81 @@ test("conversation search uses true conversation ID, exact frozen start_time, ne
   blocked.script.assertDone();
 });
 
+test("quotes fetchPage omits start_time and end_time and drops posts outside the local window", async () => {
+  const startTime = "2026-01-01T00:02:00.000Z";
+  const quote = (id, createdAt) => ({
+    id, text: `synthetic:quote:${id}`, author_id: "2", conversation_id: id, created_at: createdAt,
+    referenced_tweets: [{ type: "quoted", id: "100" }],
+  });
+  const body = {
+    data: [
+      quote("340", "2026-01-01T00:01:59.999Z"),
+      quote("350", startTime),
+      quote("360", "2026-01-01T00:02:00.001Z"),
+      { id: "370", created_at: "2026-01-01T00:01:00.000Z", deleted: true },
+      { id: "380", created_at: "2026-01-01T00:01:00.000Z", withheld: { country_codes: ["XX"] } },
+    ],
+    includes: { users: [{ id: "2", username: "fixture_other", name: "Fixture Other" }] },
+    meta: { result_count: 5 },
+  };
+  const fixture = scripted([step(okResponse(body), "/2/tweets/100/quote_tweets")], {
+    rootRelations: () => ["authored"],
+  });
+  const result = value(await fixture.adapter.fetchPage(page({
+    stream: "quotes:100", rootExternalId: "100", conversationId: null,
+    lowerBound: { kind: "snowflake", value: null }, startTime,
+  }), context(fixture.clock)));
+  const query = fixture.script.calls[0].query;
+  assert.equal(fixture.script.calls[0].path, "/2/tweets/100/quote_tweets");
+  assert.equal("start_time" in query, false);
+  assert.equal("end_time" in query, false);
+  assert.equal(query["tweet.fields"], "id,text,author_id,lang,created_at,conversation_id,referenced_tweets,public_metrics,withheld");
+  assert.deepEqual(result.posts.map((post) => [post.externalId, post.availability]), [
+    ["350", "available"],
+    ["360", "available"],
+    ["370", "deleted"],
+    ["380", "unavailable"],
+  ]);
+  assert.equal(result.posts[2].text, null);
+  assert.equal(result.posts[3].text, null);
+  fixture.script.assertDone();
+});
+
+test("authored timeline, mentions, and replies still send start_time when a window is set", async () => {
+  const startTime = "2026-01-01T00:02:00.000Z";
+  const timeline = scripted([step(f.timelinePage)]);
+  value(await timeline.adapter.fetchPage(page({ startTime }), context(timeline.clock)));
+  assert.equal(timeline.script.calls[0].path, "/2/users/1/tweets");
+  assert.equal(timeline.script.calls[0].query.start_time, startTime);
+  timeline.script.assertDone();
+
+  const mentions = scripted([step(f.mentionReplyPage, "/2/users/1/mentions")]);
+  value(await mentions.adapter.fetchPage(page({ stream: "mentions", startTime }), context(mentions.clock)));
+  assert.equal(mentions.script.calls[0].path, "/2/users/1/mentions");
+  assert.equal(mentions.script.calls[0].query.start_time, startTime);
+  mentions.script.assertDone();
+
+  const laterWindow = scripted([step(f.conversationReplyPage, "/2/tweets/search/recent")]);
+  const lower = "2026-01-01T00:01:00.000Z";
+  value(await laterWindow.adapter.fetchPage(page({
+    stream: "replies:1100", rootExternalId: "1100", conversationId: "1000",
+    lowerBound: { kind: "time", value: lower }, startTime,
+  }), context(laterWindow.clock)));
+  assert.equal(laterWindow.script.calls[0].path, "/2/tweets/search/recent");
+  assert.equal(laterWindow.script.calls[0].query.start_time, startTime);
+  laterWindow.script.assertDone();
+
+  const earlierWindow = "2026-01-01T00:00:30.000Z";
+  const frozenLower = "2026-01-01T00:03:01.000Z";
+  const earlier = scripted([step(f.conversationReplyPage, "/2/tweets/search/recent")]);
+  value(await earlier.adapter.fetchPage(page({
+    stream: "replies:1100", rootExternalId: "1100", conversationId: "1000",
+    lowerBound: { kind: "time", value: frozenLower }, startTime: earlierWindow,
+  }), context(earlier.clock)));
+  assert.equal(earlier.script.calls[0].query.start_time, frozenLower);
+  earlier.script.assertDone();
+});
+
 test("snowflake lower bound is exclusive and uses BigInt, never numeric/lexicographic truncation", async () => {
   const fixture = scripted([step(f.snowflakeOrderPage)]);
   const result = value(await fixture.adapter.fetchPage(page({ lowerBound: { kind: "snowflake", value: "99" } }),

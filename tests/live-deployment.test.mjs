@@ -155,7 +155,12 @@ test("production path persists real-shaped data in isolated Postgres, preserves 
       const post = (id, author, text) => ({ id, author_id: author, text, created_at: new Date().toISOString(),
         conversation_id: id, public_metrics: { like_count: 1, retweet_count: 0, reply_count: 0, quote_count: 0 } });
       if (url.pathname === "/2/users/by/username/satyanadella") return Response.json({ data: users[0] });
-      assert.ok(Date.parse(url.searchParams.get("start_time")) >= Date.now() - 86400_000 - 10000);
+      if (url.pathname.endsWith("/quote_tweets")) {
+        assert.equal(url.searchParams.has("start_time"), false);
+        assert.equal(url.searchParams.has("end_time"), false);
+      } else {
+        assert.ok(Date.parse(url.searchParams.get("start_time")) >= Date.now() - 86400_000 - 10000);
+      }
       if (url.pathname.endsWith("/tweets")) return Response.json({ data: [post("100", "500", "Synthetic only: great Copilot tools")], includes: { users }, meta: { result_count: 1 } });
       if (url.pathname.endsWith("/mentions")) return Response.json({ data: [post("101", "600", "Synthetic only: helpful Copilot @satyanadella")], includes: { users }, meta: { result_count: 1 } });
       return Response.json({ data: [], meta: { result_count: 0 } });
