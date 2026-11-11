@@ -19,6 +19,7 @@ import {
   record,
   XAdapterPreflightError,
 } from "./internal";
+import { clampRecentSearchQuery, omitQuoteWindowParams } from "./reliability";
 
 export interface XAdapterOptions extends CandidateClientOptions {
   readonly frozenTargets?: readonly { readonly handle: string; readonly externalId: string }[];
@@ -44,6 +45,7 @@ function noTokenError<T>(result: AdapterResult<T>): AdapterResult<T> {
 function pageRequest(
   input: PageRequest,
   rootRelations: XAdapterOptions["rootRelations"],
+  nowMs: number,
 ): CandidateRequest | null {
   if (!record(input) || !canonicalId(input.targetExternalId) ||
       typeof input.stream !== "string" || !record(input.lowerBound) ||
@@ -83,17 +85,20 @@ function pageRequest(
       path = `/2/tweets/${input.rootExternalId}/quote_tweets`;
     }
   }
-  if (input.lowerBound.value !== null) {
+  const isQuotes = input.stream.startsWith("quotes:");
+  if (input.lowerBound.value !== null && !isQuotes) {
     query[isReplies ? "start_time" : "since_id"] = input.lowerBound.value;
   }
   if (input.pageToken !== null) {
     query[isReplies ? "next_token" : "pagination_token"] = input.pageToken;
   }
   // quote_tweets rejects start_time; fetchPage still applies input.startTime locally.
-  if (input.startTime !== undefined && !input.stream.startsWith("quotes:")) {
+  if (input.startTime !== undefined && !isQuotes) {
     query.start_time = new Date(Math.max(Date.parse(input.startTime),
       query.start_time ? Date.parse(query.start_time) : -Infinity)).toISOString();
   }
+  if (isQuotes) omitQuoteWindowParams(query);
+  if (isReplies) clampRecentSearchQuery(query, nowMs);
   return { method: "GET", path, query };
 }
 
@@ -138,6 +143,16 @@ export function createNormalizedXAdapter(
       const { httpStatus, body } = response.value;
       if (httpStatus !== 200) {
         const status = noTokenError(mapCandidatePage(response.value, "snowflake", new Date(clock.now()).toISOString()));
+        if (httpStatus === 404) {
+          const problem = status.ok ? status.value.partialErrors?.[0] : status.error.problem;
+          return {
+            ok: false,
+            error: {
+              code: "unavailable_resource", httpStatus, retryAfter: null,
+              ...(problem ? { problem } : {}),
+            },
+          };
+        }
         return status.ok ? failure("invalid_payload", httpStatus) : status;
       }
       if (!record(body) || "errors" in body || !record(body.data) ||
@@ -153,7 +168,7 @@ export function createNormalizedXAdapter(
       return { ok: true, value: { externalId: body.data.id, handle } };
     },
     async fetchPage(input, context) {
-      const request = pageRequest(input, rootRelations);
+      const request = pageRequest(input, rootRelations, clock.now());
       if (request === null) return failure("invalid_payload");
       // Snapshot the frozen boundary/token before the first await.
       const { kind, value: lower } = input.lowerBound;

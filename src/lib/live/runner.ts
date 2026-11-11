@@ -1,11 +1,12 @@
 import "server-only";
-import type { ErrorCode, SanitizedError, StreamKey } from "../contracts";
+import type { ErrorCode, SanitizedError, SanitizedProblem, StreamKey } from "../contracts";
 import type { RuntimeEnvironment } from "../runtime/environment";
 import { evaluateActivityGate, reserveAuthorizedHttpAttempt, type HttpOperation } from "../access";
 import { inTransaction, type SqlPool } from "../db/repositories";
 import { PostgresLeaseStore } from "../sync/lease";
 import { BudgetFailure, SyncBudget } from "../sync/budget";
 import { demoCoverage, type DemoJobRecord, type SyncRunResult } from "../sync/job";
+import { sanitizedErrorFields } from "../platforms/x/reliability";
 import { PostgresAnalysisStore, runInitialAnalysis, runTailAnalysis } from "../analyze/catch-up";
 import { analysisRows } from "../analyze/analysis-state";
 import { expirePostgresRoots, orderDueRoots, PostgresRevisitStore } from "../collection/revisit";
@@ -20,9 +21,9 @@ import { readUnits, reserveReadCredits } from "./credits";
 const now = () => new Date().toISOString();
 const knownErrors = new Set<ErrorCode>([
   "permission_denied", "rate_limited", "transient_upstream", "page_token_invalid", "invalid_payload",
-  "request_timeout", "request_cancelled", "transport_error", "invalid_input", "invalid_config",
+  "unavailable_resource", "request_timeout", "request_cancelled", "transport_error", "invalid_input", "invalid_config",
   "identity_conflict", "identity_anomaly", "missing_conversation_id", "recovery_required",
-  "ancestor_lookup_capped", "analysis_backlog", "analysis_not_run", "no_time", "lease_lost",
+  "ancestor_lookup_capped", "analysis_backlog", "analysis_not_run", "partial_response", "no_time", "lease_lost",
   "lease_expired", "deadline_exceeded", "transaction_failed", "invalid_checkpoint",
   "invalid_analysis", "cursor_recovery", "live_unavailable", "database_unavailable", "unexpected_internal",
   "read_budget_exhausted",
@@ -72,11 +73,14 @@ export async function runLiveSync(pool: SqlPool, settings: LiveSettings, environ
   let originalDueRootCount = 0;
   let lost: "lease_lost" | "deadline_exceeded" | null = null;
   let budget: SyncBudget | undefined;
-  const report = (reason: string, stream?: StreamKey, rootExternalId?: string) => {
+  const report = (reason: string, stream?: StreamKey, rootExternalId?: string, detail?: SanitizedProblem) => {
     const code = safeCode(reason);
     if (code === "lease_lost") lost = "lease_lost";
     if (!errors.some(error => error.code === code && error.stream === stream && error.rootExternalId === rootExternalId)) {
-      errors.push({ code, occurredAt: now(), ...(stream ? { stream } : {}), ...(rootExternalId ? { rootExternalId } : {}) });
+      errors.push({
+        code, occurredAt: now(), ...sanitizedErrorFields(detail),
+        ...(stream ? { stream } : {}), ...(rootExternalId ? { rootExternalId } : {}),
+      });
     }
   };
   const orchestration = () => ({ targetId, originalDueRootCount, newRootIds: [...newRootIds], revisitRootIds: [...revisitRootIds], streams: { ...runs } });
@@ -179,7 +183,8 @@ export async function runLiveSync(pool: SqlPool, settings: LiveSettings, environ
       counts.httpAttempts += outcome.attempts;
       const complete = outcome.reason === null && outcome.checkpoint?.status === "complete";
       runs[stream] = { completed: complete, reason: outcome.reason, attempts: outcome.attempts, at: now() };
-      if (outcome.reason) report(outcome.reason, stream);
+      if (outcome.reason) report(outcome.reason, stream, undefined, outcome.detail);
+      for (const warning of outcome.warnings ?? []) report("partial_response", stream, undefined, warning);
       await persist((await budget!.snapshot(token))[lane].deadline);
       return complete;
     };

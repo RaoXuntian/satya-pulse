@@ -338,6 +338,8 @@ export const chinese: Readonly<Record<string, string>> = {
   "analysis backlog": "待分析积压",
   "analysis not run": "分析未运行",
   "permission denied": "权限被拒绝",
+  "partial response": "部分响应",
+  "unavailable resource": "资源不可用",
   "rate limited": "请求受限",
   "ancestor lookup capped": "父帖查询达到上限",
   "missing conversation id": "缺少会话 ID",

@@ -1,6 +1,6 @@
 import "server-only";
 import type {
-  LeaseToken, PlatformAdapter, StreamCheckpoint, StreamKey, ValidatedConfigSnapshot,
+  LeaseToken, PlatformAdapter, SanitizedProblem, StreamCheckpoint, StreamKey, ValidatedConfigSnapshot,
 } from "../contracts";
 import type { SqlPool } from "../db/repositories";
 import { PostgresLeaseStore } from "../sync/lease";
@@ -11,6 +11,7 @@ import { applyPostgresLookupContinuation, orderOpenLookups, stampPostgresLookupA
 import { liveRead, readLiveSnapshot } from "./database";
 import type { LiveSettings } from "./config";
 import { collectionRefreshFrom, planLiveCollectionWindow } from "./window";
+import { errorDetail, retryDelayMs, wait } from "../platforms/x/reliability";
 
 export interface LiveCollectorOptions {
   readonly pool: SqlPool;
@@ -35,7 +36,11 @@ export class LiveCollector {
     const rootId = stream.includes(":") ? stream.split(":")[1] : null;
     let attempts = 0;
     let checkpoint: StreamCheckpoint | null = null;
-    const result = (reason: string | null) => ({ reason, attempts, checkpoint });
+    let detail: SanitizedProblem | undefined;
+    const warnings: SanitizedProblem[] = [];
+    const result = (reason: string | null) => ({
+      reason, attempts, checkpoint, detail, warnings: [...warnings] as readonly SanitizedProblem[],
+    });
     const now = () => new Date().toISOString();
     const phase = (await budget.snapshot(token))[lane];
     const save = async (previous: StreamCheckpoint | null, next: StreamCheckpoint, deadline = phase.deadline) => {
@@ -56,6 +61,18 @@ export class LiveCollector {
     const read = await lease.withLease(token, phase.deadline, tx => readPostgresCheckpoint(tx, targetId, stream));
     if (read.kind !== "committed") return result(read.kind);
     checkpoint = read.value;
+    if (root && rootId && (root.availability === "deleted" || root.availability === "unavailable") &&
+        (stream.startsWith("quotes:") || stream.startsWith("replies:"))) {
+      if (!checkpoint || checkpoint.openWindow || checkpoint.status !== "complete") {
+        await save(checkpoint, {
+          cursorKind: checkpoint?.cursorKind ?? (stream.startsWith("replies:") ? "time" : "snowflake"),
+          completedThrough: checkpoint?.completedThrough ?? (stream.startsWith("replies:")
+            ? { kind: "time", value: null } : { kind: "snowflake", value: null }),
+          status: "complete", reason: null, openWindow: null, updatedAt: now(),
+        });
+      }
+      return result(null);
+    }
     const sampledAt = Date.now();
     const refreshFrom = collectionRefreshFrom(
       sampledAt, settings.collectionLookbackHours * 3_600_000, settings.initialReplyFrom);
@@ -64,7 +81,7 @@ export class LiveCollector {
     });
     if (planned === "invalid_checkpoint") return result("invalid_checkpoint");
     await save(checkpoint, planned.checkpoint);
-    let retried = false;
+    let failures = 0;
     while (checkpoint?.openWindow) {
       const previous = checkpoint;
       if (attempts >= config.maxPagesPerStream) {
@@ -90,13 +107,21 @@ export class LiveCollector {
           startTime: previous.openWindow!.queryStartTime,
         }, context);
       });
+      if (response.ok && response.value.partialErrors?.length) warnings.push(...response.value.partialErrors);
       if (!response.ok) {
-        if (response.error.code === "transient_upstream" && !retried) { retried = true; continue; }
+        detail = errorDetail(response.error);
+        const delay = retryDelayMs({
+          code: response.error.code, nowMs: Date.now(), attempt: failures + 1,
+          deadlineMs: Date.parse(phase.deadline),
+          retryAfter: response.error.retryAfter, rateLimitReset: response.error.rateLimitReset,
+        });
+        if (delay !== null) { failures += 1; await wait(delay); continue; }
         if (response.error.code === "page_token_invalid") {
           const next = invalidTokenCheckpoint(previous, now());
           await save(previous, next, budget.assertCanCommit(permit.permit));
           if (next.status === "recovery_required") return result("recovery_required");
-          retried = false;
+          failures = 0;
+          detail = undefined;
           continue;
         }
         await save(previous, { ...previous, status: "failed", reason: response.error.code, updatedAt: now() },
@@ -106,10 +131,19 @@ export class LiveCollector {
       const next = pageCheckpoint(previous, response.value, now());
       const saved = await lease.withLease(token, budget.assertCanCommit(permit.permit), async tx => {
         const fresh = await readLiveSnapshot(tx, targetId, settings.retentionDays);
-        const plan = buildPagePlan({
+        const built = buildPagePlan({
           target: fresh.targets[0], stream, rootExternalId: rootId, page: response.value,
           snapshot: fresh, previous, next, limits: config,
         });
+        const plan = response.value.unavailableResource && rootId && root
+          ? {
+              ...built,
+              lifecycleObservations: [
+                ...(built.lifecycleObservations ?? []),
+                { externalId: rootId, availability: response.value.unavailableResource },
+              ],
+            }
+          : built;
         const outcome = await commitPostgresPage(tx, plan, previous, now());
         budget.assertResponseActive(permit.permit);
         return outcome;
@@ -117,7 +151,8 @@ export class LiveCollector {
       if (saved.kind !== "committed") return result(saved.kind);
       if (saved.value !== "committed") return result("invalid_checkpoint");
       checkpoint = next;
-      retried = false;
+      failures = 0;
+      detail = undefined;
     }
     return result(null);
   }
@@ -134,32 +169,41 @@ export class LiveCollector {
       const ids = open.slice(0, config.maxLookupIdsPerRoot - attempted.size).map(row => row.missingExternalId);
       if (!ids.length) return { attempts, reason: null };
       for (const id of ids) attempted.add(id);
-      let completed = false;
-      for (let retry = 0; retry < 2; retry++) {
-        const permit = await budget.reserveRequest(token, "revisit", "lookupPosts", now(), hostDeadline);
-        if (permit.kind !== "permitted") return { attempts, reason: permit.kind === "exhausted" ? "no_time" : permit.kind };
-        const stamp = await lease.withLease(token, permit.permit.deadline,
-          tx => stampPostgresLookupAttempt(tx, targetId, rootId, ids, now()));
-        if (stamp.kind !== "committed") return { attempts, reason: stamp.kind };
-        const response = await budget.runRequest(permit.permit, context => {
+      const permit = await budget.reserveRequest(token, "revisit", "lookupPosts", now(), hostDeadline);
+      if (permit.kind !== "permitted") return { attempts, reason: permit.kind === "exhausted" ? "no_time" : permit.kind };
+      const stamp = await lease.withLease(token, permit.permit.deadline,
+        tx => stampPostgresLookupAttempt(tx, targetId, rootId, ids, now()));
+      if (stamp.kind !== "committed") return { attempts, reason: stamp.kind };
+      let current = permit.permit;
+      let response = await budget.runRequest(current, context => {
+        attempts++;
+        return adapter.lookupPosts(ids, context);
+      });
+      let failures = 0;
+      while (!response.ok) {
+        const delay = retryDelayMs({
+          code: response.error.code, nowMs: Date.now(), attempt: failures + 1,
+          deadlineMs: Date.parse((await budget.snapshot(token)).revisit.deadline),
+          retryAfter: response.error.retryAfter, rateLimitReset: response.error.rateLimitReset,
+        });
+        if (delay === null) return { attempts, reason: response.error.code };
+        failures += 1;
+        await wait(delay);
+        const next = await budget.reserveRequest(token, "revisit", "lookupPosts", now(), hostDeadline);
+        if (next.kind !== "permitted") return { attempts, reason: next.kind === "exhausted" ? "no_time" : next.kind };
+        current = next.permit;
+        response = await budget.runRequest(current, context => {
           attempts++;
           return adapter.lookupPosts(ids, context);
         });
-        if (!response.ok) {
-          if (retry === 0 && response.error.code === "transient_upstream") continue;
-          return { attempts, reason: response.error.code };
-        }
-        const saved = await lease.withLease(token, budget.assertCanCommit(permit.permit), async tx => {
-          const value = await applyPostgresLookupContinuation(tx, targetId, rootId, ids, response.value, now(), config);
-          budget.assertResponseActive(permit.permit);
-          return value;
-        });
-        if (saved.kind !== "committed") return { attempts, reason: saved.kind };
-        if (saved.value !== "continued") return { attempts, reason: "pending_ancestor" };
-        completed = true;
-        break;
       }
-      if (!completed) return { attempts, reason: "transient_upstream" };
+      const saved = await lease.withLease(token, budget.assertCanCommit(current), async tx => {
+        const value = await applyPostgresLookupContinuation(tx, targetId, rootId, ids, response.value, now(), config);
+        budget.assertResponseActive(current);
+        return value;
+      });
+      if (saved.kind !== "committed") return { attempts, reason: saved.kind };
+      if (saved.value !== "continued") return { attempts, reason: "pending_ancestor" };
     }
     const snapshot = await this.snapshot();
     const remains = snapshot.metadata.ancestorLookups.some(([, value]) => {

@@ -4,6 +4,7 @@ export type AdapterErrorCode =
   | "transient_upstream"
   | "page_token_invalid"
   | "invalid_payload"
+  | "unavailable_resource"
   | "request_timeout"
   | "request_cancelled"
   | "transport_error";
@@ -25,6 +26,7 @@ export type ErrorCode =
   | "ancestor_lookup_capped"
   | "analysis_backlog"
   | "analysis_not_run"
+  | "partial_response"
   | "no_time"
   | "lease_lost"
   | "lease_expired"
@@ -35,10 +37,20 @@ export type ErrorCode =
   | "cursor_recovery"
   | "unexpected_internal";
 
+export interface SanitizedProblem {
+  readonly httpStatus: number | null;
+  readonly errorType?: string;
+  readonly errorTitle?: string;
+  readonly parameters?: readonly string[];
+}
+
 export interface AdapterError {
   readonly code: AdapterErrorCode;
   readonly httpStatus: number | null;
   readonly retryAfter: string | null;
+  /** Absolute UTC instant from x-rate-limit-reset. Used for backoff, not persisted. */
+  readonly rateLimitReset?: string | null;
+  readonly problem?: SanitizedProblem;
 }
 
 export type AdapterResult<T> =
@@ -52,7 +64,10 @@ export interface SanitizedError {
   readonly rootExternalId?: string;
   readonly attempt?: number;
   readonly occurredAt?: string;
-  readonly httpStatus?: number;
+  readonly httpStatus?: number | null;
+  readonly errorType?: string;
+  readonly errorTitle?: string;
+  readonly parameters?: readonly string[];
 }
 
 interface FailureDtoBase {

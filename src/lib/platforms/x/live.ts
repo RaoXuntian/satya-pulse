@@ -45,9 +45,14 @@ export function createLiveXAdapter(options: AuthorizedXTransportOptions) {
           method: "GET", signal, redirect: "error", cache: "no-store",
           headers: { authorization: `Bearer ${options.bearerToken}`, accept: "application/json" },
         });
-        if (response.status !== 200 && response.status !== 400) await response.body?.cancel();
+        const status = response.status;
+        const readable = status === 200 || status === 400 || status === 401 || status === 403 ||
+          status === 404 || status === 429 || status >= 500;
+        if (!readable) await response.body?.cancel();
         return {
-          httpStatus: response.status, retryAfterHeader: response.headers.get("retry-after"),
+          httpStatus: status,
+          retryAfterHeader: response.headers.get("retry-after"),
+          rateLimitResetHeader: response.headers.get("x-rate-limit-reset"),
           async readBody(bodySignal: AbortSignal) {
             if (!response.body) throw new SyntaxError("invalid_payload");
             const reader = response.body.getReader();

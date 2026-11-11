@@ -10,7 +10,10 @@ const checkpoint = (h, stream = "mentions") =>
 const roots = (h) => h.store.snapshot().metadata.revisitRoots.map(([, row]) => row);
 
 test("A03 exact token/lower bound survives page-two failure and new job", async () => {
-  const h = await harness([ok([post()], "opaque+/T2", "100"), fail("transport_error")]);
+  const h = await harness([
+    ok([post()], "opaque+/T2", "100"),
+    fail("transport_error"), fail("transport_error"), fail("transport_error"),
+  ]);
   assert.equal((await h.collect()).reason, "transport_error");
   assert.equal(checkpoint(h).completedThrough.value, "10");
   assert.equal(checkpoint(h).openWindow.pageToken, "opaque+/T2");
@@ -18,8 +21,8 @@ test("A03 exact token/lower bound survives page-two failure and new job", async 
   await h.begin();
   h.steps.push(ok([post({ externalId: "90" })], null, "90"));
   assert.equal((await h.collect()).reason, null);
-  assert.equal(h.calls[2].request.pageToken, "opaque+/T2");
-  assert.equal(h.calls[2].request.lowerBound.value, "10");
+  assert.equal(h.calls.at(-1).request.pageToken, "opaque+/T2");
+  assert.equal(h.calls.at(-1).request.lowerBound.value, "10");
   assert.equal(checkpoint(h).completedThrough.value, "100");
   assert.equal(h.store.posts.length, 2);
 });
@@ -73,22 +76,42 @@ test("A07 rescan cannot reset durable per-job stream cap, even with recreated co
   assert.equal(h.calls.length, 3);
 });
 
-for (const [code, status] of [["permission_denied", 401], ["permission_denied", 403], ["rate_limited", 429]]) {
+for (const status of [401, 403]) {
   test(`A08/A09 ${status} no retry, token and completion preserved`, async () => {
-    const h = await harness([ok([], "T", "100"), fail(code, status)]);
-    assert.equal((await h.collect()).reason, code);
+    const h = await harness([ok([], "T", "100"), fail("permission_denied", status)]);
+    assert.equal((await h.collect()).reason, "permission_denied");
     assert.equal(h.calls.length, 2);
     assert.equal(checkpoint(h).openWindow.pageToken, "T");
     assert.equal(checkpoint(h).completedThrough.value, "10");
   });
 }
 
-test("A10 one fresh-permit 5xx retry, never a third attempt", async () => {
-  const h = await harness([fail("transient_upstream", 500), fail("transient_upstream", 503), ok()]);
+test("A09 429 retries inside the lane deadline and keeps the page token", async () => {
+  const h = await harness([
+    ok([], "T", "100"), fail("rate_limited", 429), fail("rate_limited", 429), fail("rate_limited", 429),
+  ]);
+  const result = await h.collect();
+  assert.equal(result.reason, "rate_limited");
+  assert.equal(h.calls.length, 4);
+  assert.equal(checkpoint(h).openWindow.pageToken, "T");
+  assert.equal(checkpoint(h).completedThrough.value, "10");
+  assert.equal(result.detail.httpStatus, 429);
+});
+
+test("A10 bounded fresh-permit 5xx retry, never a fourth attempt", async () => {
+  const h = await harness([
+    fail("transient_upstream", 500), fail("transient_upstream", 503), fail("transient_upstream", 500),
+  ]);
   assert.equal((await h.collect()).reason, "transient_upstream");
-  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls.length, 3);
   assert.deepEqual(h.calls[0].request, h.calls[1].request);
-  assert.equal((await h.budget.snapshot(h.token)).discovery.remainingHttpAttempts, 98);
+  assert.equal((await h.budget.snapshot(h.token)).discovery.remainingHttpAttempts, 97);
+});
+
+test("A10 one 5xx then success spends a single retry", async () => {
+  const h = await harness([fail("transient_upstream", 500), ok()]);
+  assert.equal((await h.collect()).reason, null);
+  assert.equal(h.calls.length, 2);
 });
 
 test("A10 exhausted retry budget keeps open pass", async () => {
@@ -116,7 +139,9 @@ test("A50 second invalidation stops; only later explicit manual job resets gener
 });
 
 test("A35/A40/A51 full enrollment survives post-commit crash, replay preserves active membership", async () => {
-  const h = await harness([ok([post()], "T", "100"), fail("transport_error")]);
+  const h = await harness([
+    ok([post()], "T", "100"), fail("transport_error"), fail("transport_error"), fail("transport_error"),
+  ]);
   await h.collect();
   const root = roots(h)[0];
   assert.equal(Date.parse(root.expiresAt) - Date.parse(root.enrolledAt), 14 * 86400000);
@@ -282,7 +307,9 @@ test("Demo consumer refuses Live mode without invoking adapter", async () => {
 });
 
 test("same-window Demo CAS rejects an older token before any metadata mutation", async () => {
-  const h = await harness([ok([post()], "T", "100"), fail("transport_error")]);
+  const h = await harness([
+    ok([post()], "T", "100"), fail("transport_error"), fail("transport_error"), fail("transport_error"),
+  ]);
   await h.collect();
   const previous = checkpoint(h);
   const stale = { ...previous, openWindow: { ...previous.openWindow, pageToken: "old" } };
@@ -334,3 +361,29 @@ for (const kind of ["quote-only", "reply-only", "other-target"]) {
     assert.deepEqual(h.store.snapshot(), before);
   });
 }
+
+test("a deleted quote root closes without another request", async () => {
+  const h = await harness([ok([post({ externalId: "100", authorExternalId: "500" })], null, "100")]);
+  await h.collect({ stream: "authored_timeline" });
+  const saved = h.store.posts.find((item) => item.externalId === "100");
+  await h.store.transaction((tx) => tx.upsertPost({ ...saved, availability: "deleted", text: null }));
+  const before = h.calls.length;
+  const result = await h.collect({ stream: "quotes:100", initialBoundary: { kind: "snowflake", value: null } });
+  assert.equal(result.reason, null);
+  assert.equal(result.attempts, 0);
+  assert.equal(h.calls.length, before);
+  assert.equal(checkpoint(h, "quotes:100").status, "complete");
+  assert.equal((await h.collect({ stream: "quotes:100", initialBoundary: { kind: "snowflake", value: null } })).attempts, 0);
+  assert.equal(h.calls.length, before);
+});
+
+test("a usable page with partial errors stays successful and keeps the warning", async () => {
+  const page = ok([post()], null, "100");
+  page.value.partialErrors = [{ httpStatus: 200, errorTitle: "Not Found Error", parameters: ["ids"] }];
+  const h = await harness([page]);
+  const result = await h.collect();
+  assert.equal(result.reason, null);
+  assert.equal(result.checkpoint.status, "complete");
+  assert.equal(result.warnings[0].errorTitle, "Not Found Error");
+  assert.equal(h.store.posts.length, 1);
+});

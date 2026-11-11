@@ -103,12 +103,24 @@ for (const response of [[], [parent("999", "100")], [parent("150", "100"), paren
   });
 }
 
-for (const availability of ["unknown", "unavailable", "deleted"]) {
-  test(`${availability} without parent evidence remains pending/open, never inferred ancestry`, async () => {
+test("unknown without parent evidence remains pending/open, never inferred ancestry", async () => {
+  const h = await setup();
+  await apply(h, [parent("150", null, { availability: "unknown", text: null })]);
+  assert.equal(row(h).state, "open");
+  assert.equal(h.store.snapshot().scopes[0].attribution, "pending_ancestor");
+});
+
+for (const availability of ["unavailable", "deleted"]) {
+  test(`${availability} without parent evidence is not retried and does not invent ancestry`, async () => {
     const h = await setup();
     await apply(h, [parent("150", null, { availability, text: null })]);
-    assert.equal(row(h).state, "open");
+    assert.equal(row(h).state, "resolved");
     assert.equal(h.store.snapshot().scopes[0].attribution, "pending_ancestor");
+    const collector = await revisits(h);
+    let calls = 0;
+    h.adapter.lookupPosts = async () => { calls += 1; return { ok: true, value: [] }; };
+    await collector.visit(targetId, "100");
+    assert.equal(calls, 0);
   });
 }
 
@@ -240,16 +252,28 @@ test("expired lookup response cannot persist or send next hop", async () => {
   assert.equal(row(h, "125"), undefined);
 });
 
-test("429 leaves durable open work and does not retry or infer unavailable", async () => {
+test("429 retries, leaves durable open work, and does not infer unavailable", async () => {
   const h = await setup();
   const collector = await revisits(h);
   h.adapter.lookupPosts = async () => fail("rate_limited", 429);
   const result = await collector.visit(targetId, "100");
-  assert.equal(result.attempts, 1);
+  assert.equal(result.attempts, 3);
   assert.equal(result.reason, "rate_limited");
   assert.equal(row(h).state, "open");
   assert.equal(row(h).lastErrorCode, "rate_limited");
   assert.equal(h.store.snapshot().metadata.contentEvents.length, 0);
+  assert.equal(h.store.posts.some((item) => item.availability === "unavailable" && item.externalId === "150"), false);
+});
+
+test("a deleted lookup settles and is not requested on the next visit", async () => {
+  const h = await setup();
+  await apply(h, [parent("150", null, { availability: "deleted", text: null, postedAt: null })]);
+  assert.equal(row(h).state, "resolved");
+  const collector = await revisits(h);
+  let calls = 0;
+  h.adapter.lookupPosts = async () => { calls += 1; return { ok: true, value: [] }; };
+  assert.equal((await collector.visit(targetId, "100")).reason, null);
+  assert.equal(calls, 0);
 });
 
 test("partial matched batch resolves present parent but keeps absent requested ID open", async () => {
