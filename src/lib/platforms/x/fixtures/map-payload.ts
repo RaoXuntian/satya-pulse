@@ -240,6 +240,7 @@ function knownItemKeys(item: Record<string, unknown>): boolean {
     "referenced_tweets",
     "withheld",
     "deleted",
+    "edit_history_tweet_ids",
   ]);
   return Object.keys(item).every((key) => allowed.has(key));
 }
@@ -377,6 +378,17 @@ type NextTokenResult =
   | { readonly ok: true; readonly token: string | null }
   | { readonly ok: false };
 
+function pageItems(body: Record<string, unknown>): readonly unknown[] | "invalid" {
+  if ("data" in body) {
+    return Array.isArray(body.data) ? body.data : "invalid";
+  }
+  // A successful empty window omits `data` and reports meta.result_count 0.
+  if (isRecord(body.meta) && body.meta.result_count === 0) {
+    return [];
+  }
+  return "invalid";
+}
+
 function nextTokenOf(body: Record<string, unknown>): NextTokenResult {
   const meta = body.meta;
   if (meta === undefined) {
@@ -487,12 +499,13 @@ export function mapCandidatePage(
     return fail("invalid_payload", response.httpStatus);
   }
   const users = usersById(response.body);
-  if (users === "invalid" || !Array.isArray(response.body.data)) {
+  const items = pageItems(response.body);
+  if (users === "invalid" || items === "invalid") {
     return fail("invalid_payload", response.httpStatus);
   }
   const decoded: DecodedItem[] = [];
   const seenIds = new Set<ExternalId>();
-  for (const item of response.body.data) {
+  for (const item of items) {
     const result = decodeItem(item, users, "page");
     if (result === "invalid" || seenIds.has(result.orderingId)) {
       return fail("invalid_payload", response.httpStatus);

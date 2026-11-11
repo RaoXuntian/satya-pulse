@@ -75,7 +75,11 @@ schemas separately; a fixture pass cannot justify sending these candidate reques
 ### Successful envelope
 
 - Page: object with `data: Item[]`, optional `includes` object and optional `meta`
-  object. Any present `errors` field fails, including an empty array or non-array.
+  object. A 200 page that omits `data` is an empty success when `meta.result_count`
+  is the number `0` and `errors` is absent: zero posts, and a null next token when
+  `meta.next_token` is absent or null. Any other omitted `data`, including metadata
+  without that count, fails. A present non-array `data` fails. Any present `errors`
+  field fails, including an empty array or non-array.
 - Lookup: object with at least one of `data: Item[]` or `errors: ItemError[]`.
   Absent counterparts mean empty arrays; present non-arrays fail.
   `{data: []}`, `{errors: []}` and both empty arrays are intentional empty results.
@@ -91,9 +95,10 @@ schemas separately; a fixture pass cannot justify sending these candidate reques
 ### Item fields
 
 The allowlist is `id`, `text`, `author_id`, `conversation_id`, `created_at`, `lang`,
-`public_metrics`, `referenced_tweets`, `withheld`, `deleted`. Unknown item fields
-fail closed in this fixture decoder; supporting additional real fields is a later,
-evidence-backed schema change.
+`public_metrics`, `referenced_tweets`, `withheld`, `deleted`, and
+`edit_history_tweet_ids`. That edit-history field is accepted and discarded; it is
+not validated and is not copied onto normalized posts. Other unknown item fields
+fail closed.
 
 | Field | Candidate rule |
 |---|---|
@@ -107,6 +112,7 @@ evidence-backed schema change.
 | `referenced_tweets` | Optional array of canonical IDs with `replied_to`, `quoted`, `retweeted` types |
 | `withheld` | Explicit object is a candidate unavailable signal; malformed value fails |
 | `deleted` | Only explicit `true` is a candidate deletion signal; not a verified X field |
+| `edit_history_tweet_ids` | Official default field; accepted and discarded, never stored |
 
 Metric mappings are `like_count → likeCount`, `retweet_count → repostCount`,
 `reply_count → replyCount`, `quote_count → quoteCount`. Missing metrics become null;
