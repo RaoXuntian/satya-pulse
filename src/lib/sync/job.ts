@@ -1,7 +1,8 @@
 import "server-only";
 import {
   createValidatedConfigSnapshot, type CoverageDto, type ErrorCode, type JobStatus,
-  type PlatformAdapter, type SanitizedError, type StreamCoverage, type StreamKey, type ValidatedConfigSnapshot,
+  type PlatformAdapter, type SanitizedError, type SanitizedProblem, type StreamCoverage, type StreamKey,
+  type ValidatedConfigSnapshot,
 } from "../contracts";
 import { evaluateActivityGate, DEMO_SCOPE, DEMO_EVIDENCE, type EvidenceRecord, type GateContext } from "../access";
 import { analysisRows, describeBacklog } from "../analyze/analysis-state";
@@ -12,6 +13,7 @@ import { DemoRevisitStore, expireDemoRoots, orderDueRoots, REVISIT_TTL_MS, type 
 import type { AncestorLookupRow, RevisitRootRow } from "../collection/page-commit";
 import { metadataKey, type DemoStore, type DemoStoreSnapshot } from "../store";
 import { BudgetFailure, SyncBudget } from "./budget";
+import { sanitizedErrorFields } from "../platforms/x/reliability";
 import { iso, systemClocks, type SyncClocks } from "./clocks";
 import { DemoLeaseStore, type SyncJobRecord } from "./lease";
 
@@ -52,9 +54,9 @@ export type SyncRunResult =
 
 const errorCodes = new Set<string>([
   "permission_denied", "rate_limited", "transient_upstream", "page_token_invalid", "invalid_payload",
-  "request_timeout", "request_cancelled", "transport_error", "invalid_input", "invalid_config",
+  "unavailable_resource", "request_timeout", "request_cancelled", "transport_error", "invalid_input", "invalid_config",
   "identity_conflict", "identity_anomaly", "missing_conversation_id", "recovery_required",
-  "ancestor_lookup_capped", "analysis_backlog", "analysis_not_run", "no_time", "lease_lost",
+  "ancestor_lookup_capped", "analysis_backlog", "analysis_not_run", "partial_response", "no_time", "lease_lost",
   "lease_expired", "deadline_exceeded", "transaction_failed", "invalid_checkpoint",
   "invalid_analysis", "cursor_recovery", "live_unavailable", "unexpected_internal",
 ]);
@@ -101,7 +103,8 @@ export function demoCoverage(
     return {
       stream, rootExternalId: rootId, reasons,
       status: active ? checkpoint?.status ?? "in_progress" : !run ? "not_run" : run.completed ? "complete" :
-        run.reason === "truncated" ? "truncated" : run.reason === "recovery_required" ? "recovery_required" : "failed",
+        run.reason === "truncated" ? "truncated" : run.reason === "recovery_required" ? "recovery_required" :
+        run.reason === "no_time" || run.reason === "exhausted" ? "not_run" : "failed",
       windowId: checkpoint?.openWindow?.windowId ?? null,
       lowerBound: checkpoint?.openWindow?.lowerBound ?? null,
       completedThrough: checkpoint?.completedThrough ?? null,
@@ -178,11 +181,14 @@ export class DemoSyncRunner {
     let originalDueRootCount = 0;
     let budget: SyncBudget | undefined;
     let lost: "lease_lost" | "deadline_exceeded" | null = null;
-    const report = (reason: string, stream?: StreamKey, rootExternalId?: string) => {
+    const report = (reason: string, stream?: StreamKey, rootExternalId?: string, detail?: SanitizedProblem) => {
       const code = safeCode(reason);
       if (code === "lease_lost") lost = "lease_lost";
       if (!errors.some((row) => row.code === code && row.stream === stream && row.rootExternalId === rootExternalId)) {
-        errors.push({ code, occurredAt: now(), ...(stream ? { stream } : {}), ...(rootExternalId ? { rootExternalId } : {}) });
+        errors.push({
+          code, occurredAt: now(), ...sanitizedErrorFields(detail),
+          ...(stream ? { stream } : {}), ...(rootExternalId ? { rootExternalId } : {}),
+        });
       }
     };
     const state = () => ({ targetId, originalDueRootCount, newRootIds: [...newRootIds], revisitRootIds: [...revisitRootIds], streams: { ...runs } });
@@ -252,7 +258,9 @@ export class DemoSyncRunner {
             counts.httpAttempts += result.attempts;
             const complete = result.reason === null && result.checkpoint?.status === "complete";
             runs[stream] = { reason: result.reason, attempts: result.attempts, completed: complete, at: now() };
-            if (result.reason) report(result.reason, stream, stream.includes(":") ? stream.split(":")[1] : undefined);
+            const rootId = stream.includes(":") ? stream.split(":")[1] : undefined;
+            if (result.reason) report(result.reason, stream, rootId, result.detail);
+            for (const warning of result.warnings ?? []) report("partial_response", stream, rootId, warning);
             await persist((await activeBudget.snapshot(token))[lane].deadline);
             return complete;
           };

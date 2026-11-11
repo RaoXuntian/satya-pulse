@@ -1,4 +1,10 @@
-import type { AdapterErrorCode, AdapterResult } from "../../../contracts/errors";
+import type { AdapterError, AdapterErrorCode, AdapterResult, SanitizedProblem } from "../../../contracts/errors";
+import {
+  rateLimitResetInstant,
+  resourceAvailability,
+  sanitizeProblemEntry,
+  sanitizeResponseProblems,
+} from "../reliability";
 import type {
   Availability,
   Boundary,
@@ -19,6 +25,7 @@ export interface CandidateHttpResponse {
   readonly httpStatus: number;
   readonly body: unknown;
   readonly retryAfterHeader: string | null;
+  readonly rateLimitResetHeader?: string | null;
 }
 
 export interface LookupMapping {
@@ -37,8 +44,18 @@ function fail(
   code: AdapterErrorCode,
   httpStatus: number | null,
   retryAfter: string | null = null,
+  extra: { readonly rateLimitReset?: string | null; readonly problem?: SanitizedProblem } = {},
 ): AdapterResult<never> {
-  return { ok: false, error: { code, httpStatus, retryAfter } };
+  const error: AdapterError = {
+    code, httpStatus, retryAfter,
+    ...(extra.rateLimitReset ? { rateLimitReset: extra.rateLimitReset } : {}),
+    ...(extra.problem ? { problem: extra.problem } : {}),
+  };
+  return { ok: false, error };
+}
+
+function firstProblem(body: unknown, httpStatus: number): SanitizedProblem | undefined {
+  return sanitizeResponseProblems(body, httpStatus)[0];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -228,29 +245,12 @@ function itemAvailability(item: Record<string, unknown>): Availability | "invali
   return "default";
 }
 
-function knownItemKeys(item: Record<string, unknown>): boolean {
-  const allowed = new Set([
-    "id",
-    "text",
-    "author_id",
-    "conversation_id",
-    "created_at",
-    "lang",
-    "public_metrics",
-    "referenced_tweets",
-    "withheld",
-    "deleted",
-    "edit_history_tweet_ids",
-  ]);
-  return Object.keys(item).every((key) => allowed.has(key));
-}
-
 function decodeItem(
   item: unknown,
   users: Map<string, Record<string, unknown>>,
   mode: "page" | "lookup",
 ): DecodedItem | "invalid" {
-  if (!isRecord(item) || !knownItemKeys(item)) {
+  if (!isRecord(item)) {
     return "invalid";
   }
   const orderingId = canonicalId(item.id);
@@ -456,19 +456,25 @@ function classifyStatus(
 ): AdapterResult<never> | null {
   const { httpStatus, body, retryAfterHeader } = response;
   if (httpStatus === 401 || httpStatus === 403) {
-    return fail("permission_denied", httpStatus);
+    return fail("permission_denied", httpStatus, null, { problem: firstProblem(body, httpStatus) });
   }
   if (httpStatus === 429) {
-    return fail("rate_limited", httpStatus, retryAfter(retryAfterHeader, now));
+    return fail("rate_limited", httpStatus, retryAfter(retryAfterHeader, now), {
+      rateLimitReset: rateLimitResetInstant(response.rateLimitResetHeader),
+      problem: firstProblem(body, httpStatus),
+    });
   }
   if (httpStatus >= 500 && httpStatus <= 599) {
-    return fail("transient_upstream", httpStatus);
+    return fail("transient_upstream", httpStatus, null, { problem: firstProblem(body, httpStatus) });
   }
   if (httpStatus === 400 && paginationTokenRejected(body)) {
-    return fail("page_token_invalid", httpStatus);
+    return fail("page_token_invalid", httpStatus, null, { problem: firstProblem(body, httpStatus) });
+  }
+  if (httpStatus === 404) {
+    return fail("unavailable_resource", httpStatus, null, { problem: firstProblem(body, httpStatus) });
   }
   if (httpStatus !== 200) {
-    return fail("invalid_payload", httpStatus);
+    return fail("invalid_payload", httpStatus, null, { problem: firstProblem(body, httpStatus) });
   }
   return null;
 }
@@ -486,20 +492,53 @@ function maxInstant(values: readonly Instant[]): Instant | null {
   return best;
 }
 
+function unavailablePage(
+  response: CandidateHttpResponse,
+  kind: Boundary["kind"],
+): AdapterResult<NormalizedPage> {
+  const availability = resourceAvailability(response.body) ?? "deleted";
+  const partialErrors = sanitizeResponseProblems(response.body, response.httpStatus);
+  return {
+    ok: true,
+    value: {
+      posts: [],
+      nextToken: null,
+      candidateBoundary: { kind, value: null },
+      unavailableResource: availability,
+      ...(partialErrors.length ? { partialErrors } : {}),
+    },
+  };
+}
+
+function pageProblems(body: Record<string, unknown>): SanitizedProblem[] {
+  if (!("errors" in body)) return [];
+  if (!Array.isArray(body.errors)) return [{ httpStatus: 200 }];
+  if (body.errors.length === 0) return [];
+  const problems = body.errors.flatMap((error) => {
+    const problem = sanitizeProblemEntry(error, 200);
+    return problem ? [problem] : [];
+  });
+  return problems.length ? problems : [{ httpStatus: 200 }];
+}
+
 export function mapCandidatePage(
   response: CandidateHttpResponse,
   kind: Boundary["kind"],
   now: Instant | null = null,
 ): AdapterResult<NormalizedPage> {
+  if (response.httpStatus === 404) return unavailablePage(response, kind);
   const status = classifyStatus(response, now);
   if (status !== null) {
     return status;
   }
-  if (!isRecord(response.body) || "errors" in response.body) {
+  if (!isRecord(response.body)) {
     return fail("invalid_payload", response.httpStatus);
   }
-  const users = usersById(response.body);
-  const items = pageItems(response.body);
+  const partialErrors = pageProblems(response.body);
+  const body = { ...response.body };
+  delete body.errors;
+  const users = usersById(body);
+  const items = pageItems(body);
   if (users === "invalid" || items === "invalid") {
     return fail("invalid_payload", response.httpStatus);
   }
@@ -513,7 +552,7 @@ export function mapCandidatePage(
     seenIds.add(result.orderingId);
     decoded.push(result);
   }
-  const token = nextTokenOf(response.body);
+  const token = nextTokenOf(body);
   if (!token.ok) {
     return fail("invalid_payload", response.httpStatus);
   }
@@ -529,22 +568,42 @@ export function mapCandidatePage(
       posts: decoded.flatMap((item) => (item.post === null ? [] : [item.post])),
       nextToken: token.token,
       candidateBoundary,
+      ...(partialErrors.length ? { partialErrors } : {}),
     },
   };
 }
 
-function resourceErrorKind(error: Record<string, unknown>): "unresolved" | "invalid" {
+function resourceErrorKind(error: Record<string, unknown>): "deleted" | "unavailable" | "invalid" {
   const title = typeof error.title === "string" ? error.title : "";
+  const slug = typeof error.type === "string"
+    ? /^https:\/\/api\.(?:twitter|x)\.com\/2\/problems\/([a-z0-9-]{1,64})$/.exec(error.type)?.[1] ?? ""
+    : "";
   if (
     error.resource_type !== undefined &&
     (typeof error.resource_type !== "string" || error.resource_type.toLowerCase() !== "tweet")
   ) {
     return "invalid";
   }
-  if (title === "Not Found Error") {
-    return "unresolved";
-  }
+  if (title === "Authorization Error" || slug === "not-authorized-for-resource") return "unavailable";
+  if (title === "Not Found Error" || slug === "resource-not-found") return "deleted";
   return "invalid";
+}
+
+function unavailablePlaceholder(externalId: ExternalId, availability: "deleted" | "unavailable"): NormalizedPost {
+  return {
+    externalId,
+    authorExternalId: null,
+    authorHandle: null,
+    authorName: null,
+    text: null,
+    lang: null,
+    url: null,
+    postedAt: null,
+    conversationId: null,
+    availability,
+    references: [],
+    metrics: emptyMetrics(),
+  };
 }
 
 export function mapCandidateLookup(
@@ -556,6 +615,17 @@ export function mapCandidateLookup(
     if (canonicalId(id) === null) {
       return fail("invalid_payload", response.httpStatus);
     }
+  }
+  if (response.httpStatus === 404) {
+    const availability = resourceAvailability(response.body) ?? "deleted";
+    return {
+      ok: true,
+      value: {
+        posts: requestedIds.map((id) => unavailablePlaceholder(id, availability)),
+        unresolvedIds: [],
+        excludedPureRepostIds: [],
+      },
+    };
   }
   const status = classifyStatus(response, now);
   if (status !== null) {
@@ -609,10 +679,7 @@ export function mapCandidateLookup(
     if (kind === "invalid") {
       return fail("invalid_payload", response.httpStatus);
     }
-    if (kind === "unresolved") {
-      unresolvedIds.push(id);
-      continue;
-    }
+    posts.push(unavailablePlaceholder(id, kind));
   }
   const seen = new Set<string>();
   for (const id of [...posts.map((post) => post.externalId), ...excludedPureRepostIds, ...unresolvedIds]) {

@@ -40,6 +40,7 @@ export interface CandidateRequest {
 export interface FixtureResponse {
   readonly httpStatus: number;
   readonly retryAfterHeader: string | null;
+  readonly rateLimitResetHeader?: string | null;
   readBody(signal: AbortSignal): Promise<unknown>;
 }
 
@@ -169,19 +170,39 @@ export function createBoundedClient(options: {
           if (!record(response) || !Number.isInteger(response.httpStatus) ||
               response.httpStatus < 100 || response.httpStatus > 599 ||
               (response.retryAfterHeader !== null && typeof response.retryAfterHeader !== "string") ||
+              (response.rateLimitResetHeader != null && typeof response.rateLimitResetHeader !== "string") ||
               typeof response.readBody !== "function") {
             return failure("invalid_payload");
           }
+          const resetHeader = response.rateLimitResetHeader ?? null;
           httpStatus = response.httpStatus;
           // Status-only failures must not be masked by a malformed or stalled body.
+          // Error bodies are read so type/title can be sanitized; a bad body cannot replace the status.
           let body: unknown = null;
-          if (httpStatus === 200 || httpStatus === 400) {
+          const keepStatus = httpStatus !== 200 && httpStatus !== 400;
+          if (httpStatus === 200 || httpStatus === 400 || httpStatus === 401 || httpStatus === 403 ||
+              httpStatus === 404 || httpStatus === 429 || httpStatus >= 500) {
             readingBody = true;
-            body = await response.readBody(controller.signal);
+            try {
+              body = await response.readBody(controller.signal);
+            } catch (error) {
+              if (!keepStatus) {
+                return failure(
+                  error instanceof SyntaxError ? "invalid_payload" : "transport_error",
+                  httpStatus,
+                );
+              }
+              body = null;
+            }
           }
           return {
             ok: true,
-            value: { httpStatus, retryAfterHeader: response.retryAfterHeader, body },
+            value: {
+              httpStatus,
+              retryAfterHeader: response.retryAfterHeader,
+              rateLimitResetHeader: resetHeader,
+              body,
+            },
           };
         } catch (error) {
           return failure(

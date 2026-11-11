@@ -868,3 +868,56 @@ test("review follow-up: two-clock settlement guard rolls back expiry after stage
     assert.deepEqual(h.store.snapshot(), before);
   }
 });
+
+test("no_time coverage is not_run while truncated stays truncated", async () => {
+  const h = await harness({ roots: ["100"] });
+  const at = h.clocks.iso();
+  const runs = {
+    authored_timeline: { completed: false, reason: "no_time", attempts: 1, at },
+    mentions: { completed: false, reason: "truncated", attempts: 1, at },
+    "replies:100": { completed: false, reason: "permission_denied", attempts: 1, at },
+  };
+  const projected = demoCoverage(h.store.snapshot(), targetId, h.config, at, {
+    status: "partial", errors: [], orchestration: { streams: runs }, collectionStreams: {},
+  }, runs, []);
+  const status = (stream) => projected.streams.find((row) => row.stream === stream).status;
+  assert.equal(status("authored_timeline"), "not_run");
+  assert.equal(status("mentions"), "truncated");
+  assert.equal(status("replies:100"), "failed");
+  assert.equal(projected.streams.find((row) => row.stream === "mentions").truncated, true);
+  assert.ok(projected.streams.find((row) => row.stream === "authored_timeline").reasons
+    .some((reason) => reason.code === "no_time"));
+});
+
+test("page failures persist status and sanitized problem fields", async () => {
+  const h = await harness({ page: (request) => request.stream === "mentions" ? {
+    ok: false,
+    error: {
+      code: "permission_denied", httpStatus: 403, retryAfter: null,
+      problem: { httpStatus: 403, errorTitle: "Forbidden", errorType: "client-forbidden", parameters: ["query"] },
+    },
+  } : ok([], null, request.lowerBound.kind) });
+  const result = await h.run();
+  const saved = result.job.errors.find((row) => row.code === "permission_denied");
+  assert.equal(saved.httpStatus, 403);
+  assert.equal(saved.errorTitle, "Forbidden");
+  assert.equal(saved.errorType, "client-forbidden");
+  assert.deepEqual(saved.parameters, ["query"]);
+  assert.equal(JSON.stringify(saved).includes("803"), false);
+});
+
+test("a partial upstream page is kept and recorded as partial_response", async () => {
+  const h = await harness({ page: (request) => {
+    if (request.stream !== "mentions") return ok([], null, request.lowerBound.kind);
+    const page = ok([rootPost("200")], null);
+    page.value.partialErrors = [{ httpStatus: 200, errorTitle: "Not Found Error", parameters: ["ids"] }];
+    return page;
+  } });
+  const result = await h.run();
+  const warning = result.job.errors.find((row) => row.code === "partial_response");
+  assert.equal(warning.httpStatus, 200);
+  assert.equal(warning.errorTitle, "Not Found Error");
+  assert.deepEqual(warning.parameters, ["ids"]);
+  assert.equal(result.job.coverage.streams.find((row) => row.stream === "mentions").status, "complete");
+  assert.equal(h.store.snapshot().posts.some((row) => row.externalId === "200"), true);
+});

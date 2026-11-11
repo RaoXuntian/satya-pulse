@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
-  Boundary, LeaseToken, NormalizedPage, PlatformAdapter, RequestContext, StreamCheckpoint, StreamKey,
-  ValidatedConfigSnapshot,
+  Boundary, LeaseToken, NormalizedPage, PlatformAdapter, RequestContext, SanitizedProblem, StreamCheckpoint,
+  StreamKey, ValidatedConfigSnapshot,
 } from "../contracts";
 import { validateCheckpoint, validateExternalId } from "../store/validation";
 import { metadataKey, type DemoStore } from "../store";
@@ -9,6 +9,7 @@ import { BudgetFailure, type SyncBudget } from "../sync/budget";
 import type { DemoLeaseStore } from "../sync/lease";
 import { systemClocks, type SyncClocks } from "../sync/clocks";
 import { buildPagePlan, commitDemoPage, emptyPagePlan } from "./page-commit";
+import { errorDetail, retryDelayMs, wait } from "../platforms/x/reliability";
 
 export function maximumBoundary(a: Boundary, b: Boundary): Boundary {
   if (a.kind !== b.kind) throw new Error("invalid_checkpoint");
@@ -114,16 +115,26 @@ export class DemoStreamCollector {
     readonly initialBoundary: Boundary;
     readonly lane: "discovery" | "revisit";
     readonly manualRecovery?: boolean;
-  }): Promise<{ readonly checkpoint: StreamCheckpoint | null; readonly reason: string | null; readonly attempts: number }> {
+  }): Promise<{
+    readonly checkpoint: StreamCheckpoint | null;
+    readonly reason: string | null;
+    readonly attempts: number;
+    readonly detail?: SanitizedProblem;
+    readonly warnings: readonly SanitizedProblem[];
+  }> {
     if (this.running) throw new Error("collection_must_be_serial");
     this.running = true;
     let attempts = 0;
+    let detail: SanitizedProblem | undefined;
+    const warnings: SanitizedProblem[] = [];
     const { store, lease, budget, token, config, adapter, verifiedHostDeadline } = this.options;
     const { targetId, stream, lane } = input;
     const key = metadataKey(targetId, stream);
     const now = () => new Date(this.clocks.wallNow()).toISOString();
     const checkpoint = () => store.snapshot().checkpoints.find(([id]) => id === key)?.[1] ?? null;
-    const outcome = (reason: string | null) => ({ checkpoint: checkpoint(), reason, attempts });
+    const outcome = (reason: string | null) => ({
+      checkpoint: checkpoint(), reason, attempts, detail, warnings: [...warnings] as readonly SanitizedProblem[],
+    });
     try {
       const target = store.snapshot().targets.find((item) => item.id === targetId);
       if (!target?.externalId) return outcome("invalid_input");
@@ -133,6 +144,22 @@ export class DemoStreamCollector {
       if (rootExternalId !== null && !store.snapshot().links.some((link) =>
         link.targetId === targetId && link.postExternalId === rootExternalId && link.relations.length > 0)) {
         return outcome("invalid_input");
+      }
+      if (root && rootExternalId && (root.availability === "deleted" || root.availability === "unavailable") &&
+          (stream.startsWith("quotes:") || stream.startsWith("replies:"))) {
+        const previous = checkpoint();
+        if (!previous || previous.openWindow || previous.status !== "complete") {
+          const closed: StreamCheckpoint = {
+            cursorKind: previous?.cursorKind ?? (stream.startsWith("replies:") ? "time" : "snowflake"),
+            completedThrough: previous?.completedThrough ?? (stream.startsWith("replies:")
+              ? { kind: "time", value: null } : { kind: "snowflake", value: null }),
+            status: "complete", reason: null, openWindow: null, updatedAt: now(),
+          };
+          const saved = await lease.withLease(token, (await budget.snapshot(token))[lane].deadline, async (tx) =>
+            commitDemoPage(tx, emptyPagePlan(targetId, stream, previous, closed), previous, now()));
+          if (saved.kind !== "committed") return outcome(saved.kind);
+        }
+        return outcome(null);
       }
       const phase = (await budget.snapshot(token))[lane];
       const truncate = async () => {
@@ -159,7 +186,7 @@ export class DemoStreamCollector {
       });
       if (opening.kind !== "committed") return outcome(opening.kind);
       if (opening.value !== "committed") return outcome(opening.value);
-      let retried = false;
+      let failures = 0;
       while (true) {
         const previous = checkpoint()!;
         if (!previous.openWindow) return outcome(null);
@@ -195,10 +222,20 @@ export class DemoStreamCollector {
             requestedPageSize: config.requestedPageSize,
           }, context);
         });
+        if (response.ok && response.value.partialErrors?.length) warnings.push(...response.value.partialErrors);
         if (!response.ok && response.error.code !== "page_token_invalid") {
-          if (response.error.code === "transient_upstream" && response.error.httpStatus !== null &&
-              response.error.httpStatus >= 500 && response.error.httpStatus <= 599 && !retried) {
-            retried = true;
+          detail = errorDetail(response.error);
+          const delay = retryDelayMs({
+            code: response.error.code,
+            nowMs: this.clocks.wallNow(),
+            attempt: failures + 1,
+            deadlineMs: Date.parse(phase.deadline),
+            retryAfter: response.error.retryAfter,
+            rateLimitReset: response.error.rateLimitReset,
+          });
+          if (delay !== null) {
+            failures += 1;
+            await wait(delay);
             continue;
           }
           const failure = await lease.withLease(token, budget.assertCanCommit(grant.permit), async (tx) => {
@@ -212,9 +249,18 @@ export class DemoStreamCollector {
             failure.value === "stale" ? "invalid_checkpoint" : response.error.code);
         }
         const next = response.ok ? pageCheckpoint(previous, response.value, now()) : invalidTokenCheckpoint(previous, now());
-        const plan = response.ok ? buildPagePlan({
+        const built = response.ok ? buildPagePlan({
           target, stream, rootExternalId, page: response.value, snapshot: store.snapshot(), previous, next, limits: config,
         }) : emptyPagePlan(targetId, stream, previous, next);
+        const plan = response.ok && response.value.unavailableResource && rootExternalId && root
+          ? {
+              ...built,
+              lifecycleObservations: [
+                ...(built.lifecycleObservations ?? []),
+                { externalId: rootExternalId, availability: response.value.unavailableResource },
+              ],
+            }
+          : built;
         const committed = await lease.withLease(token, budget.assertCanCommit(grant.permit), async (tx) => {
           const saved = commitDemoPage(tx, plan, previous, now());
           if (saved === "committed" && next.status === "recovery_required") {
@@ -231,7 +277,8 @@ export class DemoStreamCollector {
         if (committed.value === "stale") return outcome("invalid_checkpoint");
         if (next.status === "recovery_required") return outcome("recovery_required");
         if (next.openWindow === null) return outcome(null);
-        retried = false;
+        failures = 0;
+        detail = undefined;
       }
     } catch (error) {
       return outcome(error instanceof BudgetFailure ? error.code :

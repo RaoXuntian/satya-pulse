@@ -1,3 +1,5 @@
+import type { SanitizedProblem } from "./errors";
+
 export type Mode = "demo" | "live";
 export type Platform = "x";
 export type ExternalId = string;
@@ -99,6 +101,10 @@ export interface NormalizedPage {
   readonly posts: readonly NormalizedPost[];
   readonly nextToken: string | null;
   readonly candidateBoundary: Boundary;
+  /** Usable items were kept from an HTTP 200 that also reported problems. */
+  readonly partialErrors?: readonly SanitizedProblem[];
+  /** The addressed post is deleted, protected, or missing. Do not page it again. */
+  readonly unavailableResource?: "deleted" | "unavailable";
 }
 
 export interface PostTargetLink {

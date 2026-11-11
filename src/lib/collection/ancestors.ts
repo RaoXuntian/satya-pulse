@@ -7,6 +7,7 @@ import type { DemoLeaseTransaction, PostgresLeaseTransaction } from "../sync/lea
 import { classifyFocal, replyParent } from "./classify-focal";
 import { isPureRepost } from "./identity";
 import { applyDemoContent, applyPostgresContent } from "./content-lifecycle";
+import { retryDelayMs, wait } from "../platforms/x/reliability";
 import { ensureDemoOpenLookup, ensurePostgresOpenLookup, knownEdges, type AncestorLookupRow } from "./page-commit";
 import type { DemoStreamOptions } from "./streams";
 
@@ -80,6 +81,10 @@ function ancestryKnown(post: NormalizedPost): boolean {
   return replyParent(post) !== null || post.availability === "available";
 }
 
+function lookupSettled(post: NormalizedPost): boolean {
+  return ancestryKnown(post) || post.availability === "deleted" || post.availability === "unavailable";
+}
+
 export function applyDemoLookupContinuation(
   tx: DemoLeaseTransaction, targetId: string, rootExternalId: string,
   requested: readonly string[], response: readonly NormalizedPost[], now: string, limits: Limits,
@@ -112,7 +117,7 @@ export function applyDemoLookupContinuation(
   let continued = false;
   for (const row of open) {
     const parent = storedParents.find((post) => post.externalId === row.missingExternalId);
-    const resolved = parent !== undefined && ancestryKnown(parent);
+    const resolved = parent !== undefined && lookupSettled(parent);
     repo.metadataSet("ancestorLookups", metadataKey(targetId, rootExternalId, row.missingExternalId), {
       ...row, state: resolved ? "resolved" : "open",
       lastErrorCode: returned.has(row.missingExternalId) ? null : "invalid_payload",
@@ -214,7 +219,7 @@ export async function applyPostgresLookupContinuation(
   let continued = false;
   for (const id of open) {
     const parent = storedParents.find((post) => post.externalId === id);
-    const resolved = parent !== undefined && ancestryKnown(parent);
+    const resolved = parent !== undefined && lookupSettled(parent);
     await tx.query(
       `UPDATE ancestor_lookups SET state=$4,last_error_code=$5
        WHERE watch_target_id=$1 AND root_external_id=$2 AND missing_external_id=$3`,
@@ -272,12 +277,31 @@ export class DemoAncestorCollector {
         });
         if (admitted.kind !== "committed") return outcome(admitted.kind);
         if (!admitted.value.length) return outcome("stale");
-        const response = await budget.runRequest(grant.permit, (context) => {
+        let permit = grant.permit;
+        let response = await budget.runRequest(permit, (context) => {
           attempts++;
           requested.push(...admitted.value);
           return adapter.lookupPosts(admitted.value, context);
         });
-        const committed = await lease.withLease(token, budget.assertCanCommit(grant.permit), async (tx) => {
+        let failures = 0;
+        while (!response.ok) {
+          const delay = retryDelayMs({
+            code: response.error.code, nowMs: clocks.wallNow(), attempt: failures + 1,
+            deadlineMs: Date.parse((await budget.snapshot(token)).revisit.deadline),
+            retryAfter: response.error.retryAfter, rateLimitReset: response.error.rateLimitReset,
+          });
+          if (delay === null) break;
+          failures += 1;
+          await wait(delay);
+          const next = await budget.reserveRequest(token, "revisit", "lookupPosts", now(), verifiedHostDeadline);
+          if (next.kind !== "permitted") break;
+          permit = next.permit;
+          response = await budget.runRequest(permit, (context) => {
+            attempts++;
+            return adapter.lookupPosts(admitted.value, context);
+          });
+        }
+        const committed = await lease.withLease(token, budget.assertCanCommit(permit), async (tx) => {
           let result: Continuation = "unresolved";
           if (response.ok) result = applyDemoLookupContinuation(
             tx, targetId, rootExternalId, admitted.value, response.value, now(), config,
@@ -287,7 +311,7 @@ export class DemoAncestorCollector {
             const row = tx.repositories.metadataGet<AncestorLookupRow>("ancestorLookups", lookupKey);
             if (row?.state === "open") tx.repositories.metadataSet("ancestorLookups", lookupKey, { ...row, lastErrorCode: response.error.code });
           }
-          budget.assertResponseActive(grant.permit);
+          budget.assertResponseActive(permit);
           return result;
         });
         if (committed.kind !== "committed") return outcome(committed.kind);

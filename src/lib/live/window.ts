@@ -1,5 +1,6 @@
 import type { Boundary, StreamCheckpoint } from "../contracts";
 import { openStreamWindow } from "../collection/streams";
+import { recentSearchFloorIso } from "../platforms/x/reliability";
 
 /** Product refresh window. A finished checkpoint does not retain queryStartTime, so this is its previous start. */
 const PRODUCT_WINDOW_MS = 24 * 3_600_000;
@@ -44,17 +45,22 @@ export function planLiveCollectionWindow(input: {
   if (checkpoint?.openWindow && !checkpoint.openWindow.queryStartTime) return "invalid_checkpoint";
   const earlier = lookbackPrecedesCoverage(checkpoint, now, refreshFrom, overlapMs);
   const frozen = checkpoint?.openWindow?.queryStartTime;
+  const searchFloor = stream.startsWith("replies:") ? recentSearchFloorIso(Date.parse(now)) : null;
+  // A frozen replies start outside the recent-search window cannot keep its page token.
+  const staleSearch = searchFloor !== null && frozen !== undefined && Date.parse(frozen) < Date.parse(searchFloor);
+  const dropWindow = earlier || staleSearch;
   // Drop the open window before planning so the old page token cannot be reused
   // with a different start. Snowflake since_id and a later time lower bound would
   // still hide posts older than the previous cutoff, so the new window clears them.
-  const basis = earlier && checkpoint ? { ...checkpoint, openWindow: null } : checkpoint;
+  const basis = dropWindow && checkpoint ? { ...checkpoint, openWindow: null } : checkpoint;
   const initial: Boundary = stream.startsWith("replies:")
     ? { kind: "time", value: refreshFrom } : { kind: "snowflake", value: null };
-  const opened = openStreamWindow(basis, initial, now, overlapMs, !earlier);
+  const opened = openStreamWindow(basis, initial, now, overlapMs, !dropWindow);
   if (!opened.openWindow) return "invalid_checkpoint";
-  const startTime = !earlier && frozen ? frozen : refreshFrom;
-  const keepWindow = !earlier && checkpoint?.openWindow != null;
-  const lowerBound: Boundary = earlier
+  let startTime = !dropWindow && frozen ? frozen : refreshFrom;
+  if (searchFloor && Date.parse(startTime) < Date.parse(searchFloor)) startTime = searchFloor;
+  const keepWindow = !dropWindow && checkpoint?.openWindow != null;
+  const lowerBound: Boundary = dropWindow
     ? opened.cursorKind === "time"
       ? { kind: "time", value: startTime }
       : { kind: "snowflake", value: null }

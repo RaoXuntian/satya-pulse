@@ -126,7 +126,11 @@ const error = (result, code, status) => {
   assert.equal(result.ok, false);
   assert.equal(result.error.code, code);
   if (status !== undefined) assert.equal(result.error.httpStatus, status);
-  assert.deepEqual(Object.keys(result.error).sort(), ["code", "httpStatus", "retryAfter"]);
+  const keys = Object.keys(result.error).filter((key) => key !== "problem" && key !== "rateLimitReset");
+  assert.deepEqual(keys.sort(), ["code", "httpStatus", "retryAfter"]);
+  const serialized = JSON.stringify(result.error.problem ?? {});
+  assert.equal(/\d{5,}/.test(serialized), false);
+  assert.equal(serialized.includes("synthetic-expired"), false);
 };
 const call = (adapter, operation, ctx) => {
   switch (operation.method) {
@@ -356,6 +360,55 @@ test("quotes fetchPage omits start_time and end_time and drops posts outside the
   fixture.script.assertDone();
 });
 
+test("quotes with a snowflake lower bound omit since_id and filter locally", async () => {
+  const quote = (id, createdAt) => ({
+    id, text: `synthetic:quote:${id}`, author_id: "2", conversation_id: id, created_at: createdAt,
+    referenced_tweets: [{ type: "quoted", id: "100" }],
+  });
+  const body = {
+    data: [quote("340", "2026-01-01T00:02:00.000Z"), quote("350", "2026-01-01T00:02:01.000Z"), quote("360", "2026-01-01T00:02:02.000Z")],
+    includes: { users: [{ id: "2", username: "fixture_other", name: "Fixture Other" }] },
+    meta: { result_count: 3 },
+  };
+  const fixture = scripted([step(okResponse(body), "/2/tweets/100/quote_tweets")], { rootRelations: () => ["authored"] });
+  const result = value(await fixture.adapter.fetchPage(page({
+    stream: "quotes:100", rootExternalId: "100", conversationId: null,
+    lowerBound: { kind: "snowflake", value: "350" },
+  }), context(fixture.clock)));
+  const query = fixture.script.calls[0].query;
+  assert.equal(fixture.script.calls[0].path, "/2/tweets/100/quote_tweets");
+  for (const key of ["since_id", "until_id", "start_time", "end_time"]) assert.equal(key in query, false, key);
+  assert.deepEqual(result.posts.map((post) => post.externalId), ["360"]);
+  fixture.script.assertDone();
+});
+
+test("recent search clamps a stale start_time and drops the page token that belonged to it", async () => {
+  const clock = new Clock();
+  clock.jumpWall(Date.parse("2026-11-11T00:00:00.000Z") - clock.time);
+  const floor = new Date(clock.now() - 7 * 24 * 60 * 60 * 1000 + 5 * 60 * 1000).toISOString();
+  const stale = scripted([step(okResponse({ meta: { result_count: 0 } }), "/2/tweets/search/recent")], { clock });
+  value(await stale.adapter.fetchPage(page({
+    stream: "replies:1100", rootExternalId: "1100", conversationId: "1000",
+    lowerBound: { kind: "time", value: "2026-11-01T00:00:00.000Z" },
+    pageToken: "old-token", startTime: "2026-11-01T00:00:00.000Z",
+  }), context(clock)));
+  assert.equal(stale.script.calls[0].query.start_time, floor);
+  assert.equal(stale.script.calls[0].query.next_token, undefined);
+  assert.equal(stale.script.calls[0].query.since_id, undefined);
+  stale.script.assertDone();
+
+  const inside = scripted([step(okResponse({ meta: { result_count: 0 } }), "/2/tweets/search/recent")], { clock });
+  value(await inside.adapter.fetchPage(page({
+    stream: "replies:1100", rootExternalId: "1100", conversationId: "1000",
+    lowerBound: { kind: "time", value: "2026-11-10T00:00:00.000Z" },
+    pageToken: "kept-token", startTime: "2026-11-10T00:00:00.000Z",
+  }), context(clock)));
+  assert.equal(inside.script.calls[0].query.start_time, "2026-11-10T00:00:00.000Z");
+  assert.equal(inside.script.calls[0].query.next_token, "kept-token");
+  assert.equal(inside.script.calls[0].query.since_id, undefined);
+  inside.script.assertDone();
+});
+
 test("authored timeline, mentions, and replies still send start_time when a window is set", async () => {
   const startTime = "2026-01-01T00:02:00.000Z";
   const timeline = scripted([step(f.timelinePage)]);
@@ -409,9 +462,10 @@ test("lookupPosts projects only shared posts[], with recoverable missing/repost 
   const fixture = scripted([step(response, "/2/tweets", { ids: "800,803,804,999" })]);
   const posts = value(await fixture.adapter.lookupPosts(ids, context(fixture.clock)));
   assert.ok(Array.isArray(posts));
-  assert.deepEqual(posts.map((post) => post.externalId), ["800"]);
+  assert.deepEqual(posts.map((post) => [post.externalId, post.availability]), [["800", "unavailable"], ["803", "deleted"]]);
   assert.equal(posts[0].text, null);
-  assert.deepEqual([...new Set(ids)].filter((id) => !posts.some((post) => post.externalId === id)), ["803", "804", "999"]);
+  assert.equal(posts[1].text, null);
+  assert.deepEqual([...new Set(ids)].filter((id) => !posts.some((post) => post.externalId === id)), ["804", "999"]);
   for (const key of ["posts", "unresolvedIds", "excludedPureRepostIds"]) assert.equal(key in posts, false);
   fixture.script.assertDone();
 });
@@ -423,9 +477,17 @@ test("lookup missing containers/unrequested results fail; explicit empty arrays 
     error(await fixture.adapter.lookupPosts(["803"], context(fixture.clock)), "invalid_payload", 200);
     fixture.script.assertDone();
   }
-  for (const body of [{ data: [] }, { errors: [] }, f.notFoundLookup.body]) {
+  for (const body of [{ data: [] }, { errors: [] }]) {
     const fixture = scripted([step(okResponse(body), "/2/tweets")]);
     assert.deepEqual(value(await fixture.adapter.lookupPosts(["803"], context(fixture.clock))), []);
+    fixture.script.assertDone();
+  }
+  {
+    const fixture = scripted([step(okResponse(f.notFoundLookup.body), "/2/tweets")]);
+    const posts = value(await fixture.adapter.lookupPosts(["803"], context(fixture.clock)));
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].availability, "deleted");
+    assert.equal(posts[0].text, null);
     fixture.script.assertDone();
   }
 });
@@ -459,10 +521,9 @@ for (const classification of ["other", "target"]) {
 
 test("scripted unavailable, deleted, unknown, missing and repost lookup results are not conflated", async () => {
   const { results } = await scenario("unavailable");
-  assert.deepEqual(results.slice(0, 3).map((result) => value(result)[0].availability),
-    ["unavailable", "deleted", "unknown"]);
-  assert.ok(results.slice(0, 3).every((result) => value(result)[0].text === null));
-  assert.deepEqual(value(results[3]), []);
+  assert.deepEqual(results.slice(0, 4).map((result) => value(result)[0].availability),
+    ["unavailable", "deleted", "unknown", "deleted"]);
+  assert.ok(results.slice(0, 4).every((result) => value(result)[0].text === null));
   assert.deepEqual(value(results[4]), []);
 });
 
@@ -506,9 +567,11 @@ test("permission/rate/5xx failures on all methods do not consume broken or stall
           } };
         } },
       });
-      error(await call(adapter, operation, context(clock)), code, status);
+      const result = await call(adapter, operation, context(clock));
+      error(result, code, status);
+      assert.equal(JSON.stringify(result).includes("private body"), false);
       assert.equal(attempts, 1);
-      assert.equal(bodyReads, 0);
+      assert.equal(bodyReads, 1);
       assert.equal(clock.timers.size, 0);
     }
   }
@@ -538,7 +601,7 @@ test("token invalidation is limited to ST03's exact signal on a token-bearing pa
 
 test("missing required post fields and malformed pages are rejected atomically; author absence stays unknown", async () => {
   for (const body of [
-    {}, { data: null }, { data: [], errors: [] }, { data: [], meta: { next_token: 7 } },
+    {}, { data: null }, { data: [], meta: { next_token: 7 } },
     { data: [{ text: "synthetic:no-id", created_at: f.mappingNow }] },
     { data: [{ id: "1", text: "synthetic:no-time" }] },
     { data: [{ id: "1", created_at: f.mappingNow }] },

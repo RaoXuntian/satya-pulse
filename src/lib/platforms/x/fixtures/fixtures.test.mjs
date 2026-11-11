@@ -236,8 +236,11 @@ test("lookup separates withheld, deleted, id-only, not-found, and pure reposts",
 
   const missing = fixtures.mapCandidateLookup(fixtures.notFoundLookup, ["803"], fixtures.mappingNow);
   assert.equal(missing.ok, true);
-  assert.deepEqual(missing.value.posts, []);
-  assert.deepEqual(missing.value.unresolvedIds, ["803"]);
+  assert.equal(missing.value.posts.length, 1);
+  assert.equal(missing.value.posts[0].availability, "deleted");
+  assert.equal(missing.value.posts[0].text, null);
+  assert.equal(missing.value.posts[0].postedAt, null);
+  assert.deepEqual(missing.value.unresolvedIds, []);
 
   const partial = fixtures.mapCandidateLookup(fixtures.idOnlyLookup, ["802", "803"], fixtures.mappingNow);
   assert.equal(partial.ok, true);
@@ -284,8 +287,9 @@ test("lookup separates withheld, deleted, id-only, not-found, and pure reposts",
     fixtures.mappingNow,
   );
   assert.equal(ambiguousNotFound.ok, true);
-  assert.deepEqual(ambiguousNotFound.value.posts, []);
-  assert.deepEqual(ambiguousNotFound.value.unresolvedIds, ["803"]);
+  assert.equal(ambiguousNotFound.value.posts[0].availability, "deleted");
+  assert.equal(ambiguousNotFound.value.posts[0].text, null);
+  assert.deepEqual(ambiguousNotFound.value.unresolvedIds, []);
 
   const userAvailabilityError = fixtures.mapCandidateLookup(
     {
@@ -445,12 +449,15 @@ test("malformed payloads and an empty page do not invent posts", () => {
     malformedRepostAuthor,
     malformedRepostConversation,
     missingRepostTimestamp,
-    malformedPageErrors,
   ]) {
     const result = fixtures.mapCandidatePage(response, "snowflake", fixtures.mappingNow);
     assert.equal(result.ok, false);
     assert.equal(result.error.code, "invalid_payload");
   }
+  const nonArrayErrors = fixtures.mapCandidatePage(malformedPageErrors, "snowflake", fixtures.mappingNow);
+  assert.equal(nonArrayErrors.ok, true);
+  assert.deepEqual(nonArrayErrors.value.posts, []);
+  assert.deepEqual(nonArrayErrors.value.partialErrors, [{ httpStatus: 200 }]);
   const empty = page(fixtures.emptySuccessPage, "snowflake");
   assert.deepEqual(empty.posts, []);
   assert.equal(empty.nextToken, null);
@@ -482,7 +489,6 @@ test("a 200 page that omits data when result_count is 0 is an empty success", ()
     { meta: { result_count: "0" } },
     {},
     { data: null, meta: { result_count: 0 } },
-    { meta: { result_count: 0 }, errors: [] },
   ]) {
     assertInvalid(fixtures.mapCandidatePage(
       { httpStatus: 200, body, retryAfterHeader: null },
@@ -493,6 +499,69 @@ test("a 200 page that omits data when result_count is 0 is an empty success", ()
     { httpStatus: 200, body: { meta: { result_count: 0 } }, retryAfterHeader: null },
     ["100"],
   ));
+  const warnedEmpty = fixtures.mapCandidatePage({
+    httpStatus: 200, retryAfterHeader: null, body: { meta: { result_count: 0 }, errors: [] },
+  }, "snowflake");
+  assert.equal(warnedEmpty.ok, true);
+  assert.equal(warnedEmpty.value.posts.length, 0);
+  assert.equal(warnedEmpty.value.partialErrors, undefined);
+});
+
+test("200 with errors keeps usable posts and records a sanitized warning", () => {
+  const authored = fixtures.timelinePage.body.data[0];
+  const mapped = fixtures.mapCandidatePage({
+    httpStatus: 200,
+    retryAfterHeader: null,
+    body: {
+      data: [authored],
+      includes: fixtures.timelinePage.body.includes,
+      errors: [{
+        title: "Not Found Error",
+        type: "https://api.x.com/2/problems/resource-not-found",
+        resource_type: "tweet",
+        resource_id: "803",
+        detail: "secret-token-value",
+        parameter: "ids",
+      }],
+      meta: { result_count: 1 },
+    },
+  }, "snowflake", fixtures.mappingNow);
+  assert.equal(mapped.ok, true);
+  assert.equal(mapped.value.posts[0].externalId, authored.id);
+  assert.equal(mapped.value.partialErrors[0].httpStatus, 200);
+  assert.equal(mapped.value.partialErrors[0].errorTitle, "Not Found Error");
+  assert.equal(mapped.value.partialErrors[0].errorType, "resource-not-found");
+  assert.deepEqual(mapped.value.partialErrors[0].parameters, ["ids"]);
+  const serialized = JSON.stringify(mapped.value.partialErrors);
+  assert.equal(serialized.includes("803"), false);
+  assert.equal(serialized.includes("secret-token-value"), false);
+});
+
+test("404 and protected lookups are availability results", () => {
+  const missing = fixtures.mapCandidatePage({
+    httpStatus: 404, retryAfterHeader: null,
+    body: {
+      title: "Not Found Error",
+      type: "https://api.x.com/2/problems/resource-not-found",
+      resource_id: "803",
+    },
+  }, "snowflake");
+  assert.equal(missing.ok, true);
+  assert.equal(missing.value.unavailableResource, "deleted");
+  assert.equal(missing.value.nextToken, null);
+  assert.equal(JSON.stringify(missing.value.partialErrors).includes("803"), false);
+  const protectedLookup = fixtures.mapCandidateLookup({
+    httpStatus: 200, retryAfterHeader: null,
+    body: { errors: [{
+      title: "Authorization Error",
+      type: "https://api.x.com/2/problems/not-authorized-for-resource",
+      resource_type: "tweet", resource_id: "803", value: "token",
+    }] },
+  }, ["803"]);
+  assert.equal(protectedLookup.ok, true);
+  assert.equal(protectedLookup.value.posts[0].availability, "unavailable");
+  assert.equal(protectedLookup.value.unresolvedIds.length, 0);
+  assert.equal(JSON.stringify(protectedLookup.value).includes("token"), false);
 });
 
 test("edit_history_tweet_ids does not reject a page and is not stored", () => {
@@ -540,11 +609,15 @@ test("edit_history_tweet_ids does not reject a page and is not stored", () => {
   assert.equal(mapped.nextToken, null);
   assert.equal(JSON.stringify(mapped).includes("edit_history"), false);
   assert.equal("editHistoryTweetIds" in mapped.posts[0], false);
-  assertInvalid(fixtures.mapCandidatePage(responseWithItem({
+  const extraField = fixtures.mapCandidatePage(responseWithItem({
     ...authored,
     edit_history_tweet_ids: ["100"],
     source: "web",
-  }), "snowflake"));
+  }), "snowflake");
+  assert.equal(extraField.ok, true);
+  assert.equal(extraField.value.posts[0].externalId, authored.id);
+  assert.equal(JSON.stringify(extraField.value).includes("edit_history"), false);
+  assert.equal(JSON.stringify(extraField.value).includes("\"source\""), false);
   assertInvalid(fixtures.mapCandidatePage(responseWithItem({
     id: "100",
     edit_history_tweet_ids: ["100"],
@@ -772,8 +845,10 @@ test("lookup result partitions requested IDs with no fabricated posts or shared 
   const result = fixtures.mapCandidateLookup(response, ["800", "801", "802", "803", "804", "805", "805"]);
   assert.equal(result.ok, true);
   assert.deepEqual(Object.keys(result.value).sort(), ["excludedPureRepostIds", "posts", "unresolvedIds"]);
-  assert.deepEqual(result.value.posts.map((post) => post.externalId), ["800", "801", "802"]);
-  assert.deepEqual(result.value.unresolvedIds, ["803", "805"]);
+  assert.deepEqual(result.value.posts.map((post) => [post.externalId, post.availability]), [
+    ["800", "unavailable"], ["801", "deleted"], ["802", "unknown"], ["803", "deleted"],
+  ]);
+  assert.deepEqual(result.value.unresolvedIds, ["805"]);
   assert.deepEqual(result.value.excludedPureRepostIds, ["804"]);
   assert.deepEqual(response.body.data[0], fixtures.withheldLookup.body.data[0]);
   assert.deepEqual(Object.keys(result.value.posts[0]).sort(), [

@@ -22,6 +22,7 @@ const hour = 3_600_000;
 const overlapMs = 1_800_000;
 const frozen = new Date(Date.parse(now) - 24 * hour).toISOString();
 const week = new Date(Date.parse(now) - 168 * hour).toISOString();
+const searchFloor = new Date(Date.parse(now) - 7 * 24 * hour + 5 * 60 * 1000).toISOString();
 const snowflakeEpochMs = 1288834974657n;
 function snowflakeAt(iso) {
   return ((BigInt(Date.parse(iso)) - snowflakeEpochMs) << 22n).toString();
@@ -131,8 +132,8 @@ test("a longer replies lookback replaces the time lower bound instead of keeping
   assert.equal(planned.resumed, false);
   assert.equal(planned.checkpoint.openWindow.windowId, "reply-new");
   assert.equal(planned.checkpoint.openWindow.pageToken, null);
-  assert.equal(planned.checkpoint.openWindow.queryStartTime, week);
-  assert.deepEqual(planned.checkpoint.openWindow.lowerBound, { kind: "time", value: week });
+  assert.equal(planned.checkpoint.openWindow.queryStartTime, searchFloor);
+  assert.deepEqual(planned.checkpoint.openWindow.lowerBound, { kind: "time", value: searchFloor });
   assert.equal(planned.checkpoint.completedThrough.value, "2026-11-10T12:00:00.000Z");
 });
 
@@ -295,17 +296,39 @@ test("7-day lookback rewinds a finished replies stream to the earlier time bound
   assert.equal(planned.resumed, false);
   assert.equal(planned.checkpoint.openWindow.windowId, "replies-backfill");
   assert.equal(planned.checkpoint.openWindow.pageToken, null);
-  assert.equal(planned.checkpoint.openWindow.queryStartTime, week);
-  assert.deepEqual(planned.checkpoint.openWindow.lowerBound, { kind: "time", value: week });
+  assert.equal(planned.checkpoint.openWindow.queryStartTime, searchFloor);
+  assert.deepEqual(planned.checkpoint.openWindow.lowerBound, { kind: "time", value: searchFloor });
   assert.equal(planned.checkpoint.completedThrough.value, "2026-11-10T12:00:00.000Z");
 });
 
-test("a new replies window does not start before refreshFrom", () => {
+test("a new replies window is clamped to the recent-search floor", () => {
   const planned = planLiveCollectionWindow({
     checkpoint: null, stream: "replies:100", now, overlapMs, refreshFrom: week, windowId: "reply-first",
   });
   assert.equal(planned.checkpoint.cursorKind, "time");
-  assert.equal(planned.checkpoint.openWindow.queryStartTime, week);
-  assert.equal(planned.checkpoint.openWindow.lowerBound.value, week);
+  assert.equal(planned.checkpoint.openWindow.queryStartTime, searchFloor);
+  assert.equal(planned.checkpoint.openWindow.lowerBound.value, searchFloor);
   assert.equal(planned.checkpoint.openWindow.pageToken, null);
+});
+
+test("an in-progress replies window older than the recent-search floor drops its page token", () => {
+  const planned = planLiveCollectionWindow({
+    checkpoint: {
+      cursorKind: "time",
+      completedThrough: { kind: "time", value: "2026-11-10T12:00:00.000Z" },
+      status: "in_progress", reason: null, updatedAt: now,
+      openWindow: {
+        windowId: "stale-replies", recoveryGeneration: 0,
+        lowerBound: { kind: "time", value: week }, pageToken: "stale-page",
+        candidateHighWater: { kind: "time", value: "2026-11-10T12:00:00.000Z" }, pagesCommitted: 1,
+        automaticRescanCount: 0, queryStartTime: week,
+      },
+    },
+    stream: "replies:100", now, overlapMs, refreshFrom: week, windowId: "replies-rewound",
+  });
+  assert.equal(planned.resumed, false);
+  assert.equal(planned.checkpoint.openWindow.windowId, "replies-rewound");
+  assert.equal(planned.checkpoint.openWindow.pageToken, null);
+  assert.equal(planned.checkpoint.openWindow.queryStartTime, searchFloor);
+  assert.equal(planned.checkpoint.openWindow.lowerBound.value, searchFloor);
 });

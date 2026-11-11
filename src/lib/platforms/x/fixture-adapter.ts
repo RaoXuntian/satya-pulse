@@ -53,6 +53,7 @@ export function createScriptedFixtureTransport(input: readonly FixtureStep[]) {
       return {
         httpStatus: response.httpStatus,
         retryAfterHeader: response.retryAfterHeader,
+        rateLimitResetHeader: response.rateLimitResetHeader ?? null,
         async readBody(bodySignal) {
           if (outcome.type === "malformed_json") throw new SyntaxError("fixture_malformed_json");
           if (outcome.type === "body_error") throw new Error("fixture_body_error");
