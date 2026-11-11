@@ -25,6 +25,8 @@ export interface LiveSettings {
   readonly hostRequestLimitMs: number;
   readonly retentionDays: number;
   readonly initialReplyFrom: string;
+  /** Hours of history a new collection window may request. Omitted settings use 24. */
+  readonly collectionLookbackHours: number;
   readonly transactionTimeoutMs: number;
   readonly credits: ReadCredits;
   readonly login?: HttpAuthorization;
@@ -37,6 +39,12 @@ const positive = (value: unknown): value is number => Number.isSafeInteger(value
 const stringArray = (value: unknown): value is string[] =>
   Array.isArray(value) && value.length > 0 && value.every(nonempty);
 const nullableString = (value: unknown): value is string | null => value === null || nonempty(value);
+export const DEFAULT_COLLECTION_LOOKBACK_HOURS = 24;
+export const MAX_COLLECTION_LOOKBACK_HOURS = 168;
+function collectionLookbackHours(value: unknown): number | null {
+  if (value === undefined) return DEFAULT_COLLECTION_LOOKBACK_HOURS;
+  return positive(value) && value <= MAX_COLLECTION_LOOKBACK_HOURS ? value : null;
+}
 function scope(value: unknown): value is ActivityScope {
   return record(value) && ["designRevision", "environmentId", "targetId"].every(key => nonempty(value[key])) &&
     ["databaseIdentity", "accountId", "acceptedRunId", "dataSnapshotId", "applicationVersion"].every(key => nullableString(value[key]));
@@ -76,7 +84,8 @@ export function readLiveSettings(environment: RuntimeEnvironment = process.env):
     }
     if (Buffer.byteLength(raw, "utf8") > 65536) throw new LiveConfigurationError("invalid_config");
     const input: unknown = JSON.parse(raw);
-    if (!record(input) || !scope(input.scope) || !http(input.http) || !configInput(input.config) ||
+    const lookbackHours = record(input) ? collectionLookbackHours(input.collectionLookbackHours) : null;
+    if (!record(input) || lookbackHours === null || !scope(input.scope) || !http(input.http) || !configInput(input.config) ||
         (input.login !== undefined && (!http(input.login) || input.login.kind !== "probe")) ||
         !record(input.credits) || !nonempty(input.credits.id) ||
         !positive(input.credits.totalUnits) || input.credits.totalUnits > 2000 ||
@@ -117,7 +126,8 @@ export function readLiveSettings(environment: RuntimeEnvironment = process.env):
       scope: input.scope, operator: input.operator, http: input.http, evidence: input.evidence, config,
       publicReadApproved: input.publicReadApproved, publicReadReference: input.publicReadReference,
       hostRequestLimitMs: input.hostRequestLimitMs, retentionDays: input.retentionDays,
-      initialReplyFrom: input.initialReplyFrom, transactionTimeoutMs: input.transactionTimeoutMs,
+      initialReplyFrom: input.initialReplyFrom, collectionLookbackHours: lookbackHours,
+      transactionTimeoutMs: input.transactionTimeoutMs,
       credits: { id: input.credits.id, totalUnits: input.credits.totalUnits, dailyUnits: input.credits.dailyUnits },
       ...(input.login && http(input.login) ? { login: input.login } : {}),
     });

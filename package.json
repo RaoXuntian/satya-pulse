@@ -20,7 +20,7 @@
     "test:vm-package": "node --conditions=react-server --test tests/vm-package.test.mjs",
     "typecheck": "NEXT_TELEMETRY_DISABLED=1 next typegen && tsc --noEmit",
     "test": "npm run test:unit && npm run test:http:server",
-    "test:unit": "node --conditions=react-server --test --test-concurrency=1 src/lib/contracts/contracts.test.mjs src/lib/runtime/runtime.test.mjs src/lib/analyze/analyzer.test.mjs src/lib/store/store.test.mjs src/lib/platforms/x/fixtures/fixtures.test.mjs src/lib/collection/classification.test.mjs src/lib/queries/queries.test.mjs src/lib/platforms/x/adapter.test.mjs src/lib/sync/sync.test.mjs src/lib/access/access.test.mjs src/lib/analyze/catch-up.test.mjs src/lib/collection/streams.test.mjs src/lib/collection/ancestors.test.mjs src/lib/sync/job.test.mjs src/lib/http/http.test.mjs",
+    "test:unit": "node --conditions=react-server --test --test-concurrency=1 src/lib/contracts/contracts.test.mjs src/lib/runtime/runtime.test.mjs src/lib/analyze/analyzer.test.mjs src/lib/store/store.test.mjs src/lib/platforms/x/fixtures/fixtures.test.mjs src/lib/collection/classification.test.mjs src/lib/queries/queries.test.mjs src/lib/platforms/x/adapter.test.mjs src/lib/sync/sync.test.mjs src/lib/access/access.test.mjs src/lib/analyze/catch-up.test.mjs src/lib/collection/streams.test.mjs src/lib/collection/ancestors.test.mjs src/lib/sync/job.test.mjs src/lib/http/http.test.mjs src/lib/live/window.test.mjs src/components/dashboard/messages.test.mjs",
     "test:http": "node --conditions=react-server --test src/lib/http/http.test.mjs && npm run test:http:server",
     "test:http:server": "npm run build && npm run test:http:built",
     "test:http:built": "node --test --test-concurrency=1 tests/http/server.test.mjs",

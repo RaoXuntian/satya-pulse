@@ -359,6 +359,14 @@ export const chinese: Readonly<Record<string, string>> = {
   "other": "其他",
 };
 
+export function refreshActionLabel(mode: "demo" | "live"): string {
+  return mode === "live" ? "Refresh last 24 hours" : "Sync now";
+}
+
+export function refreshWindowCopy(): string {
+  return "Browsing always reads the database. Signed-in refresh updates the recent 24-hour window; historical posts remain cached.";
+}
+
 export function translate(language: Language, message: string, values: Readonly<Record<string, string | number>> = {}) {
   const template = language === "zh" && Object.hasOwn(chinese, message) ? chinese[message] : message;
   return template.replace(/\{(\w+)\}/g, (placeholder, key: string) =>

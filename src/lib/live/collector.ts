@@ -1,15 +1,16 @@
 import "server-only";
 import type {
-  Boundary, LeaseToken, PlatformAdapter, StreamCheckpoint, StreamKey, ValidatedConfigSnapshot,
+  LeaseToken, PlatformAdapter, StreamCheckpoint, StreamKey, ValidatedConfigSnapshot,
 } from "../contracts";
 import type { SqlPool } from "../db/repositories";
 import { PostgresLeaseStore } from "../sync/lease";
 import { BudgetFailure, SyncBudget } from "../sync/budget";
 import { buildPagePlan, commitPostgresPage, emptyPagePlan, readPostgresCheckpoint, type AncestorLookupRow } from "../collection/page-commit";
-import { invalidTokenCheckpoint, openStreamWindow, pageCheckpoint } from "../collection/streams";
+import { invalidTokenCheckpoint, pageCheckpoint } from "../collection/streams";
 import { applyPostgresLookupContinuation, orderOpenLookups, stampPostgresLookupAttempt } from "../collection/ancestors";
 import { liveRead, readLiveSnapshot } from "./database";
 import type { LiveSettings } from "./config";
+import { collectionRefreshFrom, planLiveCollectionWindow } from "./window";
 
 export interface LiveCollectorOptions {
   readonly pool: SqlPool;
@@ -54,21 +55,15 @@ export class LiveCollector {
     }
     const read = await lease.withLease(token, phase.deadline, tx => readPostgresCheckpoint(tx, targetId, stream));
     if (read.kind !== "committed") return result(read.kind);
-    const refreshFrom = new Date(Math.max(Date.now() - 86400_000, Date.parse(settings.initialReplyFrom))).toISOString();
-    const initial: Boundary = stream.startsWith("replies:")
-      ? { kind: "time", value: refreshFrom } : { kind: "snowflake", value: null };
     checkpoint = read.value;
-    if (checkpoint?.openWindow && !checkpoint.openWindow.queryStartTime) return result("invalid_checkpoint");
-    const opened = openStreamWindow(checkpoint, initial, now(), config.searchOverlapMs, true);
-    if (opened.openWindow) {
-      const startTime = checkpoint?.openWindow?.queryStartTime ?? refreshFrom;
-      await save(checkpoint, { ...opened, openWindow: {
-        ...opened.openWindow, queryStartTime: startTime,
-        lowerBound: opened.cursorKind === "time"
-          ? { kind: "time", value: new Date(Math.max(Date.parse(opened.openWindow.lowerBound.value ?? startTime), Date.parse(startTime))).toISOString() }
-          : opened.openWindow.lowerBound,
-      } });
-    }
+    const sampledAt = Date.now();
+    const refreshFrom = collectionRefreshFrom(
+      sampledAt, settings.collectionLookbackHours * 3_600_000, settings.initialReplyFrom);
+    const planned = planLiveCollectionWindow({
+      checkpoint, stream, now: new Date(sampledAt).toISOString(), overlapMs: config.searchOverlapMs, refreshFrom,
+    });
+    if (planned === "invalid_checkpoint") return result("invalid_checkpoint");
+    await save(checkpoint, planned.checkpoint);
     let retried = false;
     while (checkpoint?.openWindow) {
       const previous = checkpoint;

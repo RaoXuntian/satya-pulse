@@ -14,6 +14,7 @@ import { ApiReadError, isTargets, type TargetSummary, type TargetsPayload } from
 import { useApi, type ReadState } from "./use-api";
 import { useSync } from "./use-sync";
 import { ErrorState, LoadingState } from "./states";
+import { refreshWindowCopy } from "./messages";
 import { SyncControl } from "./sync-control";
 import { cn } from "@/components/ui/utils";
 import { useXLogin, XLoginControl } from "./x-login";
@@ -105,7 +106,7 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
           </div>
           <main id="main-content" tabIndex={-1} className="main-content">
             {params.get("login") === "failed" && <p role="alert" className="mb-4 text-sm text-rose-800">{t("X sign-in failed or expired. No refresh was started.")}</p>}
-            {status.mode === "live" && <p className="mb-4 text-xs text-muted-foreground">{t("Browsing always reads the database. Signed-in refresh updates the recent 24-hour window; historical posts remain cached.")}</p>}
+            {status.mode === "live" && <p className="mb-4 text-xs text-muted-foreground">{t(refreshWindowCopy())}</p>}
             {children}
           </main>
           <footer className="workspace-footer"><span>{t("Heuristic text emotion, not a measure of public opinion.")}</span><a href="/api/status" className="inline-flex items-center gap-1">{t("Runtime status")}<ArrowUpRight className="size-3" /></a></footer>

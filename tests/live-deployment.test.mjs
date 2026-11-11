@@ -111,6 +111,13 @@ test("Live configuration requires explicit limits and real-scope evidence; token
   const input = settingsFor("synthetic:db");
   const env = { DATABASE_URL: "synthetic", SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(input) };
   assert.equal(readLiveSettings(env).config.mode, "live");
+  assert.equal(readLiveSettings(env).collectionLookbackHours, 24);
+  const week = structuredClone(input);
+  week.collectionLookbackHours = 168;
+  assert.equal(readLiveSettings({ ...env, SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(week) }).collectionLookbackHours, 168);
+  const oneHour = structuredClone(input);
+  oneHour.collectionLookbackHours = 1;
+  assert.equal(readLiveSettings({ ...env, SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(oneHour) }).collectionLookbackHours, 1);
   const file = path.join(output, "synthetic-settings.json");
   const { writeFileSync } = require("node:fs");
   writeFileSync(file, JSON.stringify(input), { mode: 0o600 });
@@ -124,10 +131,121 @@ test("Live configuration requires explicit limits and real-scope evidence; token
     value => { value.http.maxRequests = "30"; },
     value => { value.evidence[0].approved = "true"; },
     value => { value.scope.databaseIdentity = null; },
+    value => { value.collectionLookbackHours = 0; },
+    value => { value.collectionLookbackHours = 169; },
+    value => { value.collectionLookbackHours = 24.5; },
+    value => { value.collectionLookbackHours = "168"; },
   ]) {
     const invalid = structuredClone(input); mutate(invalid);
     assert.throws(() => readLiveSettings({ ...env, SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(invalid) }));
   }
+});
+
+test("a 7-day lookback opens a new mentions window and imports posts older than the frozen 24h cutoff", async () => {
+  const cluster = await createIsolatedPostgres();
+  const { pool } = cluster;
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const file of readdirSync(path.join(root, "db/migrations")).filter(file => file.endsWith(".sql")).sort()) {
+      await pool.query(readFileSync(path.join(root, "db/migrations", file), "utf8"));
+    }
+    const identity = await inTransaction(pool, databaseIdentity);
+    const raw = settingsFor(identity);
+    raw.collectionLookbackHours = 168;
+    raw.initialReplyFrom = new Date(Date.now() - 8 * 86400_000).toISOString();
+    const env = { ...deployment, DATABASE_URL: "injected-owned-test-pool", X_BEARER_TOKEN: "synthetic-not-real-token",
+      SATYA_PULSE_X_SEND_ENABLED: "true", SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(raw) };
+    const settings = readLiveSettings(env);
+    assert.equal(settings.collectionLookbackHours, 168);
+    await initializeLiveTarget(pool, settings);
+    const frozenStart = new Date(Date.now() - 86400_000).toISOString();
+    const openWindow = {
+      windowId: "old-window", recoveryGeneration: 0,
+      lowerBound: { kind: "snowflake", value: "9000" }, pageToken: "frozen-24h-token",
+      candidateHighWater: { kind: "snowflake", value: "9000" }, pagesCommitted: 1,
+      automaticRescanCount: 0, queryStartTime: frozenStart,
+    };
+    await pool.query(
+      `INSERT INTO sync_checkpoints
+         (watch_target_id, stream_key, cursor_kind, completed_through, open_window,
+          window_id, recovery_generation, stream_status, reason)
+       VALUES ($1,'mentions','snowflake',$2::jsonb,$3::jsonb,'old-window',0,'truncated','page_or_request_cap')`,
+      [settings.scope.targetId, JSON.stringify({ kind: "snowflake", value: "9000" }), JSON.stringify(openWindow)],
+    );
+    const epoch = 1288834974657n;
+    const snowflakeAt = (ms) => ((BigInt(ms) - epoch) << 22n).toString();
+    const recentId = snowflakeAt(Date.now() - 2 * 3_600_000);
+    const olderId = snowflakeAt(Date.now() - 3 * 86400_000);
+    await pool.query(
+      `INSERT INTO sync_checkpoints
+         (watch_target_id, stream_key, cursor_kind, completed_through, open_window,
+          window_id, recovery_generation, stream_status, reason)
+       VALUES ($1,'authored_timeline','snowflake',$2::jsonb,NULL,NULL,NULL,'complete',NULL)`,
+      [settings.scope.targetId, JSON.stringify({ kind: "snowflake", value: recentId })],
+    );
+    const mentions = [];
+    const timelines = [];
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(input);
+      assert.equal(url.origin, "https://api.x.com");
+      assert.equal(init.headers.authorization, "Bearer synthetic-not-real-token");
+      const users = [{ id: "500", username: "satyanadella", name: "Synthetic target" }, { id: "600", username: "synthetic_other", name: "Synthetic other" }];
+      const post = (id, author, text, createdAt) => ({
+        id, author_id: author, text, created_at: createdAt, conversation_id: id,
+        public_metrics: { like_count: 1, retweet_count: 0, reply_count: 0, quote_count: 0 },
+      });
+      if (url.pathname.endsWith("/quote_tweets")) {
+        assert.equal(url.searchParams.has("start_time"), false);
+        assert.equal(url.searchParams.has("end_time"), false);
+      }
+      if (url.pathname === "/2/users/by/username/satyanadella") return Response.json({ data: users[0] });
+      if (url.pathname.endsWith("/mentions")) {
+        mentions.push(url);
+        assert.equal(url.searchParams.get("pagination_token"), null);
+        assert.equal(url.searchParams.has("since_id"), false);
+        const start = Date.parse(url.searchParams.get("start_time"));
+        assert.ok(Math.abs(start - (Date.now() - 168 * 3_600_000)) < 60_000, url.searchParams.get("start_time"));
+        assert.ok(start < Date.parse(frozenStart));
+        return Response.json({
+          data: [post("4000", "600", "Synthetic only: older mention @satyanadella", new Date(Date.now() - 3 * 86400_000).toISOString())],
+          includes: { users }, meta: { result_count: 1 },
+        });
+      }
+      if (url.pathname.endsWith("/tweets") && !url.pathname.endsWith("/quote_tweets")) {
+        timelines.push(url);
+        assert.equal(url.searchParams.get("pagination_token"), null);
+        assert.equal(url.searchParams.has("since_id"), false);
+        const timelineStart = Date.parse(url.searchParams.get("start_time"));
+        assert.ok(Math.abs(timelineStart - (Date.now() - 168 * 3_600_000)) < 60_000, url.searchParams.get("start_time"));
+        assert.ok(timelineStart < Date.parse(frozenStart));
+        return Response.json({
+          data: [post(olderId, "500", "Synthetic only: older timeline post", new Date(Date.now() - 3 * 86400_000).toISOString())],
+          includes: { users }, meta: { result_count: 1 },
+        });
+      }
+      return Response.json({ data: [], meta: { result_count: 0 } });
+    };
+    const run = await runLiveSync(pool, settings, env);
+    assert.equal(mentions.length, 1, JSON.stringify(run));
+    assert.equal(timelines.length, 1, JSON.stringify(run));
+    assert.equal(run.kind, "finished", JSON.stringify(run));
+    const stored = await pool.query("SELECT external_id FROM posts WHERE external_id IN ('4000',$1)", [olderId]);
+    assert.equal(stored.rowCount, 2);
+    const checkpoint = (await pool.query(
+      "SELECT completed_through, open_window, stream_status, window_id FROM sync_checkpoints WHERE stream_key='mentions'",
+    )).rows[0];
+    assert.equal(checkpoint.completed_through.value, "9000");
+    assert.equal(checkpoint.window_id, null);
+    assert.equal(checkpoint.open_window, null);
+    assert.equal(checkpoint.stream_status, "complete");
+    const timeline = (await pool.query(
+      "SELECT completed_through, open_window, stream_status, window_id FROM sync_checkpoints WHERE stream_key='authored_timeline'",
+    )).rows[0];
+    assert.equal(timeline.completed_through.value, recentId);
+    assert.equal(timeline.window_id, null);
+    assert.equal(timeline.open_window, null);
+    assert.equal(timeline.stream_status, "complete");
+  } finally { globalThis.fetch = originalFetch; await cluster.dispose(); }
 });
 
 test("production path persists real-shaped data in isolated Postgres, preserves labels/identity, blocks unauthorized spend and resumes reads after restart", async () => {
