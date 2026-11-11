@@ -172,7 +172,19 @@ test("a 7-day lookback opens a new mentions window and imports posts older than 
        VALUES ($1,'mentions','snowflake',$2::jsonb,$3::jsonb,'old-window',0,'truncated','page_or_request_cap')`,
       [settings.scope.targetId, JSON.stringify({ kind: "snowflake", value: "9000" }), JSON.stringify(openWindow)],
     );
+    const epoch = 1288834974657n;
+    const snowflakeAt = (ms) => ((BigInt(ms) - epoch) << 22n).toString();
+    const recentId = snowflakeAt(Date.now() - 2 * 3_600_000);
+    const olderId = snowflakeAt(Date.now() - 3 * 86400_000);
+    await pool.query(
+      `INSERT INTO sync_checkpoints
+         (watch_target_id, stream_key, cursor_kind, completed_through, open_window,
+          window_id, recovery_generation, stream_status, reason)
+       VALUES ($1,'authored_timeline','snowflake',$2::jsonb,NULL,NULL,NULL,'complete',NULL)`,
+      [settings.scope.targetId, JSON.stringify({ kind: "snowflake", value: recentId })],
+    );
     const mentions = [];
+    const timelines = [];
     globalThis.fetch = async (input, init) => {
       const url = new URL(input);
       assert.equal(url.origin, "https://api.x.com");
@@ -200,8 +212,14 @@ test("a 7-day lookback opens a new mentions window and imports posts older than 
         });
       }
       if (url.pathname.endsWith("/tweets") && !url.pathname.endsWith("/quote_tweets")) {
+        timelines.push(url);
+        assert.equal(url.searchParams.get("pagination_token"), null);
+        assert.equal(url.searchParams.has("since_id"), false);
+        const timelineStart = Date.parse(url.searchParams.get("start_time"));
+        assert.ok(Math.abs(timelineStart - (Date.now() - 168 * 3_600_000)) < 60_000, url.searchParams.get("start_time"));
+        assert.ok(timelineStart < Date.parse(frozenStart));
         return Response.json({
-          data: [post("100", "500", "Synthetic only: recent timeline", new Date().toISOString())],
+          data: [post(olderId, "500", "Synthetic only: older timeline post", new Date(Date.now() - 3 * 86400_000).toISOString())],
           includes: { users }, meta: { result_count: 1 },
         });
       }
@@ -209,9 +227,10 @@ test("a 7-day lookback opens a new mentions window and imports posts older than 
     };
     const run = await runLiveSync(pool, settings, env);
     assert.equal(mentions.length, 1, JSON.stringify(run));
+    assert.equal(timelines.length, 1, JSON.stringify(run));
     assert.equal(run.kind, "finished", JSON.stringify(run));
-    const stored = await pool.query("SELECT external_id FROM posts WHERE external_id='4000'");
-    assert.equal(stored.rowCount, 1);
+    const stored = await pool.query("SELECT external_id FROM posts WHERE external_id IN ('4000',$1)", [olderId]);
+    assert.equal(stored.rowCount, 2);
     const checkpoint = (await pool.query(
       "SELECT completed_through, open_window, stream_status, window_id FROM sync_checkpoints WHERE stream_key='mentions'",
     )).rows[0];
@@ -219,6 +238,13 @@ test("a 7-day lookback opens a new mentions window and imports posts older than 
     assert.equal(checkpoint.window_id, null);
     assert.equal(checkpoint.open_window, null);
     assert.equal(checkpoint.stream_status, "complete");
+    const timeline = (await pool.query(
+      "SELECT completed_through, open_window, stream_status, window_id FROM sync_checkpoints WHERE stream_key='authored_timeline'",
+    )).rows[0];
+    assert.equal(timeline.completed_through.value, recentId);
+    assert.equal(timeline.window_id, null);
+    assert.equal(timeline.open_window, null);
+    assert.equal(timeline.stream_status, "complete");
   } finally { globalThis.fetch = originalFetch; await cluster.dispose(); }
 });
 

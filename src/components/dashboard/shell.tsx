@@ -29,7 +29,6 @@ const DashboardContext = createContext<{
   targetError?: ApiReadError;
   runtimeError?: ApiReadError;
   readOnly: boolean;
-  collectionLookbackHours: number;
 } | null>(null);
 
 export function useDashboard() {
@@ -56,8 +55,6 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
     refreshTargets();
   }, [refreshTargets]);
   const readOnly = status.readOnly === true && !login.signedIn;
-  const collectionLookbackHours = status.collectionLookbackHours ?? 24;
-  const windowCopy = refreshWindowCopy(collectionLookbackHours);
   const sync = useSync({ mode: status.mode, targetId: target?.id, disabled: !!runtimeError || readOnly, refresh });
   const navigation = [
     { href: "/", label: t("Overview"), icon: LayoutDashboard },
@@ -66,7 +63,7 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
   ];
 
   return (
-    <DashboardContext.Provider value={{ mode: status.mode, target, targets, generation, refresh, sync, targetError, runtimeError, readOnly, collectionLookbackHours }}>
+    <DashboardContext.Provider value={{ mode: status.mode, target, targets, generation, refresh, sync, targetError, runtimeError, readOnly }}>
       <a className="skip-link" href="#main-content">{t("Skip to content")}</a>
       <div className="dashboard-shell">
         <aside className="sidebar">
@@ -109,7 +106,7 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
           </div>
           <main id="main-content" tabIndex={-1} className="main-content">
             {params.get("login") === "failed" && <p role="alert" className="mb-4 text-sm text-rose-800">{t("X sign-in failed or expired. No refresh was started.")}</p>}
-            {status.mode === "live" && <p className="mb-4 text-xs text-muted-foreground">{t(windowCopy.message, windowCopy.values)}</p>}
+            {status.mode === "live" && <p className="mb-4 text-xs text-muted-foreground">{t(refreshWindowCopy())}</p>}
             {children}
           </main>
           <footer className="workspace-footer"><span>{t("Heuristic text emotion, not a measure of public opinion.")}</span><a href="/api/status" className="inline-flex items-center gap-1">{t("Runtime status")}<ArrowUpRight className="size-3" /></a></footer>

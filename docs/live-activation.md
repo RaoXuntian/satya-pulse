@@ -188,13 +188,18 @@ cached reads working. No user can change budgets, scopes or credentials through 
 
 ### Historical cache and the recent window
 
-Every dashboard read comes from Postgres, regardless of post age. A new collection window
-sets its start to the later of `initialReplyFrom` and `collectionLookbackHours` before the
-refresh. The field is optional and defaults to 24. Integers from 1 through 168 are valid, so
-a one-time cold start can use 168 (7 days) and later return to 24 without a code change.
-168 is only the maximum this setting accepts. It is not evidence that recent search retains
-seven days (Design E2). Timeline, mentions, and recent-search replies may send `start_time`.
-Quote-tweet requests still omit it; posts outside the window are dropped locally.
+Every dashboard read comes from Postgres, regardless of post age. The signed-in dashboard
+refresh is the last 24 hours. The UI does not offer another lookback and does not label a
+longer window.
+
+`collectionLookbackHours` is an optional operator setting for the collector. It defaults to
+24. Integers from 1 through 168 are valid, so a one-time cold start can set 168 (7 days) and
+later return to 24 without a code change. That longer value is a temporary settings override,
+not a dashboard control. 168 is only the maximum this setting accepts. It is not evidence
+that recent search retains seven days (Design E2). A new collection window starts at the
+later of `initialReplyFrom` and that lookback. Timeline, mentions, and recent-search replies
+may send `start_time`. Quote-tweet requests still omit it; posts outside the window are
+dropped locally.
 
 Endpoint support for `start_time` must be part of E1 evidence. Returned available posts
 outside that window are not newly imported; every accepted page is committed to Postgres.
@@ -210,8 +215,17 @@ keep `since_id` from `completedThrough`, and a time stream does not keep a later
 `completedThrough` lower bound; either bound would hide posts older than the previous
 cutoff. Posts already stored are upserted by the existing page commit. A window whose
 frozen start is already at or before the configured lookback keeps its original start and
-token, including when the setting later returns to 24 hours. A finished checkpoint has no
-frozen start, so its next window stays incremental at `completedThrough`.
+token, including when the setting later returns to 24 hours.
+
+A finished checkpoint does not keep `queryStartTime`. Its `completedThrough` cursor only
+proves coverage back through the 24-hour product window (a snowflake's embedded time, or a
+time high water minus the search overlap, and never earlier than that 24-hour horizon).
+If the configured start is earlier than that implied coverage, collection opens a new
+window the same way: new `windowId`, no page token, snowflake `since_id` cleared, and the
+time lower bound set to the earlier start. `completedThrough` itself is kept. If that
+implied coverage is already at or before the lookback, the next window stays incremental.
+A 24-hour lookback therefore keeps `since_id`. A finished stream with no high water already
+omits `since_id` and uses the configured start.
 
 Consequently a resumed old window can include posts that have aged beyond the lookback
 since it began. That is explicit recovery, not a repeated full-history fetch or a promise

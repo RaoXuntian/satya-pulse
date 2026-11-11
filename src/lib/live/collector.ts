@@ -56,10 +56,11 @@ export class LiveCollector {
     const read = await lease.withLease(token, phase.deadline, tx => readPostgresCheckpoint(tx, targetId, stream));
     if (read.kind !== "committed") return result(read.kind);
     checkpoint = read.value;
+    const sampledAt = Date.now();
     const refreshFrom = collectionRefreshFrom(
-      Date.now(), settings.collectionLookbackHours * 3_600_000, settings.initialReplyFrom);
+      sampledAt, settings.collectionLookbackHours * 3_600_000, settings.initialReplyFrom);
     const planned = planLiveCollectionWindow({
-      checkpoint, stream, now: now(), overlapMs: config.searchOverlapMs, refreshFrom,
+      checkpoint, stream, now: new Date(sampledAt).toISOString(), overlapMs: config.searchOverlapMs, refreshFrom,
     });
     if (planned === "invalid_checkpoint") return result("invalid_checkpoint");
     await save(checkpoint, planned.checkpoint);

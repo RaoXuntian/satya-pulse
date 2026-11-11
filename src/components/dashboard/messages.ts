@@ -39,12 +39,10 @@ export const chinese: Readonly<Record<string, string>> = {
   "X login is unavailable. Browse cached data when available.": "X 登录暂不可用，缓存数据可用时仍可浏览。",
   "X sign-in failed or expired. No refresh was started.": "X 登录失败或已过期，未启动刷新。",
   "Browsing always reads the database. Signed-in refresh updates the recent 24-hour window; historical posts remain cached.": "浏览始终读取数据库。登录后刷新最近 24 小时窗口，历史帖子保留在缓存中。",
-  "Browsing always reads the database. Signed-in refresh updates the recent {hours}-hour window; historical posts remain cached.": "浏览始终读取数据库。登录后刷新最近 {hours} 小时窗口，历史帖子保留在缓存中。",
   "Refresh is rate limited. Cached data remains available; try again later.": "刷新已达到频率限制。缓存数据仍可访问，请稍后重试。",
   "The shared API read budget is exhausted. Cached data remains available.": "共享 API 读取预算已耗尽，缓存数据仍可访问。",
   "read budget exhausted": "读取预算已耗尽",
   "Refresh last 24 hours": "刷新最近 24 小时",
-  "Refresh last {hours} hours": "刷新最近 {hours} 小时",
   "Loading target configuration": "正在加载目标配置",
   "Loading workspace…": "正在加载工作区…",
   "Workspace / Overview": "工作区 / 总览",
@@ -361,26 +359,12 @@ export const chinese: Readonly<Record<string, string>> = {
   "other": "其他",
 };
 
-export function refreshActionLabel(mode: "demo" | "live", lookbackHours: number): {
-  readonly message: string;
-  readonly values?: Readonly<Record<string, number>>;
-} {
-  if (mode !== "live") return { message: "Sync now" };
-  if (lookbackHours === 24) return { message: "Refresh last 24 hours" };
-  return { message: "Refresh last {hours} hours", values: { hours: lookbackHours } };
+export function refreshActionLabel(mode: "demo" | "live"): string {
+  return mode === "live" ? "Refresh last 24 hours" : "Sync now";
 }
 
-export function refreshWindowCopy(lookbackHours: number): {
-  readonly message: string;
-  readonly values?: Readonly<Record<string, number>>;
-} {
-  if (lookbackHours === 24) {
-    return { message: "Browsing always reads the database. Signed-in refresh updates the recent 24-hour window; historical posts remain cached." };
-  }
-  return {
-    message: "Browsing always reads the database. Signed-in refresh updates the recent {hours}-hour window; historical posts remain cached.",
-    values: { hours: lookbackHours },
-  };
+export function refreshWindowCopy(): string {
+  return "Browsing always reads the database. Signed-in refresh updates the recent 24-hour window; historical posts remain cached.";
 }
 
 export function translate(language: Language, message: string, values: Readonly<Record<string, string | number>> = {}) {

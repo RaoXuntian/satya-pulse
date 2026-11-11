@@ -22,6 +22,11 @@ const hour = 3_600_000;
 const overlapMs = 1_800_000;
 const frozen = new Date(Date.parse(now) - 24 * hour).toISOString();
 const week = new Date(Date.parse(now) - 168 * hour).toISOString();
+const snowflakeEpochMs = 1288834974657n;
+function snowflakeAt(iso) {
+  return ((BigInt(Date.parse(iso)) - snowflakeEpochMs) << 22n).toString();
+}
+const recentHighWater = snowflakeAt("2026-11-10T12:00:00.000Z");
 
 function mentionsCheckpoint(queryStartTime = frozen) {
   return {
@@ -209,7 +214,7 @@ test("a longer lookback replaces a recovery_required window instead of reusing i
   assert.equal(planned.checkpoint.openWindow.recoveryGeneration, 0);
 });
 
-test("a finished mentions checkpoint stays incremental at completedThrough", () => {
+test("a finished high water already older than the lookback stays incremental", () => {
   const planned = planLiveCollectionWindow({
     checkpoint: {
       cursorKind: "snowflake", completedThrough: { kind: "snowflake", value: "9000" },
@@ -222,6 +227,77 @@ test("a finished mentions checkpoint stays incremental at completedThrough", () 
   assert.equal(planned.checkpoint.openWindow.pageToken, null);
   assert.equal(planned.checkpoint.openWindow.queryStartTime, week);
   assert.deepEqual(planned.checkpoint.openWindow.lowerBound, { kind: "snowflake", value: "9000" });
+});
+
+function finishedSnowflake(stream, highWater) {
+  return planLiveCollectionWindow({
+    checkpoint: {
+      cursorKind: "snowflake", completedThrough: { kind: "snowflake", value: highWater },
+      openWindow: null, status: "complete", reason: null, updatedAt: now,
+    },
+    stream, now, overlapMs, refreshFrom: week, windowId: `${stream}-backfill`,
+  });
+}
+
+test("7-day lookback rewinds a finished authored_timeline instead of keeping since_id", () => {
+  const planned = finishedSnowflake("authored_timeline", recentHighWater);
+  assert.notEqual(planned, "invalid_checkpoint");
+  assert.equal(planned.resumed, false);
+  assert.equal(planned.checkpoint.status, "in_progress");
+  assert.equal(planned.checkpoint.openWindow.windowId, "authored_timeline-backfill");
+  assert.equal(planned.checkpoint.openWindow.pageToken, null);
+  assert.equal(planned.checkpoint.openWindow.queryStartTime, week);
+  assert.deepEqual(planned.checkpoint.openWindow.lowerBound, { kind: "snowflake", value: null });
+  assert.equal(planned.checkpoint.completedThrough.value, recentHighWater);
+  assert.ok(Date.parse(planned.checkpoint.openWindow.queryStartTime) < Date.parse(frozen));
+});
+
+test("7-day lookback rewinds a finished mentions stream the same way", () => {
+  const planned = finishedSnowflake("mentions", recentHighWater);
+  assert.equal(planned.resumed, false);
+  assert.equal(planned.checkpoint.openWindow.windowId, "mentions-backfill");
+  assert.equal(planned.checkpoint.openWindow.pageToken, null);
+  assert.equal(planned.checkpoint.openWindow.queryStartTime, week);
+  assert.deepEqual(planned.checkpoint.openWindow.lowerBound, { kind: "snowflake", value: null });
+  assert.equal(planned.checkpoint.completedThrough.value, recentHighWater);
+});
+
+test("a finished authored_timeline with no high water still requests the longer start and omits since_id", () => {
+  const planned = finishedSnowflake("authored_timeline", null);
+  assert.equal(planned.checkpoint.openWindow.pageToken, null);
+  assert.equal(planned.checkpoint.openWindow.queryStartTime, week);
+  assert.deepEqual(planned.checkpoint.openWindow.lowerBound, { kind: "snowflake", value: null });
+  assert.equal(planned.checkpoint.completedThrough.value, null);
+});
+
+test("a 24-hour refresh of a finished timeline stays incremental at since_id", () => {
+  const planned = planLiveCollectionWindow({
+    checkpoint: {
+      cursorKind: "snowflake", completedThrough: { kind: "snowflake", value: recentHighWater },
+      openWindow: null, status: "complete", reason: null, updatedAt: now,
+    },
+    stream: "authored_timeline", now, overlapMs, refreshFrom: frozen, windowId: "day-next",
+  });
+  assert.equal(planned.checkpoint.openWindow.windowId, "day-next");
+  assert.equal(planned.checkpoint.openWindow.pageToken, null);
+  assert.equal(planned.checkpoint.openWindow.queryStartTime, frozen);
+  assert.deepEqual(planned.checkpoint.openWindow.lowerBound, { kind: "snowflake", value: recentHighWater });
+});
+
+test("7-day lookback rewinds a finished replies stream to the earlier time bound", () => {
+  const planned = planLiveCollectionWindow({
+    checkpoint: {
+      cursorKind: "time", completedThrough: { kind: "time", value: "2026-11-10T12:00:00.000Z" },
+      openWindow: null, status: "complete", reason: null, updatedAt: now,
+    },
+    stream: "replies:100", now, overlapMs, refreshFrom: week, windowId: "replies-backfill",
+  });
+  assert.equal(planned.resumed, false);
+  assert.equal(planned.checkpoint.openWindow.windowId, "replies-backfill");
+  assert.equal(planned.checkpoint.openWindow.pageToken, null);
+  assert.equal(planned.checkpoint.openWindow.queryStartTime, week);
+  assert.deepEqual(planned.checkpoint.openWindow.lowerBound, { kind: "time", value: week });
+  assert.equal(planned.checkpoint.completedThrough.value, "2026-11-10T12:00:00.000Z");
 });
 
 test("a new replies window does not start before refreshFrom", () => {

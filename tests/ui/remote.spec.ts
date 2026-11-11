@@ -114,7 +114,7 @@ test("remote Live requires X sign-in before exposing recent refresh and keeps ca
   } finally { await server.stop(); }
 });
 
-test("remote Live refresh label follows a non-24-hour collection lookback", async ({ page }) => {
+test("remote Live refresh stays the last 24 hours when collection lookback is longer", async ({ page }) => {
   const scope = {
     designRevision: "synthetic-ui", environmentId: "synthetic-ui", targetId: targets.data.targets[0].id,
     databaseIdentity: "synthetic-no-database", accountId: "synthetic-app", applicationVersion: "synthetic-ui",
@@ -147,13 +147,16 @@ test("remote Live refresh label follows a non-24-hour collection lookback", asyn
   });
   try {
     await page.goto(`${server.origin}/`);
-    await expect(page.getByText("Signed-in refresh updates the recent 168-hour window", { exact: false })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Refresh last 168 hours" })).toHaveCount(0);
+    await expect(page.getByText("Signed-in refresh updates the recent 24-hour window", { exact: false })).toBeVisible();
+    await expect(page.getByText("168-hour", { exact: false })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Refresh last 24 hours" })).toHaveCount(0);
     signedIn = true;
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(page.getByRole("button", { name: "Refresh last 168 hours", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Refresh last 24 hours", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Refresh last 168 hours" })).toHaveCount(0);
     await page.getByRole("button", { name: "切换到中文" }).click();
-    await expect(page.getByRole("button", { name: "刷新最近 168 小时", exact: true })).toBeVisible();
-    await expect(page.getByText("登录后刷新最近 168 小时窗口", { exact: false })).toBeVisible();
+    await expect(page.getByRole("button", { name: "刷新最近 24 小时", exact: true })).toBeVisible();
+    await expect(page.getByText("登录后刷新最近 24 小时窗口", { exact: false })).toBeVisible();
+    await expect(page.getByRole("button", { name: "刷新最近 168 小时" })).toHaveCount(0);
   } finally { await server.stop(); }
 });

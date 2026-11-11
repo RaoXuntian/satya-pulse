@@ -793,11 +793,11 @@ the existing port 443 service is not replaced.
 
 The follow-up X-login requirement adds an OAuth 2.0 PKCE session as a refresh-admission
 credential; it does not replace the operator's endpoint/policy/billing authorization.
-Anonymous GETs always read Postgres. New collection windows cover the configured
-collection lookback, 24 hours unless `collectionLookbackHours` says otherwise
-([live-activation.md](docs/live-activation.md)). In-progress pagination retains its
-original frozen time filter; a longer lookback opens a new window instead of reusing
-that token.
+Anonymous GETs always read Postgres. The dashboard refresh remains the last 24 hours.
+`collectionLookbackHours` is an operator setting for a temporary cold-start backfill, not
+a dashboard control ([live-activation.md](docs/live-activation.md)). In-progress pagination
+retains its frozen filter. A longer lookback opens a new window instead of reusing that
+token or a finished stream's `since_id`.
 A persistent shared post-read reservation budget and per-subject/global admission limits
 bound collective use. These are conservative accounting limits, not verified invoices.
 The Deleted-original retention/display proposal is unresolved; existing body-clearing
