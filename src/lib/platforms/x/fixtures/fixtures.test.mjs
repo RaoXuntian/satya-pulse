@@ -460,6 +460,105 @@ test("malformed payloads and an empty page do not invent posts", () => {
   assert.equal(opaqueTokenPage.nextToken, "invalid");
 });
 
+test("a 200 page that omits data when result_count is 0 is an empty success", () => {
+  const response = {
+    httpStatus: 200,
+    body: { meta: { result_count: 0 } },
+    retryAfterHeader: null,
+  };
+  for (const kind of ["snowflake", "time"]) {
+    assert.deepEqual(fixtures.mapCandidatePage(response, kind, fixtures.mappingNow), {
+      ok: true,
+      value: {
+        posts: [],
+        nextToken: null,
+        candidateBoundary: { kind, value: null },
+      },
+    });
+  }
+  for (const body of [
+    { meta: {} },
+    { meta: { result_count: 1 } },
+    { meta: { result_count: "0" } },
+    {},
+    { data: null, meta: { result_count: 0 } },
+    { meta: { result_count: 0 }, errors: [] },
+  ]) {
+    assertInvalid(fixtures.mapCandidatePage(
+      { httpStatus: 200, body, retryAfterHeader: null },
+      "snowflake",
+    ));
+  }
+  assertInvalid(fixtures.mapCandidateLookup(
+    { httpStatus: 200, body: { meta: { result_count: 0 } }, retryAfterHeader: null },
+    ["100"],
+  ));
+});
+
+test("edit_history_tweet_ids does not reject a page and is not stored", () => {
+  const authored = fixtures.timelinePage.body.data[0];
+  const response = {
+    httpStatus: 200,
+    body: {
+      data: [
+        {
+          ...authored,
+          created_at: "2026-01-01T00:00:10Z",
+          edit_history_tweet_ids: ["99", "100"],
+        },
+        {
+          id: "310",
+          text: "synthetic:mention:310",
+          author_id: "2",
+          lang: "en",
+          created_at: "2026-01-01T00:01:00.120Z",
+          conversation_id: "100",
+          public_metrics: { like_count: 1, retweet_count: 0, reply_count: 0, quote_count: 0 },
+          referenced_tweets: [{ type: "replied_to", id: "100" }],
+          edit_history_tweet_ids: ["310"],
+        },
+      ],
+      includes: {
+        users: [
+          { id: "1", username: "fixture_target", name: "Fixture Target" },
+          { id: "2", username: "fixture_other", name: "Fixture Other" },
+        ],
+      },
+      meta: { result_count: 2 },
+    },
+    retryAfterHeader: null,
+  };
+  const mapped = page(response, "snowflake");
+  assert.deepEqual(mapped.posts.map((post) => post.externalId), ["100", "310"]);
+  assert.equal(mapped.posts[0].text, authored.text);
+  assert.equal(mapped.posts[0].postedAt, "2026-01-01T00:00:10Z");
+  assert.equal(mapped.posts[0].authorHandle, "fixture_target");
+  assert.equal(mapped.posts[1].lang, "en");
+  assert.equal(mapped.posts[1].postedAt, "2026-01-01T00:01:00.120Z");
+  assert.deepEqual(mapped.posts[1].references, [{ type: "replied_to", externalId: "100" }]);
+  assert.equal(mapped.posts[1].metrics.likeCount, 1);
+  assert.equal(mapped.nextToken, null);
+  assert.equal(JSON.stringify(mapped).includes("edit_history"), false);
+  assert.equal("editHistoryTweetIds" in mapped.posts[0], false);
+  assertInvalid(fixtures.mapCandidatePage(responseWithItem({
+    ...authored,
+    edit_history_tweet_ids: ["100"],
+    source: "web",
+  }), "snowflake"));
+  assertInvalid(fixtures.mapCandidatePage(responseWithItem({
+    id: "100",
+    edit_history_tweet_ids: ["100"],
+  }), "snowflake"));
+  const lookup = fixtures.mapCandidateLookup(responseWithItem({
+    ...authored,
+    edit_history_tweet_ids: ["100"],
+  }, fixtures.timelinePage.body.includes), ["100"]);
+  assert.equal(lookup.ok, true);
+  assert.equal(lookup.value.posts[0].externalId, "100");
+  assert.equal(lookup.value.posts[0].text, authored.text);
+  assert.equal(JSON.stringify(lookup.value).includes("edit_history"), false);
+});
+
 test("one global edge can carry two target scopes", () => {
   const edgeKey = `${fixtures.sharedReplyEdge.type}:${fixtures.sharedReplyEdge.fromExternalId}:${fixtures.sharedReplyEdge.toExternalId}`;
   const scopeKeys = fixtures.sharedReplyScopes.map(
