@@ -6,17 +6,19 @@ import { Check, ChevronDown, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { errorDescription } from "./api";
+import { refreshActionLabel } from "./messages";
 import { useDashboard } from "./shell";
 
 export function SyncControl() {
   const { t, label: localizeLabel } = useLanguage();
-  const { target, runtimeError, sync, mode } = useDashboard();
+  const { target, runtimeError, sync, mode, collectionLookbackHours } = useDashboard();
   const { pending, result, error, jobId, setJobId, expanded, setExpanded, run } = sync;
+  const action = refreshActionLabel(mode, collectionLookbackHours);
   return (
     <div className="relative">
       <div className="flex">
         <Button className="rounded-r-none" onClick={() => run()} disabled={pending || !target || !!runtimeError}>
-          <RefreshCw className={pending ? "motion-safe:animate-spin" : ""} />{pending ? t("Syncing…") : t(mode === "live" ? "Refresh last 24 hours" : "Sync now")}
+          <RefreshCw className={pending ? "motion-safe:animate-spin" : ""} />{pending ? t("Syncing…") : t(action.message, action.values)}
         </Button>
         <Button className="rounded-l-none border-l border-teal-600 px-2" aria-label={t("Sync status and recovery")} aria-expanded={expanded} aria-controls="sync-status" onClick={() => setExpanded(!expanded)}><ChevronDown /></Button>
       </div>

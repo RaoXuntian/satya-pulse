@@ -33,6 +33,7 @@
   "transactionTimeoutMs": 1500,
   "retentionDays": null,
   "initialReplyFrom": "replace-with-an-authorized-UTC-start-time",
+  "collectionLookbackHours": 24,
   "config": {
     "mode": "live",
     "maxReplyDepth": 3,

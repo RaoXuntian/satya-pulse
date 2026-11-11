@@ -113,3 +113,47 @@ test("remote Live requires X sign-in before exposing recent refresh and keeps ca
     expect(syncRequests).toBe(1);
   } finally { await server.stop(); }
 });
+
+test("remote Live refresh label follows a non-24-hour collection lookback", async ({ page }) => {
+  const scope = {
+    designRevision: "synthetic-ui", environmentId: "synthetic-ui", targetId: targets.data.targets[0].id,
+    databaseIdentity: "synthetic-no-database", accountId: "synthetic-app", applicationVersion: "synthetic-ui",
+    acceptedRunId: null, dataSnapshotId: null,
+  };
+  const settings = {
+    scope, operator: "synthetic-ui", config: { ...createDemoSyncConfig(), mode: "live" },
+    credits: { id: "synthetic-ui-grant", totalUnits: 1600, dailyUnits: 200 },
+    http: { taskId: "synthetic-ui", operator: "synthetic-ui", kind: "sync", endpoints: ["/2/users/:id/tweets"],
+      fields: ["id"], requestTypes: ["GET"], maxRequests: 10 },
+    publicReadApproved: true, publicReadReference: "synthetic-ui-only",
+    hostRequestLimitMs: 30000, transactionTimeoutMs: 50, retentionDays: 2,
+    initialReplyFrom: new Date(Date.now() - 8 * 86400_000).toISOString(),
+    collectionLookbackHours: 168,
+    evidence: ["read_approval", "database_identity", "content_policy"].map(permission => ({
+      ...scope, permission, approved: true, revoked: false, approver: "synthetic-ui-only",
+      approvedAt: new Date(Date.now() - 60000).toISOString(), expiresAt: null,
+      reviewCondition: "synthetic UI only", references: ["synthetic-ui-only"],
+    })),
+  };
+  let signedIn = false;
+  await page.route("**/api/**", async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/auth/session") return route.fulfill({ json: { enabled: true, signedIn } });
+    const payload = url.pathname === "/api/targets" ? targets : overview;
+    return route.fulfill({ json: { ...payload, mode: "live", usedSampleData: false } });
+  });
+  const server = await startRemote("live", {
+    DATABASE_URL: "synthetic-unused-database", SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(settings),
+  });
+  try {
+    await page.goto(`${server.origin}/`);
+    await expect(page.getByText("Signed-in refresh updates the recent 168-hour window", { exact: false })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Refresh last 168 hours" })).toHaveCount(0);
+    signedIn = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByRole("button", { name: "Refresh last 168 hours", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "切换到中文" }).click();
+    await expect(page.getByRole("button", { name: "刷新最近 168 小时", exact: true })).toBeVisible();
+    await expect(page.getByText("登录后刷新最近 168 小时窗口", { exact: false })).toBeVisible();
+  } finally { await server.stop(); }
+});

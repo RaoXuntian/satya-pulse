@@ -18,7 +18,7 @@ export type Runtime =
 
 export type RuntimeStatusDto =
   (ModeReadSuccessDto<readonly NormalizedPost[]> | (FailureDto & { readonly data: readonly never[] })) &
-  { readonly readOnly?: boolean };
+  { readonly readOnly?: boolean; readonly collectionLookbackHours?: number };
 
 export function composeRuntime(
   environment: RuntimeEnvironment = process.env,
@@ -53,7 +53,8 @@ export function getRuntimeStatus(
       const settings = readLiveSettings(environment);
       assertLiveRead(settings, environment, settings.scope.databaseIdentity!);
       // Configuration-only metadata. Product reads independently verify the actual database identity.
-      return { mode: "live", usedSampleData: false, readOnly: true, data: [], coverage: {
+      return { mode: "live", usedSampleData: false, readOnly: true,
+        collectionLookbackHours: settings.collectionLookbackHours, data: [], coverage: {
         streams: [], pendingAncestorCount: 0, beyondDepthCount: 0, unvisitedRootCount: 0,
         openAncestorLookupCount: 0, analysisBacklogCount: 0, oldestAnalysisBacklogAt: null,
       } };
