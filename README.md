@@ -12,11 +12,11 @@ See [Ubuntu VM deployment](docs/vm-deployment.md) and [Live activation](docs/liv
 The selected setup uses the owner's existing Ubuntu 24.04 x86_64 VM and local PostgreSQL 16.
 An independent HTTPS endpoint on port 8443 leaves the existing port 443 application untouched.
 The deployment package supplies Node 22 without replacing the server's existing NVM installation.
-The remote profile supports anonymous reads, a separate admin-token-protected sync,
+The remote profile supports anonymous reads, password-only admin sessions,
 official X HTTP transport with durable authorization/credit caps, and persistent Postgres
 storage using the existing recovery/identity/analysis contracts. Anonymous visitors read
-cached data; X OAuth login permits rate-limited recent-24-hour refresh under the shared app
-budget. Private admin authorization remains available for initial import. There is no
+cached data; only `/admin` can start recent-24-hour sync or resumable 3/5/7-day cold starts.
+Public pages have no collection controls. There is no
 fixture fallback for Live failures. Deleted-original archival/display is not enabled.
 
 `npm start` still means **localhost Demo**. Use `npm run start:remote` only with
@@ -76,9 +76,8 @@ curl 'http://127.0.0.1:3000/api/targets?mode=demo'
 curl 'http://127.0.0.1:3000/api/overview?mode=demo&targetId=11111111-1111-4111-8111-111111111111'
 curl 'http://127.0.0.1:3000/api/posts?mode=demo&targetId=11111111-1111-4111-8111-111111111111&pageSize=20'
 curl 'http://127.0.0.1:3000/api/posts/100?mode=demo&targetId=11111111-1111-4111-8111-111111111111'
-curl -X POST 'http://127.0.0.1:3000/api/sync' \
-  -H 'Origin: http://127.0.0.1:3000' -H 'Content-Type: application/json' \
-  --data '{"mode":"demo","targetId":"11111111-1111-4111-8111-111111111111"}'
+# Log in at /admin/login before using /admin collection controls.
+# Unauthenticated POST /api/sync returns 401, including in Demo.
 # Read returned data.jobId; GET never restarts it:
 # /api/sync/<jobId>?mode=demo&targetId=11111111-1111-4111-8111-111111111111
 ```

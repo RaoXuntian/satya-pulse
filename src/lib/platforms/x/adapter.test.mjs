@@ -264,7 +264,10 @@ test("scripted pagination uses frozen lower bound and opaque token, keeps source
   assert.equal(value(results[1]).nextToken, "synthetic-page-2");
   assert.deepEqual(value(results[1]).posts.map((post) => post.externalId), ["100"]);
   assert.deepEqual(value(results[1]).candidateBoundary, { kind: "snowflake", value: "110" });
-  assert.deepEqual(value(results[2]), { posts: [], nextToken: null, candidateBoundary: { kind: "snowflake", value: null } });
+  assert.deepEqual(value(results[2]), {
+    posts: [], authors: [], returnedPostIds: [], resultCount: 0, oldestPostAt: null,
+    nextToken: null, candidateBoundary: { kind: "snowflake", value: null },
+  });
   assert.equal(script.calls[1].query.since_id, "10");
   assert.equal(script.calls[2].query.since_id, "10");
   assert.equal(script.calls[2].query.pagination_token, "synthetic-page-2");
@@ -988,4 +991,120 @@ test("fixture scripts detect mismatch/exhaustion and do not silently supply empt
   const exhausted = scripted([]);
   error(await exhausted.adapter.fetchPage(page(), context(exhausted.clock)), "transport_error", null);
   assert.throws(() => exhausted.script.assertDone(), /fixture_script/);
+});
+
+test("ST21 every stream accepts 100 items and follows eleven opaque-token pages", async () => {
+  for (const stream of ["authored_timeline", "replies:100", "mentions", "mentions_search", "quotes:100"]) {
+    const clock = new Clock();
+    const search = stream === "mentions_search" || stream.startsWith("replies:");
+    const root = stream.includes(":") ? "100" : null;
+    let calls = 0;
+    const adapter = createXAdapter({
+      mode: "demo", clock, endpointRequestCapMs: 100, rootRelations: () => ["authored"],
+      transport: { kind: "fixture", async send(request) {
+        assert.equal(request.method, "GET");
+        assert.equal(request.query.max_results, "100");
+        assert.equal(request.query.expansions, "author_id");
+        assert.equal(request.query["user.fields"], "id,username,name");
+        assert.equal(request.query[search ? "next_token" : "pagination_token"],
+          calls === 0 ? undefined : `fake-page-${calls}`);
+        if (stream === "mentions_search") assert.equal(request.query.query, "@satyanadella -is:retweet");
+        if (stream.startsWith("replies:")) assert.equal(request.query.query, "conversation_id:100 is:reply -is:retweet");
+        if (stream.startsWith("quotes:")) assert.equal(request.query.start_time, undefined);
+        const base = calls++ * 100;
+        return {
+          httpStatus: 200, retryAfterHeader: null,
+          readBody: async () => ({
+            data: Array.from({ length: 100 }, (_, i) => ({
+              id: String(1000 + base + i), author_id: "2", text: "Synthetic ST21 post",
+              created_at: f.mappingNow, conversation_id: "100",
+            })),
+            includes: { users: [{ id: "2", username: "fake_author", name: "Synthetic author" }] },
+            meta: { result_count: 100, ...(calls < 11 ? { next_token: `fake-page-${calls}` } : {}) },
+          }),
+        };
+      } },
+    });
+    let token = null, stored = 0, reported = 0;
+    do {
+      const result = value(await adapter.fetchPage(page({
+        stream, rootExternalId: root, conversationId: root, targetHandle: "satyanadella",
+        lowerBound: { kind: search ? "time" : "snowflake", value: null },
+        startTime: new Date(clock.now() - 86400_000).toISOString(),
+        requestedPageSize: 100, pageToken: token,
+      }), context(clock)));
+      stored += result.posts.length;
+      reported += result.resultCount;
+      assert.equal(result.authors[0].externalId, "2");
+      assert.equal(result.returnedPostIds.length, 100);
+      token = result.nextToken;
+    } while (token);
+    assert.equal(calls, 11);
+    assert.equal(stored, 1100);
+    assert.equal(reported, 1100);
+  }
+});
+
+test("ST21 quote page exposes an older-window stop while retaining raw billing resources", async () => {
+  const fixture = scripted([step(okResponse({
+    data: [
+      { id: "200", author_id: "2", text: "Synthetic new quote", created_at: f.mappingNow },
+      { id: "100", author_id: "3", text: "Synthetic old quote", created_at: "2025-12-20T00:00:00.000Z" },
+    ],
+    includes: { users: [{ id: "2", username: "fake_new" }, { id: "3", username: "fake_old" }] },
+    meta: { result_count: 2, next_token: "fake-more-old" },
+  }), "/2/tweets/100/quote_tweets")], { rootRelations: () => ["authored"] });
+  const result = value(await fixture.adapter.fetchPage(page({
+    stream: "quotes:100", rootExternalId: "100", startTime: "2025-12-29T00:00:00.000Z",
+  }), context(fixture.clock)));
+  assert.deepEqual(result.posts.map(post => post.externalId), ["200"]);
+  assert.equal(result.outsideWindow, true);
+  assert.equal(result.resultCount, 2);
+  assert.deepEqual(result.returnedPostIds, ["200", "100"]);
+  assert.equal(result.authors.length, 2);
+  fixture.script.assertDone();
+});
+
+test("ST21 credits exhaustion is distinct from ordinary transient rate limiting", async () => {
+  for (const [status, body, expected] of [
+    [402, { title: "Payment Required" }, "x_credits_exhausted"],
+    [429, { type: "https://api.x.com/2/problems/usage-capped", title: "UsageCapExceeded" }, "x_credits_exhausted"],
+    [429, { title: "Too Many Requests" }, "rate_limited"],
+  ]) {
+    const fixture = scripted([step({ httpStatus: status, body, retryAfterHeader: null })]);
+    error(await fixture.adapter.fetchPage(page(), context(fixture.clock)), expected, status);
+    fixture.script.assertDone();
+  }
+});
+
+test("ST21 mention queries reject handle injection without an HTTP request", async () => {
+  const fixture = scripted([]);
+  for (const targetHandle of [undefined, "satya OR from:other", "satya?x", "satya\nother"]) {
+    error(await fixture.adapter.fetchPage(page({
+      stream: "mentions_search", targetHandle, lowerBound: { kind: "time", value: null },
+    }), context(fixture.clock)), "invalid_payload");
+  }
+  fixture.script.assertDone();
+});
+
+test("ST21 fixed cold-start search keeps its exact start across the safety margin and refuses an expired window", async () => {
+  const clock = new Clock();
+  const startTime = new Date(clock.now() - 7 * 86400_000 + 300_000).toISOString();
+  clock.elapse(5000);
+  const fixture = scripted([
+    step(okResponse({ data: [], meta: { result_count: 0, next_token: "fake-fixed-token" } }),
+      "/2/tweets/search/recent", { start_time: startTime }),
+    step(okResponse({ data: [], meta: { result_count: 0 } }),
+      "/2/tweets/search/recent", { start_time: startTime, next_token: "fake-fixed-token" }),
+  ], { clock });
+  const request = page({
+    stream: "mentions_search", targetHandle: "satyanadella", startTime, fixedWindow: true,
+    lowerBound: { kind: "time", value: null },
+  });
+  const first = value(await fixture.adapter.fetchPage(request, context(clock)));
+  clock.elapse(5000);
+  value(await fixture.adapter.fetchPage({ ...request, pageToken: first.nextToken }, context(clock)));
+  clock.elapse(300_000);
+  error(await fixture.adapter.fetchPage(request, context(clock)), "outside_7d_window");
+  fixture.script.assertDone();
 });

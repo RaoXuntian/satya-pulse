@@ -6,6 +6,7 @@ import type { RuntimeEnvironment } from "../runtime/environment";
 import { createLivePool, databaseIdentity, liveRead, readLiveSnapshot } from "./database";
 import { assertLiveRead, readLiveSettings, type LiveSettings } from "./config";
 import { runLiveSync } from "./runner";
+import { startColdStart, resumeColdStart, runColdStartBatch, readColdStartJob } from "./cold-start";
 import type { SqlPool } from "../db/repositories";
 
 export function createLiveApplication(pool: SqlPool, settings: LiveSettings, environment: RuntimeEnvironment) {
@@ -47,6 +48,10 @@ export function createLiveApplication(pool: SqlPool, settings: LiveSettings, env
     runSync: (id = targetId, input: { signal?: AbortSignal } = {}) => id === targetId
       ? runLiveSync(pool, settings, environment, input.signal)
       : Promise.resolve({ kind: "rejected" as const, code: "invalid_input" as const }),
+    startColdStart: (windowDays: number) => startColdStart(pool, settings, environment, windowDays),
+    resumeColdStart: (id: string) => resumeColdStart(pool, settings, environment, id),
+    runColdStartBatch: (id: string) => runColdStartBatch(pool, settings, environment, id),
+    readColdStartJob: (id?: string) => readColdStartJob(pool, settings, id),
   });
 }
 

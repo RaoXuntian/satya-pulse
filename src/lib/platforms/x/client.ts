@@ -180,7 +180,7 @@ export function createBoundedClient(options: {
           // Error bodies are read so type/title can be sanitized; a bad body cannot replace the status.
           let body: unknown = null;
           const keepStatus = httpStatus !== 200 && httpStatus !== 400;
-          if (httpStatus === 200 || httpStatus === 400 || httpStatus === 401 || httpStatus === 403 ||
+          if (httpStatus === 200 || httpStatus === 400 || httpStatus === 401 || httpStatus === 402 || httpStatus === 403 ||
               httpStatus === 404 || httpStatus === 429 || httpStatus >= 500) {
             readingBody = true;
             try {

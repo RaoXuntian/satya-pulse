@@ -11,6 +11,12 @@
   },
   "operator": "replace-with-the-authorizing-operator",
   "credits": { "id": "replace-with-a-stable-credit-grant-id", "totalUnits": 1600, "dailyUnits": 200 },
+  "coldStart": {
+    "budgetUsd": 9.44,
+    "maxPagesPerStream": 20,
+    "maxRequestsPerBatch": 60,
+    "maxBatchRuntimeMs": 25000
+  },
   "http": {
     "taskId": "replace-with-a-dated-bounded-sync-authorization",
     "kind": "sync",
@@ -25,7 +31,7 @@
     ],
     "fields": ["id", "username", "name", "text", "author_id", "lang", "created_at", "conversation_id", "referenced_tweets", "public_metrics", "withheld"],
     "requestTypes": ["GET"],
-    "maxRequests": 30
+    "maxRequests": 150
   },
   "publicReadApproved": false,
   "publicReadReference": "replace-with-public-display-and-read-approval-reference",

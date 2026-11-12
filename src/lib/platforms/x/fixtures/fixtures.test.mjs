@@ -478,6 +478,10 @@ test("a 200 page that omits data when result_count is 0 is an empty success", ()
       ok: true,
       value: {
         posts: [],
+        authors: [],
+        returnedPostIds: [],
+        resultCount: 0,
+        oldestPostAt: null,
         nextToken: null,
         candidateBoundary: { kind, value: null },
       },

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { chinese, languageCookie, parseLanguage, translate } from "../../src/components/dashboard/messages";
 import { detail, emptyOverview, feed, observation, overview, rootId, sync, targetId, targets } from "./fixtures";
+import { syntheticAdminCookie } from "../http/admin-fixture.mjs";
 
 async function mockApi(page: Page) {
   await page.route("**/api/**", async route => {
@@ -35,8 +36,6 @@ test("one-click switching preserves filters, source text, URL and recovery state
   await page.goto(`/feed?targetId=${targetId}&filter=unknown_identity&cursor=synthetic-next-cursor`);
   await expect(page.getByRole("article").first()).toBeVisible();
   await page.getByLabel("Search observations").fill("unsaved query");
-  await page.getByRole("button", { name: "Sync status and recovery" }).click();
-  await page.getByLabel("Persisted job ID").fill("synthetic-existing-job");
   const url = page.url();
   const requests: string[] = [];
   page.on("request", request => { if (new URL(request.url()).pathname.startsWith("/api/")) requests.push(request.method()); });
@@ -45,15 +44,13 @@ test("one-click switching preserves filters, source text, URL and recovery state
   await expect(page.getByRole("heading", { name: "追踪讨论信号。" })).toBeVisible();
   await expect(page.getByLabel("搜索观察数据")).toHaveValue("unsaved query");
   await expect(page.getByRole("combobox", { name: "显示", exact: true })).toHaveValue("unknown_identity");
-  await expect(page.getByLabel("已保存的任务 ID")).toHaveValue("synthetic-existing-job");
-  await expect(page.getByRole("heading", { name: "手动有界同步" })).toBeVisible();
   await expect(page.getByRole("article", { name: `观察数据 ${rootId}`, exact: true })).toContainText(observation().text!);
   expect(page.url()).toBe(url);
   expect(requests).toEqual([]);
   await page.getByRole("button", { name: "Switch to English" }).click();
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await expect(page.getByRole("heading", { name: "Follow the signal." })).toBeVisible();
-  await expect(page.getByLabel("Persisted job ID")).toHaveValue("synthetic-existing-job");
+  await expect(page.getByRole("button", { name: "Sync now" })).toHaveCount(0);
   expect(requests).toEqual([]);
 });
 
@@ -116,7 +113,9 @@ test("language changes during pending sync do not restart it or lose its result"
     await pending;
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(sync) });
   });
-  await page.goto("/");
+  const [name, value] = syntheticAdminCookie().split("=");
+  await page.context().addCookies([{ name, value, url: "http://127.0.0.1:3176" }]);
+  await page.goto("/admin");
   await page.getByRole("button", { name: "Sync now", exact: true }).click();
   await expect(page.getByRole("button", { name: "Syncing…" })).toBeDisabled();
   await page.getByRole("button", { name: "切换到中文" }).click();

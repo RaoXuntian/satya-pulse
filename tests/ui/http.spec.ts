@@ -1,5 +1,6 @@
 import { expect, test } from "../acceptance/browser/fixtures";
 import type { ModeReadSuccessDto, SyncJobData } from "../../src/lib/contracts";
+import { syntheticAdminCookie } from "../http/admin-fixture.mjs";
 
 for (const [view, endpoint] of [["/", "/api/overview"], ["/feed", "/api/posts"]]) {
   test(`200-character search boundary is shared by form and API on ${view}`, async ({ page }) => {
@@ -40,7 +41,9 @@ test("real Demo routes drive all four pages and manual persisted sync", async ({
   await page.goto(`${origin}/targets`);
   await expect(page.getByText("Satya Nadella — SYNTHETIC DEMO", { exact: true })).toBeVisible();
   expect(requests).toEqual([]);
-  await page.goto(`${origin}/`);
+  const [name, value] = syntheticAdminCookie().split("=");
+  await page.context().addCookies([{ name, value, url: origin }]);
+  await page.goto(`${origin}/admin`);
   const submitted = page.waitForResponse((response) =>
     response.request().method() === "POST" && new URL(response.url()).pathname === "/api/sync");
   await page.getByRole("button", { name: "Sync now", exact: true }).click();

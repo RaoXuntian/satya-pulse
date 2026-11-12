@@ -98,12 +98,12 @@ export function buildPagePlan(input: {
     });
   }
   const root = input.rootExternalId === null ? null : ancestry.get(input.rootExternalId);
-  if (stream !== "authored_timeline" && stream !== "mentions" && !root) throw new Error("invalid_input");
+  if (stream !== "authored_timeline" && stream !== "mentions" && stream !== "mentions_search" && !root) throw new Error("invalid_input");
   if (root && !snapshot.links.some((link) => link.targetId === target.id &&
       link.postExternalId === root.externalId && link.relations.length > 0)) throw new Error("invalid_input");
   for (const candidate of page.posts) {
     if (isPureRepost(candidate)) continue;
-    if (stream === "authored_timeline" || stream === "mentions") {
+    if (stream === "authored_timeline" || stream === "mentions" || stream === "mentions_search") {
       const discovered = classifyDiscoveryPost(ancestry.get(candidate.externalId)!, target, stream);
       if (discovered.reason) throw new Error(discovered.reason);
       if (!discovered.relations.length) continue;
@@ -111,7 +111,7 @@ export function buildPagePlan(input: {
       targetLinks.push({
         postExternalId: candidate.externalId, targetId: target.id,
         relations: discovered.relations as ["authored" | "mention", ...("authored" | "mention")[]],
-        discoveredVia: stream === "mentions" ? "mentions" : "timeline",
+        discoveredVia: stream === "mentions_search" ? "search" : stream === "mentions" ? "mentions" : "timeline",
       });
       rootEnrollments.push({ targetId: target.id, rootExternalId: candidate.externalId });
     } else if (stream.startsWith("quotes:")) {

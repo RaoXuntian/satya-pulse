@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomUUID, scryptSync } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -22,11 +22,17 @@ const { createHttpHandlers } = load("http/handlers");
 const { createApplicationProvider, getApplication } = load("http/application");
 const { createDemoApplication } = load("runtime/application");
 const { utcDate } = load("http/validation");
+const { adminCookie, createAdminSession } = load("http/admin-auth");
 const targetId = "11111111-1111-4111-8111-111111111111";
-const environment = { SATYA_PULSE_LOCAL_ISOLATION: "loopback-no-proxy-v1" };
+const salt = Buffer.alloc(16, 1);
+const passwordHash = `scrypt$32768$8$1$${salt.toString("hex")}$${scryptSync("synthetic-admin-password", salt, 32, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }).toString("hex")}`;
+const environment = { SATYA_PULSE_LOCAL_ISOLATION: "loopback-no-proxy-v1",
+  SATYA_PULSE_ADMIN_PASSWORD_HASH: passwordHash, SATYA_PULSE_AUTH_SECRET: "synthetic-only-signing-key".repeat(2) };
+const cookie = `${adminCookie}=${createAdminSession(environment)}`;
 const scope = `mode=demo&targetId=${targetId}`;
 const origin = "http://127.0.0.1:3000";
-const request = (query = scope, options = {}) => new Request(`${origin}/api/test${query ? `?${query}` : ""}`, options);
+const request = (query = scope, options = {}) => new Request(`${origin}/api/test${query ? `?${query}` : ""}`,
+  { ...options, headers: { cookie, ...options.headers } });
 const post = (body = { mode: "demo", targetId }, options = {}) => request("", {
   method: "POST", headers: { origin, "content-type": "application/json", ...options.headers },
   body: typeof body === "string" ? body : JSON.stringify(body), ...options,
@@ -165,7 +171,7 @@ test("local guard requires launcher attestation, exact origin, and rejects spoof
       await body(await handlers({ application })[name](req, name === "detail" ? "100" : randomUUID()), 403);
     }
     const req = name === "sync" ? post() : request(name === "targets" ? "mode=demo" : scope);
-    await body(await handlers({ application, environment: {} })[name](req, "100"), 403);
+    await body(await handlers({ application, environment: {} })[name](req, "100"), name === "sync" ? 401 : 403);
   }
   await body(await handlers({ application }).sync(post(undefined, { headers: { "content-type": "application/json" } })), 403);
   assert.equal(accesses, 0);
@@ -231,7 +237,7 @@ test("POST body is exact bounded JSON, including streamed bytes, duplicate keys 
     { "content-type": "application/json", "content-encoding": "gzip" },
   ]) await body(await h.sync(post(undefined, { headers: { origin, ...headers } })), 400);
   const streamed = new Request(`${origin}/api/sync`, {
-    method: "POST", headers: { origin, "content-type": "application/json", "content-length": "1" },
+    method: "POST", headers: { cookie, origin, "content-type": "application/json", "content-length": "1" },
     body: new ReadableStream({ start(c) { c.enqueue(new Uint8Array(1025)); c.close(); } }), duplex: "half",
   });
   await body(await h.sync(streamed), 400);

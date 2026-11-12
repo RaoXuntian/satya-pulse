@@ -30,8 +30,34 @@ export interface LiveSettings {
   readonly transactionTimeoutMs: number;
   readonly credits: ReadCredits;
   readonly login?: HttpAuthorization;
+  readonly coldStart?: ColdStartSettings;
 }
 
+export interface ColdStartSettings {
+  readonly budgetUsd: number;
+  readonly maxPagesPerStream: number;
+  readonly maxRequestsPerBatch: number;
+  readonly maxBatchRuntimeMs: number;
+}
+export const DEFAULT_COLD_START_SETTINGS: ColdStartSettings = Object.freeze({
+  budgetUsd: 9.44, maxPagesPerStream: 20, maxRequestsPerBatch: 60, maxBatchRuntimeMs: 25_000,
+});
+export function coldStartSettings(value: unknown): ColdStartSettings {
+  if (value === undefined) return DEFAULT_COLD_START_SETTINGS;
+  if (!record(value) || Object.keys(value).some(key => !Object.hasOwn(DEFAULT_COLD_START_SETTINGS, key))) {
+    throw new LiveConfigurationError("invalid_config");
+  }
+  const result = { ...DEFAULT_COLD_START_SETTINGS, ...value };
+  if (typeof result.budgetUsd !== "number" || !Number.isFinite(result.budgetUsd) ||
+      result.budgetUsd < 0.01 || result.budgetUsd > 1000 ||
+      Math.abs(result.budgetUsd * 100 - Math.round(result.budgetUsd * 100)) > 1e-8 ||
+      !positive(result.maxPagesPerStream) || result.maxPagesPerStream > 100 ||
+      !positive(result.maxRequestsPerBatch) || result.maxRequestsPerBatch > 60 ||
+      !positive(result.maxBatchRuntimeMs) || result.maxBatchRuntimeMs < 3000 || result.maxBatchRuntimeMs > 25_000) {
+    throw new LiveConfigurationError("invalid_config");
+  }
+  return Object.freeze(result);
+}
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const nonempty = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
@@ -101,6 +127,11 @@ export function readLiveSettings(environment: RuntimeEnvironment = process.env):
       throw new LiveConfigurationError("invalid_config");
     }
     const config = createValidatedConfigSnapshot(input.config);
+    const coldStart = coldStartSettings(input.coldStart);
+    createValidatedConfigSnapshot({
+      ...config, maxRuntimeMs: Math.min(config.maxRuntimeMs, coldStart.maxBatchRuntimeMs),
+      maxHttpAttempts: coldStart.maxRequestsPerBatch, requestedPageSize: 100,
+    });
     let deployedVersion = environment.SATYA_PULSE_APPLICATION_VERSION ?? environment.RENDER_GIT_COMMIT;
     const manifest = resolve("release.json");
     if (existsSync(manifest)) {
@@ -129,6 +160,7 @@ export function readLiveSettings(environment: RuntimeEnvironment = process.env):
       initialReplyFrom: input.initialReplyFrom, collectionLookbackHours: lookbackHours,
       transactionTimeoutMs: input.transactionTimeoutMs,
       credits: { id: input.credits.id, totalUnits: input.credits.totalUnits, dailyUnits: input.credits.dailyUnits },
+      coldStart,
       ...(input.login && http(input.login) ? { login: input.login } : {}),
     });
   } catch (error) {

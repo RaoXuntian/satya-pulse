@@ -21,14 +21,14 @@ these facts. Do not remove the gates or relabel synthetic data to obtain a succe
    proxy, database, firewall or existing port 443 service.
 2. Edit `/etc/satya-pulse/app.env` privately on the VM. Put the application Bearer Token in
    `X_BEARER_TOKEN`, never in chat, git, a URL, or a client-side `NEXT_PUBLIC_*` variable.
-3. The installer generates separate `SATYA_PULSE_ADMIN_TOKEN` and `SATYA_PULSE_AUTH_SECRET`
-   values. Keep them server-only; neither is sent to dashboard visitors.
+3. Configure `SATYA_PULSE_ADMIN_PASSWORD_HASH` and `SATYA_PULSE_AUTH_SECRET` privately.
+   The password hash and session-signing key remain server-only. See the admin setup below.
 4. Initially leave `SATYA_PULSE_X_SEND_ENABLED=false` and
    `/etc/satya-pulse/live-settings.json` empty. The page shows **Live unavailable**, not
    sample data. That is an intentional bootstrap state, not an actual-data acceptance result.
 
 The pre-deploy migration command connects only to the configured database, applies checksum-tracked
-migrations 001-006, and logs a **non-secret database identity** (`database-name:installation-uuid`).
+migrations 001 onward, and logs a **non-secret database identity** (`database-name:installation-uuid`).
 Use that exact identity for the activation scope. There is no fixture seed in this path.
 Existing databases must be reviewed before running migrations; do not point this deployment at
 another application's database.
@@ -60,19 +60,16 @@ Fill:
   starting values, not platform measurements.
 - Whether public display/read is approved and its evidence reference.
 - A dated HTTP authorization task with endpoint/field scope and an overall `maxRequests`.
-  The example allows at most 12 HTTP attempts per run and 30 across the immutable authorized
+  The example allows at most 60 HTTP attempts per cold-start run and 150 across the immutable authorized
   task. Every real attempt, including failures/retries, debits the durable database ledger.
   Changing only a running process or repeatedly clicking cannot reset it. New authorization
   is an explicit operator action, not an automatic recovery behavior.
 - A stable `credits.id` for the shared grant. Do not rotate this ID to bypass the budget.
-  The example reserves at most 1,600 post-read units in total and 200 per UTC day. Using an
-  operator-provided estimate of $0.005/post, these are $8 and $1 respectively, not verified
-  invoices or a promise about current X pricing. The runtime hard-caps configuration at 2,000
-  units; changing config cannot raise a previously initialized grant's stored limits.
-  Every page reserves its requested maximum, including duplicate reads and failed attempts;
-  lookups reserve their ID count. No unverified billing refund is assumed. Account-resolution
-  and login identity reads reserve an additional unit conservatively, but their actual prices
-  may differ. Set X's own billing controls too: this estimate is not a provider-enforced dollar cap.
+  Legacy `credits.totalUnits` / `credits.dailyUnits` apply only to incremental sync, not
+  cold start. Cold start settles actual returned resources in a durable dollar ledger:
+  $0.005 per post and $0.010 per author, deduplicated by resource and UTC day. Its default
+  cap is $9.44. These are owner-provided estimates, not verified invoices or a promise
+  about current X pricing. Set X's own billing controls too.
 
 ### Evidence records
 
@@ -117,86 +114,98 @@ set `SATYA_PULSE_X_SEND_ENABLED=true` and restart the web service. The installer
 `SATYA_PULSE_PUBLIC_ORIGIN` to the exact HTTPS IP-and-port origin. It has no path,
 credentials or query.
 
-Run **once** from the VM's administrator terminal:
+Open `/admin/login`, sign in with the single administrator password, then open `/admin`.
+Choose **同步最近 24 小时**, or **冷启动采集** with **3 天 / 5 天 / 最近 7 天（接口上限）**.
+Review the fixed UTC range, estimated cost and cap before confirming. Do not repeatedly
+retry a timeout without checking persisted progress first.
 
-```sh
-sudo systemctl start satya-pulse-sync.service
-sudo journalctl -u satya-pulse-sync.service -n 40 --no-pager
-```
-
-The script reads secrets from the service environment, calls the protected POST, and prints
-only job/stream metadata. It does not print body text, tokens, or database URLs. The service
-allows at most one sync admission per minute, in addition to the database lease and authorized
-request cap. Do not repeatedly retry a timeout without checking the persisted job first.
-
-- Anonymous visitors get database-only pages/API responses. X-authenticated visitors may request
-  recent refresh through a server-verified session; the private admin token remains available
-  only for initial import and maintenance.
-- POST `/api/sync` requires either that admin token or a valid X login session with exact-origin
-  protection. An arbitrary cookie, proxy header, public visit, or app X token is not authorization.
+- Anonymous visitors get database-only pages/API responses and a small **管理员登录** link.
+- POST `/api/sync` and admin APIs require a valid admin session. Mutations also require
+  exact-origin protection. An arbitrary cookie, proxy header, or app X token is not authorization.
 - GET requests never collect or analyze posts.
 - A 401/403 from X indicates a real permission problem, not an empty timeline.
-- A 429 leaves recovery state intact. Exhausted budget or unavailable endpoints remain partial.
-- Old roots and missing ancestors progress on subsequent authorized manual runs; no hidden
-  scheduled collector is installed.
+- Ordinary rate limits leave recovery state intact. Credit/payment/usage-cap responses stop
+  as `stopped_x_credits_exhausted`, never complete.
+- One cold-start click automatically continues bounded server-side runs. This is not a scheduled
+  collector and never calls Full Archive or any X write endpoint.
 
-### X account login for dashboard refresh
+### Password-only administrator login
 
 The application Bearer Token is not a website login credential. In the X application's
-OAuth 2.0 user-authentication settings, configure a confidential Web App and the exact callback:
+settings, no user OAuth setup is needed: X user login and its callback routes are removed.
+The app-only `X_BEARER_TOKEN` remains exclusively for authorized GET collection.
+Store the password hash and signing secret only in `/etc/satya-pulse/app.env`, never in git,
+chat, logs, command arguments, or browser configuration.
 
-```text
-https://YOUR_PUBLIC_IP:8443/api/auth/x/callback
-```
+Use `npm run --silent hash:admin-password` (`scripts/hash-admin-password.mjs`) with the password
+supplied on **stdin**, not argv. The helper hides terminal input when run interactively.
+Run it privately with terminal echo disabled, and securely place its output in
+`SATYA_PULSE_ADMIN_PASSWORD_HASH`; do not copy the output into repository files.
+The format is `scrypt$32768$8$1$<32 lowercase hex salt characters>$<64 lowercase hex digest characters>`.
+It uses scrypt N=32768, r=8, p=1, a random 16-byte salt and a 32-byte derived key.
+Passwords must be single-line, 12–1024 UTF-8 bytes. The verifier compares derived keys in constant time.
+Use a separately generated signing key of at least 32 characters for `SATYA_PULSE_AUTH_SECRET`.
 
-Use the custom HTTPS origin instead if configured. Set the website URL to that same origin,
-and place the **OAuth 2.0 Client ID / Client Secret** in the private environment file as
-`X_OAUTH_CLIENT_ID` and `X_OAUTH_CLIENT_SECRET`. First verify that X accepts this exact HTTPS
-IP-and-port callback; public IP certificates do not by themselves prove callback acceptance.
-Verify the app's current OAuth endpoint/scopes and allowed callback
-in the developer console; the local tests do not establish the external configuration.
+Sessions expire after 12 hours. The cookie is signed, HttpOnly, SameSite=Lax and Secure in
+production. Logout clears it. Changing the signing secret invalidates existing sessions.
+Login failures are limited to five per 15 minutes in process memory, followed by a
+`Retry-After` backoff until that window ends. This resets on restart and is not shared
+between web processes. `SATYA_PULSE_TRUST_PROXY_IP=true` uses `X-Real-IP` only behind an HTTPS
+proxy that overwrites that header; otherwise every request shares one conservative bucket.
+A multi-worker deployment needs a shared rate-limit store.
+Read-only product GET APIs stay public; admin job/ledger APIs require the session.
 
-Add a distinct bounded login authorization to `SATYA_PULSE_LIVE_SETTINGS`:
+### Cold-start progress, costs and recovery
 
-```json
-"login": {
-  "taskId": "a-separate-dated-login-authorization",
-  "kind": "probe",
-  "operator": "the-same-authorizing-operator",
-  "endpoints": ["/2/oauth2/token", "/2/users/me"],
-  "fields": ["access_token", "id"],
-  "requestTypes": ["POST", "GET"],
-  "maxRequests": 40
-}
-```
+The optional `coldStart` settings default to `budgetUsd: 9.44`, `maxPagesPerStream: 20`,
+`maxRequestsPerBatch: 60`, and `maxBatchRuntimeMs: 25000`. Each page requests 100 items.
+`http.maxRequests: 150` is the example per-version authorization; its matching evidence
+must authorize the same limit. These remain independent safety limits, not guarantees of
+1000 results or successful completion. Legacy incremental unit budgets do not debit cold starts.
 
-Also add its scope-matched `http_authorization` evidence record with `http` equal to this
-login scope. `probe` here denotes the bounded identity exchange, not post collection.
-Each successful login uses two HTTP attempts; incomplete/replayed callbacks do not silently
-receive new authorization. The requested scopes are `tweet.read users.read`, not offline access.
-Access tokens are used only for identity verification, never returned to the browser or
-stored in the database. Session tokens are random, HttpOnly/Secure/SameSite=Lax cookies;
-only hashes and a pseudonymous subject are stored, for at most 24 hours.
+The job persists its selected 3/5/7-day UTC range. Seven days starts at the recent-search
+floor (now minus seven days plus five minutes). Collection priority is own timeline,
+replies under every own root, mentions, the `@satyanadella -is:retweet` supplement, then
+quotes for each root. All returned author expansions are retained. The supplement upserts
+the same post IDs as other streams. Quotes send no time parameters and stop at older results.
+Pure retweets remain excluded from displayed posts.
 
-PKCE, one-use state, the callback cookie and fixed redirect URI bind the exchange.
-The anonymous dashboard remains accessible without X login. Login does **not** make the visitor
-pay for collection: the owner's app performs collection under the shared grant. A signed-in
-subject gets at most three refresh admissions per UTC day, at least 15 minutes apart, and
-still shares the global one-minute admission limit, lease, request caps and post-read budget.
-The backend enforces this even if a visitor bypasses the button. Quota exhaustion leaves
-cached reads working. No user can change budgets, scopes or credentials through HTTP.
+Progress shows pages, stored counts, summed source `meta.result_count`, final status and
+the durable spend ledger. Stored counts and result counts can differ due to duplicates,
+retweets, local time filtering and focal classification. `exhausted`, `truncated_by_limit`
+and `outside_7d_window` are terminal stream states; the latter means
+**已超出 7 天窗口，无法补齐**. A complete job may still have explicit truncation or window gaps;
+inspect every stream rather than treating the job label as proof of full historical coverage.
+
+Before each page the server requires headroom for 100 posts and 100 authors ($1.50).
+Actual returned resources settle at $0.005/post and $0.010/author with UTC-day deduplication.
+An estimate for 1000 distinct posts and A distinct authors is **$5.00 + $0.01 × A**:
+100 authors cost $6.00 total; 444 cost $9.44; 1000 cost $15.00, above the default cap.
+Conservative headroom can stop a job with money remaining, even when a smaller actual next
+page would fit. The default cap therefore does **not** promise 1000 posts.
+
+Budget exhaustion saves cursors as `stopped_budget_cap`. Increase the operator-controlled
+`coldStart.budgetUsd`, restart with the reviewed configuration, and choose **继续采集**;
+do not create a replacement job to discard its spend history. X credit exhaustion similarly
+saves `stopped_x_credits_exhausted`; replenish the provider balance before resuming.
+An interrupted process leaves saved progress for resume. Concurrent jobs return 409.
+No browser disconnect should cancel the server's bounded continuation.
+
+Migration 007 adds cold-start job/progress, resource spend and author persistence in place.
+Migrations 001–006 remain unchanged: existing posts, IDs, links, analyses, checkpoints and
+legacy tables are preserved. Old OAuth tables are inert, not dropped. Apply migrations with
+the existing checksum-tracked migration command after taking a policy-approved backup;
+this task does not run migrations against the VM or authorize deployment.
 
 ### Historical cache and the recent window
 
-Every dashboard read comes from Postgres, regardless of post age. The signed-in dashboard
-refresh is the last 24 hours. The UI does not offer another lookback and does not label a
-longer window.
+Every dashboard read comes from Postgres, regardless of post age. Incremental admin refresh
+uses the last 24 hours. Cold-start jobs persist their own immutable start and end times instead
+of changing the global incremental lookback.
 
 `collectionLookbackHours` is an optional operator setting for the collector. It defaults to
-24. Integers from 1 through 168 are valid, so a one-time cold start can set 168 (7 days) and
-later return to 24 without a code change. That longer value is a temporary settings override,
-not a dashboard control. 168 is only the maximum this setting accepts. It is not evidence
-that recent search retains seven days (Design E2). A new collection window starts at the
+24. Keep it at 24 for normal incremental collection; use the explicit admin cold-start job
+for 3, 5 or 7 days instead of temporarily changing this setting. A new incremental window starts at the
 later of `initialReplyFrom` and that lookback. Timeline, mentions, and recent-search replies
 may send `start_time`. Quote-tweet requests still omit it; posts outside the window are
 dropped locally.
@@ -256,7 +265,7 @@ deletion. No claim is made that unobserved deletions are detected.
 4. Check unknown-author separation, current analysis version, and visibly unresolved coverage.
 5. Restart the service: posts, checkpoint state, job IDs and authorization debits must remain
    in the same Postgres database.
-6. Verify anonymous sync is denied, X login enables only bounded refresh, logout revokes the
+6. Verify anonymous sync is denied, admin login enables collection, logout clears the
    session, and no secret appears in page source, network DTOs or logs.
 
 Only these actual deployment/import checks can establish that this particular website shows

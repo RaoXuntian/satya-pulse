@@ -83,9 +83,7 @@ Leave TCP 80 reachable for renewals, keep the service running, and keep the VM c
 No `tls internal`, browser warning bypass, or insecure-cookie downgrade is used.
 Issuance still needs a reachable public IP and a successful CA challenge. It is not proven
 until an external client validates `https://PUBLIC_IP:8443/api/health` normally.
-X must separately accept `https://PUBLIC_IP:8443/api/auth/x/callback` in the application's
-OAuth configuration. If it refuses IP callbacks, use an acceptable HTTPS hostname rather
-than weakening login security.
+Administrator login uses the site's own password session; no X OAuth callback is required.
 
 Different ports are not a browser-cookie isolation boundary. Keep other applications on the
 same IP under the same trusted administration; separate hostnames are needed if untrusted
@@ -110,8 +108,8 @@ The installer:
    Node, install Docker, edit Xray, or alter firewall/NAT rules.
 4. Creates a dedicated database role/database, random private credentials, a non-login
    application user and versioned application release directory.
-5. Adds only `satya-pulse-web.service`, `satya-pulse-proxy.service` and the manually triggered
-   `satya-pulse-sync.service`. No recurring collection timer is installed.
+5. Adds `satya-pulse-web.service` and `satya-pulse-proxy.service`. Collection starts only through
+   the authenticated `/admin` page; no recurring collection timer is installed.
 6. Keeps X sending disabled and activation settings empty. Migration creates schema, not
    synthetic posts or a successful Live acceptance record.
 
@@ -137,7 +135,7 @@ The migration log includes the non-secret database identity needed by the settin
 `/api/health` proves only process liveness. A page showing **Live unavailable** at this stage
 is expected; it is not a reason to enable sample fallback or invent approvals.
 
-Continue with [Live activation](live-activation.md): configure X credentials and OAuth,
+Continue with [Live activation](live-activation.md): configure app-only X credentials and admin login,
 the exact deployed revision from `/opt/satya-pulse/current/release.json`, content policy,
 scope/evidence and bounded credits. Secrets stay on the VM. The default example grants no
 permissions and intentionally has no retention period.

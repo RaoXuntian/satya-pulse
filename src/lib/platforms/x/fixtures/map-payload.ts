@@ -455,6 +455,12 @@ function classifyStatus(
   now: Instant | null,
 ): AdapterResult<never> | null {
   const { httpStatus, body, retryAfterHeader } = response;
+  const problems = sanitizeResponseProblems(body, httpStatus);
+  if (httpStatus === 402 || (httpStatus === 429 && problems.some(problem =>
+    /(?:usage[- ]?cap|credits?[- ]?(?:exhausted|depleted)|payment[- ]?required)/i.test(
+      `${problem.errorType ?? ""} ${problem.errorTitle ?? ""}`)))) {
+    return fail("x_credits_exhausted", httpStatus, null, { problem: problems[0] });
+  }
   if (httpStatus === 401 || httpStatus === 403) {
     return fail("permission_denied", httpStatus, null, { problem: firstProblem(body, httpStatus) });
   }
@@ -553,7 +559,9 @@ export function mapCandidatePage(
     decoded.push(result);
   }
   const token = nextTokenOf(body);
-  if (!token.ok) {
+  const resultCount = isRecord(body.meta) ? body.meta.result_count : undefined;
+  if (!token.ok || (resultCount !== undefined &&
+      (!Number.isSafeInteger(resultCount) || Number(resultCount) < 0))) {
     return fail("invalid_payload", response.httpStatus);
   }
   const orderingIds = decoded.map((item) => item.orderingId);
@@ -566,6 +574,12 @@ export function mapCandidatePage(
     ok: true,
     value: {
       posts: decoded.flatMap((item) => (item.post === null ? [] : [item.post])),
+      authors: [...users].map(([externalId, user]) => ({
+        externalId, handle: blankToNull(user.username), name: blankToNull(user.name),
+      })),
+      resultCount: typeof resultCount === "number" ? resultCount : decoded.length,
+      returnedPostIds: orderingIds,
+      oldestPostAt: times.length ? times.reduce((a, b) => Date.parse(a) < Date.parse(b) ? a : b) : null,
       nextToken: token.token,
       candidateBoundary,
       ...(partialErrors.length ? { partialErrors } : {}),

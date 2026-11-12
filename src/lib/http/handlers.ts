@@ -10,7 +10,7 @@ import { authorizationRequest } from "./authorization";
 import { authorizeRemoteRequest, isRemote } from "./deployment";
 import { getLiveApplication, type LiveApplication } from "../live/application";
 import { LiveConfigurationError } from "../live/config";
-import { authorizeSignedInRefresh } from "./x-login";
+import { hasAdminSession, sameOriginMutation } from "./admin-auth";
 import { externalId, FILTER_KEYS, filters, HttpInputError, mode, pagination, parameters, syncBody, uuid } from "./validation";
 
 type Surface = "targets" | "overview" | "posts" | "detail" | "sync" | "job";
@@ -91,14 +91,10 @@ export function createHttpHandlers(dependencies: HttpDependencies = {}) {
       const remote = isRemote(environment);
       const authorization = authorizationRequest(request);
       const requestUrl = new URL(authorization.url);
-      let authorized = remote
-        ? { allowed: authorizeRemoteRequest(request, surface === "sync", environment) }
+      if (surface === "sync" && !hasAdminSession(request, environment)) return fail(401, "unauthenticated");
+      const authorized = remote
+        ? { allowed: surface === "sync" ? sameOriginMutation(request, environment) : authorizeRemoteRequest(request, false, environment) }
         : authorizeLocalDemoRequest(authorization, surface === "sync", readLocalIsolation(environment));
-      if (remote && serverMode === "live" && surface === "sync" && !authorized.allowed) {
-        const signedIn = await authorizeSignedInRefresh(request, environment);
-        if (signedIn === "rate_limited") return fail(429, "rate_limited");
-        authorized = { allowed: signedIn === "allowed" };
-      }
       if (!authorized.allowed || (!remote && (
           requestUrl.protocol !== "http:" ||
           (request.headers.has("x-forwarded-proto") && request.headers.get("x-forwarded-proto") !== "http") ||

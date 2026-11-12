@@ -1,6 +1,8 @@
 export type AdapterErrorCode =
   | "permission_denied"
   | "rate_limited"
+  | "x_credits_exhausted"
+  | "outside_7d_window"
   | "transient_upstream"
   | "page_token_invalid"
   | "invalid_payload"

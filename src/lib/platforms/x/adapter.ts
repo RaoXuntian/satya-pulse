@@ -19,7 +19,7 @@ import {
   record,
   XAdapterPreflightError,
 } from "./internal";
-import { clampRecentSearchQuery, omitQuoteWindowParams } from "./reliability";
+import { clampRecentSearchQuery, omitQuoteWindowParams, RECENT_SEARCH_WINDOW_MS } from "./reliability";
 
 export interface XAdapterOptions extends CandidateClientOptions {
   readonly frozenTargets?: readonly { readonly handle: string; readonly externalId: string }[];
@@ -56,9 +56,10 @@ function pageRequest(
     return null;
   }
   const isReplies = input.stream.startsWith("replies:");
-  if (input.lowerBound.kind !== (isReplies ? "time" : "snowflake") ||
+  const isSearch = isReplies || input.stream === "mentions_search";
+  if (input.lowerBound.kind !== (isSearch ? "time" : "snowflake") ||
       (input.lowerBound.value !== null &&
-        (isReplies ? instantMillis(input.lowerBound.value) === null : !canonicalId(input.lowerBound.value)))) {
+        (isSearch ? instantMillis(input.lowerBound.value) === null : !canonicalId(input.lowerBound.value)))) {
     return null;
   }
   const query: Record<string, string> = { ...postFields, max_results: String(input.requestedPageSize) };
@@ -66,6 +67,11 @@ function pageRequest(
   if (input.stream === "authored_timeline" || input.stream === "mentions") {
     if (input.rootExternalId !== null || input.conversationId !== null) return null;
     path = `/2/users/${input.targetExternalId}/${input.stream === "mentions" ? "mentions" : "tweets"}`;
+  } else if (input.stream === "mentions_search") {
+    const handle = normalizedHandle(input.targetHandle);
+    if (handle === null || input.rootExternalId !== null || input.conversationId !== null) return null;
+    path = "/2/tweets/search/recent";
+    query.query = `@${handle} -is:retweet`;
   } else {
     if (!canonicalId(input.rootExternalId) ||
         (!isReplies && !input.stream.startsWith("quotes:")) ||
@@ -87,10 +93,10 @@ function pageRequest(
   }
   const isQuotes = input.stream.startsWith("quotes:");
   if (input.lowerBound.value !== null && !isQuotes) {
-    query[isReplies ? "start_time" : "since_id"] = input.lowerBound.value;
+    query[isSearch ? "start_time" : "since_id"] = input.lowerBound.value;
   }
   if (input.pageToken !== null) {
-    query[isReplies ? "next_token" : "pagination_token"] = input.pageToken;
+    query[isSearch ? "next_token" : "pagination_token"] = input.pageToken;
   }
   // quote_tweets rejects start_time; fetchPage still applies input.startTime locally.
   if (input.startTime !== undefined && !isQuotes) {
@@ -98,7 +104,7 @@ function pageRequest(
       query.start_time ? Date.parse(query.start_time) : -Infinity)).toISOString();
   }
   if (isQuotes) omitQuoteWindowParams(query);
-  if (isReplies) clampRecentSearchQuery(query, nowMs);
+  if (isSearch && !input.fixedWindow) clampRecentSearchQuery(query, nowMs);
   return { method: "GET", path, query };
 }
 
@@ -170,6 +176,10 @@ export function createNormalizedXAdapter(
     async fetchPage(input, context) {
       const request = pageRequest(input, rootRelations, clock.now());
       if (request === null) return failure("invalid_payload");
+      if (input.fixedWindow && request.path === "/2/tweets/search/recent" &&
+          request.query.start_time && Date.parse(request.query.start_time) < clock.now() - RECENT_SEARCH_WINDOW_MS) {
+        return failure("outside_7d_window");
+      }
       // Snapshot the frozen boundary/token before the first await.
       const { kind, value: lower } = input.lowerBound;
       const startTime = input.startTime;
@@ -184,6 +194,10 @@ export function createNormalizedXAdapter(
         ok: true,
         value: {
           ...result.value,
+          ...(input.stream.startsWith("quotes:") && startTime !== undefined ? {
+            outsideWindow: result.value.oldestPostAt != null &&
+              Date.parse(result.value.oldestPostAt) < Date.parse(startTime),
+          } : {}),
           posts: result.value.posts.filter((post) => {
             if (startTime !== undefined) {
               if (post.availability === "deleted" || post.availability === "unavailable") return true;
