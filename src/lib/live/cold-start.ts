@@ -175,7 +175,7 @@ export async function startColdStart(
       [id, settings.scope.targetId, windowDays, window.windowStart, window.windowEnd, JSON.stringify(coldStartSettings(settings.coldStart))],
     );
     await client.query(`INSERT INTO cold_start_streams(job_id,stream_key,priority)
-      VALUES($1,'authored_timeline',0),($1,'mentions',20),($1,'mentions_search',30)`, [id]);
+      VALUES($1,'authored_timeline',0),($1,'mentions',20),($1,'mentions_search',30),($1,'author_lookup',50)`, [id]);
     await client.query("UPDATE collection_job_lock SET owner_id=$1,kind='cold_start',expires_at=NULL WHERE singleton", [id]);
     return { kind: "ready", job: (await readJob(client, settings, id))! };
   }, liveLimits(settings));
@@ -245,7 +245,7 @@ async function seedRootStreams(tx: PostgresLeaseTransaction, job: ColdStartJob, 
   );
   await tx.query(
     `INSERT INTO cold_start_streams(job_id,stream_key,priority)
-     SELECT $1,'author_lookup',50 WHERE EXISTS(SELECT 1 FROM cold_start_author_queue WHERE job_id=$1 AND NOT done)
+     VALUES($1,'author_lookup',50)
      ON CONFLICT DO NOTHING`, [job.id],
   );
   await tx.query(

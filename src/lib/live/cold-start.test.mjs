@@ -383,7 +383,8 @@ test("cold-start quote expansion is limited to authored roots, not mention-only 
     assert.equal(job.status, "completed");
     assert.deepEqual(quotes, ["/2/tweets/101/quote_tweets"]);
     assert.equal(job.streams.some(stream => stream.rootExternalId === "301"), false);
-    assert.equal(job.streams.some(stream => stream.key === "author_lookup"), false);
+    const authorStage = job.streams.find(stream => stream.key === "author_lookup");
+    assert.equal(authorStage.status, "exhausted"); assert.equal(authorStage.pages, 0);
     assert.equal(job.spendUsd, 0.030);
     assert.equal(job.storedPosts, 2);
     assert.equal(job.streams.reduce((sum, stream) => sum + stream.storedCount, 0), 3);
@@ -549,7 +550,13 @@ test("admin service facade admits durably, exposes its view and chains bounded b
   const f = await fixture({ maxRequestsPerBatch: 1 });
   const service = createLiveApplication(f.pool, f.settings, f.env).coldStart;
   assert.equal((await service.status()).run, null);
-  assert.deepEqual((await service.status()).options.map(option => option.days), [3, 5, 7]);
+  const options = (await service.status()).options;
+  assert.deepEqual(options.map(option => option.days), [3, 5, 7]);
+  assert.equal(new Set(options.map(option => option.windowEnd)).size, 1);
+  for (const option of options) {
+    assert.deepEqual({ windowStart: option.windowStart, windowEnd: option.windowEnd },
+      coldStartWindow(option.days, Date.parse(option.windowEnd)));
+  }
   const admitted = await service.start(3);
   await assert.rejects(service.start(5), /active_lease/);
   const pending = await service.status();
@@ -566,6 +573,9 @@ test("admin service facade admits durably, exposes its view and chains bounded b
     day: new Date().toISOString().slice(0, 10), posts: 0, authors: 0, chargedUsd: 0, reservedUsd: 0,
   }]);
   assert.ok(final.run.slices.every(slice => slice.from === final.run.from && slice.to === final.run.to));
+  assert.ok(final.run.slices.every(slice => Number.isInteger(slice.pages) && Number.isInteger(slice.storedCount) &&
+    slice.resultCount === slice.reads));
+  assert.equal(final.run.slices.find(slice => slice.key === "author_lookup").status, "exhausted");
 });
 
 test("a zero-progress batch pauses durably instead of spinning the server chain", async () => {

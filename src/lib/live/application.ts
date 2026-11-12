@@ -6,7 +6,7 @@ import type { RuntimeEnvironment } from "../runtime/environment";
 import { createLivePool, databaseIdentity, liveRead, readLiveSnapshot } from "./database";
 import { assertLiveRead, coldStartSettings, readLiveSettings, type LiveSettings } from "./config";
 import { runLiveSync } from "./runner";
-import { startColdStart, resumeColdStart, runColdStartBatch, readColdStartJob, type ColdStartResult } from "./cold-start";
+import { startColdStart, resumeColdStart, runColdStartBatch, readColdStartJob, coldStartWindow, type ColdStartResult } from "./cold-start";
 import type { SqlPool } from "../db/repositories";
 
 export function createLiveApplication(pool: SqlPool, settings: LiveSettings, environment: RuntimeEnvironment) {
@@ -20,10 +20,12 @@ export function createLiveApplication(pool: SqlPool, settings: LiveSettings, env
     async status() {
       const job = await readColdStartJob(pool, settings);
       const limits = coldStartSettings(settings.coldStart);
+      const previewNow = Date.now();
       const completed = (status: string) => ["exhausted", "outside_7d_window", "truncated_by_limit"].includes(status);
       return {
         options: ([3, 5, 7] as const).map(days => ({
-          days, maxPagesPerStream: limits.maxPagesPerStream, budgetUsd: limits.budgetUsd, estimatedCostUsd: null,
+          days, ...coldStartWindow(days, previewNow),
+          maxPagesPerStream: limits.maxPagesPerStream, budgetUsd: limits.budgetUsd, estimatedCostUsd: null,
         })),
         run: job ? {
           id: job.id, days: job.windowDays, status: job.status, from: job.windowStart, to: job.windowEnd,
@@ -34,6 +36,7 @@ export function createLiveApplication(pool: SqlPool, settings: LiveSettings, env
           stopReason: job.stopReason, resumable: job.resumable,
           slices: job.streams.map((stream, index) => ({
             index, key: stream.key, from: job.windowStart, to: job.windowEnd, status: stream.status, reads: stream.resultCount,
+            pages: stream.pages, storedCount: stream.storedCount, resultCount: stream.resultCount,
           })),
         } : null,
       };
