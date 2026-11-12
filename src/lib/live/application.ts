@@ -4,13 +4,50 @@ import { demoCoverage, type DemoJobRecord } from "../sync/job";
 import type { ReadSnapshot } from "../queries";
 import type { RuntimeEnvironment } from "../runtime/environment";
 import { createLivePool, databaseIdentity, liveRead, readLiveSnapshot } from "./database";
-import { assertLiveRead, readLiveSettings, type LiveSettings } from "./config";
+import { assertLiveRead, coldStartSettings, readLiveSettings, type LiveSettings } from "./config";
 import { runLiveSync } from "./runner";
-import { startColdStart, resumeColdStart, runColdStartBatch, readColdStartJob } from "./cold-start";
+import { startColdStart, resumeColdStart, runColdStartBatch, readColdStartJob, type ColdStartResult } from "./cold-start";
 import type { SqlPool } from "../db/repositories";
 
 export function createLiveApplication(pool: SqlPool, settings: LiveSettings, environment: RuntimeEnvironment) {
   const targetId = settings.scope.targetId;
+  const admitColdStart = (result: ColdStartResult) => {
+    if (result.kind === "busy") throw new Error("active_lease");
+    if (result.kind === "rejected") throw new Error(result.code);
+    return { runId: result.job.id };
+  };
+  const coldStart = Object.freeze({
+    async status() {
+      const job = await readColdStartJob(pool, settings);
+      const limits = coldStartSettings(settings.coldStart);
+      const completed = (status: string) => ["exhausted", "outside_7d_window", "truncated_by_limit"].includes(status);
+      return {
+        options: ([3, 5, 7] as const).map(days => ({
+          days, maxPagesPerStream: limits.maxPagesPerStream, budgetUsd: limits.budgetUsd, estimatedCostUsd: null,
+        })),
+        run: job ? {
+          id: job.id, days: job.windowDays, status: job.status, from: job.windowStart, to: job.windowEnd,
+          completedSlices: job.streams.filter(stream => completed(stream.status)).length, totalSlices: job.streams.length,
+          reads: job.streams.reduce((sum, stream) => sum + stream.resultCount, 0),
+          storedPosts: job.storedPosts, ledger: job.ledger,
+          spendUsd: job.spendUsd, reservedUsd: job.reservedUsd, remainingUsd: job.remainingUsd, budgetUsd: job.budgetUsd,
+          stopReason: job.stopReason, resumable: job.resumable,
+          slices: job.streams.map((stream, index) => ({
+            index, key: stream.key, from: job.windowStart, to: job.windowEnd, status: stream.status, reads: stream.resultCount,
+          })),
+        } : null,
+      };
+    },
+    async start(days: 3 | 5 | 7) { return admitColdStart(await startColdStart(pool, settings, environment, days)); },
+    async resume(id: string) { return admitColdStart(await resumeColdStart(pool, settings, environment, id)); },
+    async run(id: string) {
+      while (true) {
+        const result = await runColdStartBatch(pool, settings, environment, id);
+        if (result.kind === "rejected") throw new Error(result.code);
+        if (result.kind !== "ready" || result.job.status !== "running") return;
+      }
+    },
+  });
   const readSnapshot = (id = targetId): Promise<ReadSnapshot> => {
     if (id !== targetId) throw new Error("invalid_input");
     return liveRead(pool, settings, async client => {
@@ -33,6 +70,7 @@ export function createLiveApplication(pool: SqlPool, settings: LiveSettings, env
       return snapshot.store.targets.map(target => ({ ...target, displayName: "Satya Nadella", enabled: true }));
     },
     readSnapshot,
+    coldStart,
     async readJob(id: string): Promise<DemoJobRecord | null> {
       return liveRead(pool, settings, async client => {
         assertLiveRead(settings, environment, await databaseIdentity(client));
@@ -46,7 +84,7 @@ export function createLiveApplication(pool: SqlPool, settings: LiveSettings, env
       });
     },
     runSync: (id = targetId, input: { signal?: AbortSignal } = {}) => id === targetId
-      ? runLiveSync(pool, settings, environment, input.signal)
+      ? runLiveSync(pool, { ...settings, collectionLookbackHours: 24 }, environment, input.signal)
       : Promise.resolve({ kind: "rejected" as const, code: "invalid_input" as const }),
     startColdStart: (windowDays: number) => startColdStart(pool, settings, environment, windowDays),
     resumeColdStart: (id: string) => resumeColdStart(pool, settings, environment, id),

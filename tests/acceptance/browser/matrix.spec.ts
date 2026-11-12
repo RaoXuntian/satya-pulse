@@ -1,4 +1,4 @@
-import { test, expect, banner, openCoverage, read, sync, scope } from "./fixtures";
+import { test, expect, banner, openAdmin, openCoverage, read, sync, scope } from "./fixtures";
 
 test("ST17 actual four-page loading masks values until real API reads finish", async ({ start, page }) => {
   const server = await start("standard", "slow-read");
@@ -110,6 +110,8 @@ test("ST17 actual manual sync and persisted GET never restart and succeeded neve
   const posts: string[] = [];
   page.on("request", (r) => { if (r.method() === "POST") posts.push(new URL(r.url()).pathname); });
   await page.goto(server.origin); await banner(page);
+  await expect(page.getByRole("button", { name: "Sync now", exact: true })).toHaveCount(0);
+  await openAdmin(page, server.origin);
   await expect(page.getByRole("button", { name: "Sync now", exact: true })).toBeEnabled();
   expect(posts).toEqual([]);
   const response = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/sync");
@@ -134,7 +136,7 @@ test("ST17 actual manual sync and persisted GET never restart and succeeded neve
 
 test("ST17 permission partial stays partial in UI API and persisted job", async ({ start, page, request }) => {
   const server = await start("partial");
-  await page.goto(server.origin); await banner(page);
+  await openAdmin(page, server.origin);
   await page.getByRole("button", { name: "Sync now", exact: true }).click();
   await expect(page.getByText("Job partial", { exact: true })).toBeVisible();
   await expect(page.getByText("Job succeeded", { exact: true })).toHaveCount(0);
@@ -146,6 +148,7 @@ test("ST17 permission partial stays partial in UI API and persisted job", async 
   await page.getByRole("button", { name: "Check job status", exact: true }).click();
   await expect(page.getByText("Job partial", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Close status" }).click();
+  await page.goto(server.origin);
   await openCoverage(page);
   await expect(page.getByText("Collection issue: permission denied", { exact: true })).toBeVisible();
 });
@@ -191,8 +194,10 @@ for (const identity of ["other", "target"]) {
     expect(old.authorIdentity).toBe("unknown");
     await page.goto(`${server.origin}/feed?filter=unknown_identity`); await banner(page);
     await expect(page.getByRole("article", { name: "Observation 160", exact: true })).toBeVisible();
+    await openAdmin(page, server.origin);
     await page.getByRole("button", { name: "Sync now", exact: true }).click();
     await expect(page.getByText("Job succeeded", { exact: true })).toBeVisible();
+    await page.goto(`${server.origin}/feed?filter=unknown_identity`); await banner(page);
     await expect(page.getByRole("article", { name: "Observation 160", exact: true })).toHaveCount(0);
     const overview = await read(request, server.origin, `/api/overview?${scope}&search=Unidentified`);
     expect(overview.data.unknownIdentityCount).toBe(0);
@@ -272,7 +277,7 @@ test("ST17 real backlog shows partial debt and bounded browser pages with distin
 
 test("ST17 synthetic deadline is an explicit failed job not a success or measured host limit", async ({ start, page, request }) => {
   const server = await start("standard", "deadline");
-  await page.goto(server.origin); await banner(page);
+  await openAdmin(page, server.origin);
   await page.getByRole("button", { name: "Sync now", exact: true }).click();
   await expect(page.getByText("Job succeeded", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("textbox", { name: "Persisted job ID" })).not.toHaveValue("");

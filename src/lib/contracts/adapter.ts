@@ -20,4 +20,8 @@ export interface PlatformAdapter {
     ids: readonly ExternalId[],
     context: RequestContext,
   ): Promise<AdapterResult<readonly NormalizedPost[]>>;
+  lookupAuthors?(
+    ids: readonly ExternalId[],
+    context: RequestContext,
+  ): Promise<AdapterResult<NonNullable<NormalizedPage["authors"]>>>;
 }

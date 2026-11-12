@@ -3,6 +3,11 @@ import { randomBytes, scrypt } from "node:crypto";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 
+if (process.argv.length !== 2) {
+  console.error("Command-line arguments are not accepted. Enter the password through stdin.");
+  process.exit(1);
+}
+
 // Read from stdin, never argv or environment, to keep passwords out of process listings and shell history.
 const input = process.stdin;
 let password = "";

@@ -2,13 +2,15 @@ import type { RuntimeEnvironment } from "../runtime/environment";
 import { requireAdmin, smallJsonBody } from "./admin-auth";
 
 export interface ColdStartView {
-  options: { days: 3 | 5 | 7; maxPagesPerStream: number; budgetUsd: number; estimatedCostUsd: number | null }[];
+  options: { days: 3 | 5 | 7; maxPagesPerStream: number; budgetUsd: number; estimatedCostUsd: number | null; windowStart?: string; windowEnd?: string }[];
   run: null | {
     id: string; days: number; status: string; from: string; to: string;
     completedSlices: number; totalSlices: number; reads: number;
     spendUsd: number; reservedUsd: number; remainingUsd: number; budgetUsd: number;
+    storedPosts?: number;
+    ledger?: readonly { day: string; posts: number; authors: number; chargedUsd: number; reservedUsd: number }[];
     stopReason: string | null; resumable: boolean;
-    slices: { index: number; key: string; from: string; to: string; status: string; reads: number }[];
+    slices: { index: number; key: string; from: string; to: string; status: string; reads: number; pages?: number; storedCount?: number; resultCount?: number }[];
   };
 }
 export interface ColdStartHttpService {

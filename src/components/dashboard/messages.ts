@@ -35,7 +35,7 @@ export const chinese: Readonly<Record<string, string>> = {
   "Public read-only view": "公开只读视图",
   "View original on X": "在 X 查看原帖",
   "X login is unavailable. Browse cached data when available.": "X 登录暂不可用，缓存数据可用时仍可浏览。",
-  "Browsing always reads the database. Signed-in refresh updates the recent 24-hour window; historical posts remain cached.": "浏览始终读取数据库。登录后刷新最近 24 小时窗口，历史帖子保留在缓存中。",
+  "Browsing always reads the database. Administrator sync updates the recent 24-hour window; historical posts remain cached.": "浏览始终读取数据库。管理员同步最近 24 小时窗口，历史帖子保留在缓存中。",
   "Refresh is rate limited. Cached data remains available; try again later.": "刷新已达到频率限制。缓存数据仍可访问，请稍后重试。",
   "The shared API read budget is exhausted. Cached data remains available.": "共享 API 读取预算已耗尽，缓存数据仍可访问。",
   "read budget exhausted": "读取预算已耗尽",
@@ -292,7 +292,7 @@ export const chinese: Readonly<Record<string, string>> = {
   "Permission was denied. Collection coverage is unknown, not zero.": "权限被拒绝。采集覆盖未知，而不是零。",
   "Sign-in is required before this resource can be read.": "读取此资源前需要登录。",
   "This operation is not authorized.": "此操作未获授权。",
-  "A sync already owns the active lease. Check its persisted status; no second sync was started.": "已有同步持有有效租约。请检查其已保存状态；未启动第二次同步。",
+  "A collection task already owns the active lease. Check admin progress or its persisted job status; no second sync was started.": "已有采集任务持有有效租约。请查看管理员采集进度或已保存的同步状态；未启动第二次同步。",
   "The server could not be reached. Try refreshing the read.": "无法连接服务器，请尝试刷新读取。",
   "The API response did not match the shared contract or runtime mode. Results were withheld.": "API 响应不符合共享合同或运行模式，结果已隐藏。",
   "The API rejected these filters or this cursor. Reset filters and try again.": "API 拒绝了这些筛选条件或游标。请重置筛选后重试。",
@@ -338,6 +338,8 @@ export const chinese: Readonly<Record<string, string>> = {
   "partial response": "部分响应",
   "unavailable resource": "资源不可用",
   "rate limited": "请求受限",
+  "x credits exhausted": "X 额度已用尽",
+  "X credits are exhausted. Collection stopped; cached data remains available.": "X 额度已用尽，采集已停止；缓存数据仍可浏览。",
   "ancestor lookup capped": "父帖查询达到上限",
   "missing conversation id": "缺少会话 ID",
   "search window unverified": "搜索窗口未验证",
@@ -363,7 +365,7 @@ export function refreshActionLabel(mode: "demo" | "live"): string {
 }
 
 export function refreshWindowCopy(): string {
-  return "Browsing always reads the database. Signed-in refresh updates the recent 24-hour window; historical posts remain cached.";
+  return "Browsing always reads the database. Administrator sync updates the recent 24-hour window; historical posts remain cached.";
 }
 
 export function translate(language: Language, message: string, values: Readonly<Record<string, string | number>> = {}) {

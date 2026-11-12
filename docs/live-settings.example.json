@@ -23,6 +23,7 @@
     "operator": "replace-with-the-authorizing-operator",
     "endpoints": [
       "/2/users/by/username/:username",
+      "/2/users",
       "/2/users/:id/tweets",
       "/2/users/:id/mentions",
       "/2/tweets/:id/quote_tweets",

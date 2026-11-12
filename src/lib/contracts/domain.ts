@@ -88,6 +88,7 @@ export interface PageRequest {
   readonly pageToken: string | null;
   readonly requestedPageSize: number;
   readonly startTime?: Instant;
+  readonly endTime?: Instant;
   readonly targetHandle?: string;
   readonly fixedWindow?: boolean;
 }

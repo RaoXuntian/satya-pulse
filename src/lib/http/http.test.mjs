@@ -98,6 +98,25 @@ test("all malformed surfaces fail validation before provider access", async () =
   assert.equal(composed, 0);
 });
 
+test("collection contention is 409 and only a persisted incremental job is exposed for recovery", async () => {
+  const app = createDemoApplication();
+  await app.initialize();
+  const jobId = randomUUID();
+  const expiresAt = "2026-11-12T12:00:00.000Z";
+  for (const result of [{ kind: "busy", jobId, expiresAt }, { kind: "rejected", code: "active_lease" }]) {
+    const h = handlers({ application: async () => ({ ...app, runSync: async () => result }) });
+    const response = await body(await h.sync(post()), 409);
+    assert.equal(response.error.code, "active_lease");
+    if (result.kind === "busy") {
+      assert.equal(response.jobId, jobId);
+      assert.equal(response.leaseExpiresAt, expiresAt);
+    } else {
+      assert.equal(Object.hasOwn(response, "jobId"), false);
+      assert.equal(Object.hasOwn(response, "leaseExpiresAt"), false);
+    }
+  }
+});
+
 test("strict UTC inclusive days, leap days, and full UTC timestamps", async () => {
   assert.equal(utcDate("2024-02-29", false), "2024-02-29T00:00:00.000Z");
   assert.equal(utcDate("2024-02-29", true), "2024-02-29T23:59:59.999Z");
@@ -273,8 +292,10 @@ test("constructor provider single initialization, shared bundle identity, sticky
 });
 
 test("actual standard and partial jobs persist public DTO only and GET never restarts", async () => {
+  const now = Date.now();
+  const clocks = { wallNow: () => now, monotonicNow: () => 0 };
   for (const scenario of ["standard", "partial"]) {
-    const app = createDemoApplication({ scenario }); await app.initialize();
+    const app = createDemoApplication({ scenario, clocks }); await app.initialize();
     const h = handlers({ application: async () => app });
     const result = await body(await h.sync(post()));
     assert.equal(result.data.status, scenario === "partial" ? "partial" : "succeeded");
@@ -301,6 +322,13 @@ test("persisted failed job maps 502, interrupted ownership maps noncompletion, t
   assert.equal(result.jobId, failed.id); assert.equal(result.data.status, "failed");
   const persisted = await body(await h.job(request(), result.jobId));
   assert.equal(persisted.data.status, "failed");
+  const exhausted = { ...failed, errors: [{ code: "x_credits_exhausted" }] };
+  const exhaustedHandlers = handlers({ application: async () => ({ ...app,
+    runSync: async () => ({ kind: "finished", job: exhausted }), readJob: () => exhausted,
+  }) });
+  const credits = await body(await exhaustedHandlers.sync(post()), 429);
+  assert.equal(credits.error.code, "x_credits_exhausted");
+  assert.equal(credits.jobId, failed.id);
   for (const kind of ["lease_lost", "deadline_exceeded"]) {
     const lost = handlers({ application: async () => ({ ...app, runSync: async () => ({ kind, jobId: failed.id }) }) });
     const value = await body(await lost.sync(post()), 503);

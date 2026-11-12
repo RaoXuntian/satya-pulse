@@ -12,8 +12,9 @@ mkdirSync(build, { recursive: true });
 after(() => rmSync(build, { recursive: true, force: true }));
 execFileSync(process.execPath, ["node_modules/typescript/bin/tsc", "--target", "ES2022", "--module", "commonjs",
   "--moduleResolution", "node", "--strict", "--skipLibCheck", "--rootDir", "src", "--outDir", build,
-  "src/lib/http/admin-cold-start.ts"], { stdio: "inherit" });
+  "src/lib/http/admin-cold-start.ts", "src/lib/http/admin-live-service.ts"], { stdio: "inherit" });
 const { createColdStartHandlers } = createRequire(import.meta.url)(path.join(build, "lib/http/admin-cold-start.js"));
+const { adminLiveService } = createRequire(import.meta.url)(path.join(build, "lib/http/admin-live-service.js"));
 const origin = "https://synthetic.example";
 const environment = { ...syntheticAdminEnvironment, SATYA_PULSE_MODE: "live", SATYA_PULSE_DEPLOYMENT: "remote", SATYA_PULSE_PUBLIC_ORIGIN: origin };
 const runId = "11111111-1111-4111-8111-111111111111";
@@ -77,4 +78,16 @@ test("concurrency, budgets and server failures are sanitized without scheduling 
     assert.deepEqual(await response.json(), { error: { code: expected } });
     assert.equal(f.scheduled.length, 0);
   }
+});
+
+test("Live HTTP bridge delegates to the authoritative application cold-start service", async () => {
+  const f = fixture();
+  const bridge = adminLiveService(environment, received => {
+    assert.equal(received, environment);
+    return { app: { coldStart: f.service } };
+  });
+  assert.equal(bridge, f.service);
+  assert.deepEqual(await bridge.start(3), { runId });
+  await bridge.run(runId);
+  assert.deepEqual(f.calls, [["start", 3], ["run", runId]]);
 });

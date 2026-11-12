@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID, scryptSync } from "node:crypto";
 import { mkdirSync, rmSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -30,10 +30,27 @@ test("hash helper produces randomized scrypt hashes; passwords are verified with
   assert.match(hash, /^scrypt\$32768\$8\$1\$[a-f0-9]{32}\$[a-f0-9]{64}$/);
   const second = execFileSync(process.execPath, ["scripts/hash-admin-password.mjs"], { input: password, encoding: "utf8" }).trim();
   assert.notEqual(hash, second);
+  const commandHash = execFileSync(path.join(root, "scripts/hash-admin-password"), { input: password, encoding: "utf8" }).trim();
+  assert.equal(await verifyAdminPassword(password, { ...environment, SATYA_PULSE_ADMIN_PASSWORD_HASH: commandHash }), true);
   assert.equal(await verifyAdminPassword(password, environment), true);
   assert.equal(await verifyAdminPassword("wrong synthetic password", environment), false);
   assert.equal(await verifyAdminPassword(password, { ...environment, SATYA_PULSE_ADMIN_PASSWORD_HASH: "invalid" }), false);
   assert.equal(await verifyAdminPassword("x".repeat(1025), environment), false);
+});
+
+test("both hash helper entrypoints reject argv without echoing password-like values", () => {
+  const sentinel = "SYNTHETIC_ARGV_PASSWORD_MUST_NOT_BE_ECHOED";
+  for (const [command, args] of [
+    [process.execPath, ["scripts/hash-admin-password.mjs", sentinel]],
+    [path.join(root, "scripts/hash-admin-password"), [sentinel]],
+  ]) {
+    const result = spawnSync(command, args, { input: password, encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /arguments are not accepted/);
+    assert.equal(result.stderr.includes(sentinel), false);
+    assert.equal(result.stderr.includes(password), false);
+  }
 });
 
 test("password-only login creates signed private 12h production cookie; logout clears it", async () => {
@@ -105,7 +122,24 @@ test("bad inputs and missing configuration never authenticate; unauthorized sync
   assert.equal((await auth.login(request())).status, 503);
   const h = load("handlers").createHttpHandlers({ environment, liveApplication: () => assert.fail("unauthenticated composition") });
   assert.equal((await h.sync(request({ mode: "live", targetId: "11111111-1111-4111-8111-111111111111" }))).status, 401);
+  const invalid = load("handlers").createHttpHandlers({ environment: { SATYA_PULSE_MODE: "invalid" } });
+  assert.equal((await invalid.sync(request({}))).status, 401);
   for (const relative of ["src/app/api/auth/x/start/route.ts", "src/app/api/auth/x/callback/route.ts", "src/components/dashboard/x-login.tsx", "src/lib/http/x-login.ts"]) {
     assert.equal(existsSync(path.join(root, relative)), false);
   }
+});
+
+test("daily admin sync always composes a 24h collector without mutating broader cold-start settings", async () => {
+  const settings = { collectionLookbackHours: 168 };
+  const pool = {};
+  const app = {};
+  const result = await load("handlers").incrementalLiveApplication(environment, () => ({ settings, pool }),
+    (receivedPool, receivedSettings, receivedEnvironment) => {
+      assert.equal(receivedPool, pool);
+      assert.equal(receivedSettings.collectionLookbackHours, 24);
+      assert.equal(receivedEnvironment, environment);
+      return app;
+    });
+  assert.equal(result, app);
+  assert.equal(settings.collectionLookbackHours, 168);
 });

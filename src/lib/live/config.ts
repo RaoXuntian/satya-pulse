@@ -29,7 +29,6 @@ export interface LiveSettings {
   readonly collectionLookbackHours: number;
   readonly transactionTimeoutMs: number;
   readonly credits: ReadCredits;
-  readonly login?: HttpAuthorization;
   readonly coldStart?: ColdStartSettings;
 }
 
@@ -77,7 +76,7 @@ function scope(value: unknown): value is ActivityScope {
 }
 function http(value: unknown): value is HttpAuthorization {
   return record(value) && nonempty(value.taskId) && (value.kind === "probe" || value.kind === "sync") &&
-    nonempty(value.operator) && positive(value.maxRequests) &&
+    nonempty(value.operator) && positive(value.maxRequests) && value.maxRequests <= 10_000 &&
     stringArray(value.endpoints) && stringArray(value.fields) && stringArray(value.requestTypes);
 }
 function evidence(value: unknown): value is EvidenceRecord {
@@ -112,7 +111,6 @@ export function readLiveSettings(environment: RuntimeEnvironment = process.env):
     const input: unknown = JSON.parse(raw);
     const lookbackHours = record(input) ? collectionLookbackHours(input.collectionLookbackHours) : null;
     if (!record(input) || lookbackHours === null || !scope(input.scope) || !http(input.http) || !configInput(input.config) ||
-        (input.login !== undefined && (!http(input.login) || input.login.kind !== "probe")) ||
         !record(input.credits) || !nonempty(input.credits.id) ||
         !positive(input.credits.totalUnits) || input.credits.totalUnits > 2000 ||
         !positive(input.credits.dailyUnits) || input.credits.dailyUnits > input.credits.totalUnits ||
@@ -147,7 +145,6 @@ export function readLiveSettings(environment: RuntimeEnvironment = process.env):
         config.maxAnalyses > 200 || config.maxLookupIdsPerRoot > 20 || config.requestedPageSize > 100 ||
         input.hostRequestLimitMs < config.maxRuntimeMs + config.leaseGraceMs ||
         input.transactionTimeoutMs > config.t11.commitGuardMs || input.http.operator !== input.operator || input.http.kind !== "sync" ||
-        (input.login !== undefined && http(input.login) && input.login.operator !== input.operator) ||
         config.revisitTtlMs !== 14 * 86400_000 || config.baseVisitIntervalMs !== 12 * 3600_000 ||
         config.maxVisitIntervalMs !== 48 * 3600_000 || config.maxReplyDepth !== 3 ||
         Date.parse(input.initialReplyFrom) > Date.now()) throw new LiveConfigurationError("invalid_config");
@@ -161,7 +158,6 @@ export function readLiveSettings(environment: RuntimeEnvironment = process.env):
       transactionTimeoutMs: input.transactionTimeoutMs,
       credits: { id: input.credits.id, totalUnits: input.credits.totalUnits, dailyUnits: input.credits.dailyUnits },
       coldStart,
-      ...(input.login && http(input.login) ? { login: input.login } : {}),
     });
   } catch (error) {
     if (error instanceof LiveConfigurationError) throw error;

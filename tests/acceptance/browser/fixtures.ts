@@ -67,6 +67,12 @@ export const test = base.extend<{ start: Start }, { compiled: string }>({
   },
 });
 export { expect };
+export async function openAdmin(page: Page, origin: string) {
+  const [name, value] = syntheticAdminCookie().split("=");
+  await page.context().addCookies([{ name, value, url: origin, httpOnly: true, sameSite: "Lax" }]);
+  await page.goto(`${origin}/admin`);
+  await expect(page.getByRole("heading", { name: "管理员控制台" })).toBeVisible();
+}
 export async function read(request: APIRequestContext, origin: string, url: string, status = 200) {
   const response = await request.get(`${origin}${url}`);
   expect(response.status()).toBe(status);

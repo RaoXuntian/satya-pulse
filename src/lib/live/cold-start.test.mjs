@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import test, { after, before } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { createIsolatedPostgres } from "../db/testing/postgres-cluster.mjs";
 
 const output = path.join(process.cwd(), ".test-build", `cold-start-${randomUUID()}`);
@@ -24,6 +25,7 @@ const { reserveColdStartSpend, settleColdStartSpend } = load("live/cold-start-bu
 const { recentSearchFloorIso } = load("platforms/x/reliability");
 const { PostgresLeaseStore } = load("sync/lease");
 const { liveLimits } = load("live/database");
+const { createLiveApplication } = load("live/application");
 let cluster;
 before(async () => { cluster = await createIsolatedPostgres(); });
 after(async () => { await cluster?.dispose(); rmSync(output, { recursive: true, force: true }); });
@@ -116,6 +118,22 @@ test("fixed 3/5/7-day windows and conservative validated defaults", () => {
     { maxPagesPerStream: 0 }, { maxBatchRuntimeMs: 25001 }, { unknown: true }]) assert.throws(() => coldStartSettings(bad));
 });
 
+test("HTTP authorization configuration rejects unbounded request grants", async () => {
+  const f = await fixture();
+  const input = JSON.parse(f.env.SATYA_PULSE_LIVE_SETTINGS);
+  for (const maxRequests of [150, 10000]) {
+    input.http.maxRequests = maxRequests;
+    assert.equal(readLiveSettings({ ...f.env, SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(input) }).http.maxRequests, maxRequests);
+  }
+  for (const maxRequests of [0, 10001, 1_000_000_000, 150.5, "150"]) {
+    input.http.maxRequests = maxRequests;
+    assert.throws(() => readLiveSettings({ ...f.env, SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(input) }));
+  }
+  input.http.maxRequests = 150;
+  input.evidence.find(row => row.permission === "http_authorization").http.maxRequests = 10001;
+  assert.throws(() => readLiveSettings({ ...f.env, SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(input) }));
+});
+
 test("many pages resume the same job, expand ALL own roots before mentions and preserve fixed bounds", async () => {
   const f = await fixture({ maxRequestsPerBatch: 4 });
   const started = await startColdStart(f.pool, f.settings, f.env, 3);
@@ -129,7 +147,10 @@ test("many pages resume the same job, expand ALL own roots before mentions and p
         ? `replies:${url.searchParams.get("query").match(/conversation_id:(\d+)/)[1]}` : "mentions_search";
     calls.push(stream);
     assert.equal(url.searchParams.get("max_results"), "100");
-    if (!stream.startsWith("quotes:")) assert.equal(url.searchParams.get("start_time"), started.job.windowStart);
+    if (!stream.startsWith("quotes:")) {
+      assert.equal(url.searchParams.get("start_time"), started.job.windowStart);
+      assert.equal(url.searchParams.get("end_time"), started.job.windowEnd);
+    }
     if (stream === "timeline") return page([post("101"), post("102"), post("103")]);
     if (stream.startsWith("replies:")) {
       const root = stream.split(":")[1];
@@ -155,6 +176,73 @@ test("many pages resume the same job, expand ALL own roots before mentions and p
     assert.equal(job.spendUsd, 0.17);
     assert.equal(job.reservedUsd, 0);
   });
+});
+
+test("later reply pages reclassify earlier pending chains without extra HTTP lookups", async () => {
+  const f = await fixture({ maxRequestsPerBatch: 2 });
+  const started = await startColdStart(f.pool, f.settings, f.env, 3);
+  let replies = 0;
+  await mocked(url => {
+    assert.notEqual(url.pathname, "/2/tweets", "stored page ancestry needs no extra lookup request");
+    if (url.pathname.endsWith("/tweets")) return page([post("101")]);
+    if (url.pathname === "/2/tweets/search/recent" && url.searchParams.get("query").startsWith("conversation_id:")) {
+      replies++;
+      const id = ["304", "303", "302"][replies - 1], parent = ["303", "302", "101"][replies - 1];
+      return page([post(id, "600", { conversation_id: "101", referenced_tweets: [{ type: "replied_to", id: parent }] })],
+        replies < 3 ? `reply-page-${replies}` : undefined);
+    }
+    return page();
+  }, async () => {
+    const job = await finish(f, started.job.id);
+    assert.equal(job.status, "completed");
+    assert.equal(replies, 3);
+    const scopes = (await f.pool.query(`SELECT e.from_external_id,s.attribution,s.depth FROM edge_target_scopes s
+      JOIN post_edges e ON e.id=s.edge_id WHERE s.watch_target_id=$1 AND s.root_external_id='101'
+      ORDER BY e.from_external_id`, [targetId])).rows;
+    assert.deepEqual(scopes, [
+      { from_external_id: "302", attribution: "in_focal", depth: 1 },
+      { from_external_id: "303", attribution: "in_focal", depth: 2 },
+      { from_external_id: "304", attribution: "in_focal", depth: 3 },
+    ]);
+    assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM ancestor_lookups WHERE watch_target_id=$1 AND state='open'", [targetId])).rows[0].count, 0);
+  });
+});
+
+test("successful response near its HTTP deadline still has a protected page-commit interval", async () => {
+  const f = await fixture({ maxRequestsPerBatch: 1, maxBatchRuntimeMs: 7000 });
+  const settings = { ...f.settings, config: {
+    ...f.settings.config, t11: { ...f.settings.config.t11,
+      requestCapMs: { resolveTarget: 4000, fetchPage: 4000, lookupPosts: 4000 } },
+  } };
+  const started = await startColdStart(f.pool, settings, f.env, 3);
+  const transport = load("platforms/x/live");
+  const original = transport.createLiveXAdapter;
+  let observedDeadline;
+  transport.createLiveXAdapter = options => {
+    const actual = original(options);
+    return { ...actual, async fetchPage(input, context) {
+      observedDeadline = Date.parse(context.deadline);
+      return actual.fetchPage(input, context);
+    } };
+  };
+  let commitDeadline;
+  try {
+    await mocked(async () => {
+      const row = (await f.pool.query("SELECT expires_at FROM sync_lease WHERE singleton")).rows[0];
+      commitDeadline = row.expires_at.getTime() - settings.config.leaseGraceMs - settings.config.finalizeReserveMs;
+      assert.equal(commitDeadline - observedDeadline, settings.config.t11.commitGuardMs);
+      await delay(Math.max(0, observedDeadline - Date.now() - 150));
+      return page([post("71101")], "saved-next-page");
+    }, async () => {
+      const result = await runColdStartBatch(f.pool, settings, f.env, started.job.id);
+      assert.equal(result.kind, "ready");
+      assert.equal(result.job.streams[0].pages, 1);
+      assert.equal(result.job.streams[0].nextToken, "saved-next-page");
+      assert.equal(result.job.spendUsd, 0.015);
+      assert.equal(result.job.reservedUsd, 0);
+      assert.ok(Date.now() < commitDeadline);
+    });
+  } finally { transport.createLiveXAdapter = original; }
 });
 
 test("default 20-page terminal cap is not confused with exhaustion", async () => {
@@ -218,6 +306,96 @@ test("raw returned resources are billed even when quote time filtering discards 
   });
 });
 
+test("missing author profiles are looked up only after quotes, persisted and daily-deduplicated", async () => {
+  const f = await fixture();
+  const started = await startColdStart(f.pool, f.settings, f.env, 3);
+  const calls = [];
+  await mocked(url => {
+    calls.push(url.pathname);
+    if (url.pathname === "/2/users") {
+      assert.equal(url.searchParams.get("ids"), "760");
+      return Response.json({ data: [{ id: "760", username: "syntheticauthor", name: "Synthetic profile" }] });
+    }
+    if (url.pathname.endsWith("/tweets")) return page([post("101")]);
+    if (url.pathname === "/2/tweets/search/recent" && url.searchParams.get("query").startsWith("conversation_id:")) {
+      return page([post("76001", "760", { conversation_id: "101", referenced_tweets: [{ type: "replied_to", id: "101" }] })], undefined, []);
+    }
+    return page();
+  }, async () => {
+    const job = await finish(f, started.job.id);
+    assert.equal(job.status, "completed");
+    const lookup = job.streams.find(row => row.key === "author_lookup");
+    assert.equal(lookup.status, "exhausted"); assert.equal(lookup.pages, 1);
+    assert.equal(lookup.resultCount, 1);
+    assert.equal(calls.at(-1), "/2/users");
+    assert.equal(calls.filter(item => item === "/2/users").length, 1);
+    assert.equal(job.spendUsd, 0.030);
+    assert.equal(job.storedPosts, 2);
+    assert.equal(job.streams.reduce((sum, stream) => sum + stream.storedCount, 0), 3);
+    assert.deepEqual(job.ledger, [{
+      day: new Date().toISOString().slice(0, 10), posts: 2, authors: 2, chargedUsd: 0.030, reservedUsd: 0,
+    }]);
+    const enriched = (await f.pool.query("SELECT author_handle,author_name FROM posts WHERE external_id='76001'")).rows[0];
+    assert.equal(enriched.author_handle, "syntheticauthor");
+    assert.equal(enriched.author_name, "Synthetic profile");
+    assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM cold_start_resources WHERE resource_kind='author' AND external_id='760'")).rows[0].count, 1);
+  });
+});
+
+test("later author expansions enrich earlier posts before resolving cached author work", async () => {
+  const f = await fixture({ maxRequestsPerBatch: 1 });
+  const started = await startColdStart(f.pool, f.settings, f.env, 3);
+  let replies = 0;
+  await mocked(url => {
+    assert.notEqual(url.pathname, "/2/users", "later expansions make an extra author lookup unnecessary");
+    if (url.pathname.endsWith("/tweets")) return page([post("101")]);
+    if (url.pathname === "/2/tweets/search/recent" && url.searchParams.get("query").startsWith("conversation_id:")) {
+      replies++;
+      const data = [post(replies === 1 ? "881" : "882", "880", {
+        conversation_id: "101", referenced_tweets: [{ type: "replied_to", id: "101" }],
+      })];
+      return replies === 1 ? page(data, "later-profile", []) : page(data);
+    }
+    return page();
+  }, async () => {
+    const job = await finish(f, started.job.id);
+    assert.equal(job.status, "completed");
+    const earlier = (await f.pool.query("SELECT author_handle,author_name FROM posts WHERE external_id='881'")).rows[0];
+    assert.deepEqual(earlier, { author_handle: "fixture880", author_name: "Synthetic author" });
+    assert.equal((await f.pool.query("SELECT done FROM cold_start_author_queue WHERE job_id=$1 AND external_id='880'", [job.id])).rows[0].done, true);
+    const stream = job.streams.find(row => row.key === "author_lookup");
+    assert.equal(stream.status, "exhausted"); assert.equal(stream.pages, 0);
+  });
+});
+
+test("cold-start quote expansion is limited to authored roots, not mention-only roots", async () => {
+  const f = await fixture();
+  const started = await startColdStart(f.pool, f.settings, f.env, 3);
+  const quotes = [];
+  await mocked(url => {
+    assert.notEqual(url.pathname, "/2/users", "expansions already supplied all author profiles");
+    if (url.pathname.endsWith("/tweets")) return page([post("101")]);
+    if (url.pathname.endsWith("/mentions") || url.searchParams.get("query")?.startsWith("@")) return page([post("301", "600")]);
+    if (url.pathname.endsWith("/quote_tweets")) quotes.push(url.pathname);
+    return page();
+  }, async () => {
+    const job = await finish(f, started.job.id);
+    assert.equal(job.status, "completed");
+    assert.deepEqual(quotes, ["/2/tweets/101/quote_tweets"]);
+    assert.equal(job.streams.some(stream => stream.rootExternalId === "301"), false);
+    assert.equal(job.streams.some(stream => stream.key === "author_lookup"), false);
+    assert.equal(job.spendUsd, 0.030);
+    assert.equal(job.storedPosts, 2);
+    assert.equal(job.streams.reduce((sum, stream) => sum + stream.storedCount, 0), 3);
+    assert.deepEqual(job.ledger, [{
+      day: new Date().toISOString().slice(0, 10), posts: 2, authors: 2, chargedUsd: 0.030, reservedUsd: 0,
+    }]);
+    const mention = (await f.pool.query(`SELECT relations FROM post_target_links l
+      JOIN posts p ON p.id=l.post_id WHERE p.external_id='301' AND l.watch_target_id=$1`, [targetId])).rows[0];
+    assert.deepEqual(mention.relations, ["mention"]);
+  });
+});
+
 test("aged fixed search window is explicit outside_7d_window without moving its cursor", async () => {
   const f = await fixture();
   const started = await startColdStart(f.pool, f.settings, f.env, 7);
@@ -228,6 +406,24 @@ test("aged fixed search window is explicit outside_7d_window without moving its 
     assert.equal(job.status, "completed");
     assert.equal(job.windowStart, old);
     assert.equal(job.streams.find(row => row.key === "mentions_search").status, "outside_7d_window");
+  });
+});
+
+test("a new seven-day search retains its exact persisted start inside the safety margin", async () => {
+  const f = await fixture({ maxRequestsPerBatch: 2 });
+  const started = await startColdStart(f.pool, f.settings, f.env, 7);
+  let searches = 0;
+  await mocked(url => {
+    if (url.pathname === "/2/tweets/search/recent") {
+      searches++;
+      assert.equal(url.searchParams.get("start_time"), started.job.windowStart);
+    }
+    return page();
+  }, async () => {
+    const job = await finish(f, started.job.id);
+    assert.equal(job.status, "completed");
+    assert.equal(searches, 1);
+    assert.equal(job.windowStart, started.job.windowStart);
   });
 });
 
@@ -243,13 +439,47 @@ test("X credit exhaustion is durable and never reported complete", async () => {
   });
 });
 
+test("incremental sync preserves the typed X credit exhaustion error", async () => {
+  const f = await fixture();
+  const settings = { ...f.settings, credits: { id: "incremental-credits", totalUnits: 2000, dailyUnits: 2000 } };
+  await mocked(() => Response.json({
+    title: "CreditsDepleted", type: "https://api.x.com/2/problems/credits-depleted",
+  }, { status: 402 }), async () => {
+    const result = await runLiveSync(f.pool, settings, f.env);
+    assert.equal(result.kind, "finished");
+    assert.ok(result.job.errors.some(error => error.code === "x_credits_exhausted"));
+    assert.equal(result.job.errors.some(error => error.code === "unexpected_internal"), false);
+  });
+});
+
+test("HTTP application's incremental sync stays at 24 hours despite legacy seven-day settings", async () => {
+  const f = await fixture();
+  const settings = { ...f.settings, collectionLookbackHours: 168,
+    credits: { id: "incremental-window", totalUnits: 2000, dailyUnits: 2000 } };
+  const app = createLiveApplication(f.pool, settings, f.env);
+  let requests = 0;
+  await mocked(url => {
+    requests++;
+    const start = Date.parse(url.searchParams.get("start_time"));
+    assert.ok(start >= Date.now() - 86400_000 - 5000);
+    return url.pathname.endsWith("/tweets") ? page([
+      post("99001", "500", { created_at: new Date(Date.now() - 3 * 86400_000).toISOString() }),
+    ]) : page();
+  }, async () => {
+    const result = await app.runSync(targetId);
+    assert.equal(result.kind, "finished");
+    assert.equal(requests, 2);
+    assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM posts WHERE external_id='99001'")).rows[0].count, 0);
+  });
+});
+
 test("concurrent cold-start batches and incremental work share one global lock", async () => {
   const f = await fixture();
   const starts = await Promise.all([startColdStart(f.pool, f.settings, f.env, 3), startColdStart(f.pool, f.settings, f.env, 5)]);
   assert.deepEqual(starts.map(row => row.kind).sort(), ["busy", "ready"]);
   const id = starts.find(row => row.kind === "ready").job.id;
   const incremental = await runLiveSync(f.pool, f.settings, f.env);
-  assert.equal(incremental.kind, "busy"); assert.equal(incremental.jobId, id);
+  assert.deepEqual(incremental, { kind: "rejected", code: "active_lease" });
   let resolveEntered, release;
   const entered = new Promise(resolve => { resolveEntered = resolve; });
   const pending = new Promise(resolve => { release = resolve; });
@@ -262,9 +492,108 @@ test("concurrent cold-start batches and incremental work share one global lock",
     await entered;
     const competitor = await runColdStartBatch(f.pool, f.settings, f.env, id);
     assert.equal(competitor.kind, "busy");
+    const active = await readColdStartJob(f.pool, f.settings, id);
+    assert.equal(active.batchActive, true);
+    assert.equal(active.resumable, false);
+    const duplicateResume = await resumeColdStart(f.pool, f.settings, f.env, id);
+    assert.equal(duplicateResume.kind, "busy");
     release();
     assert.equal((await running).kind, "ready");
   });
+});
+
+test("incremental contention returns a readable sync job, never the collection-lock UUID", async () => {
+  const f = await fixture();
+  const settings = { ...f.settings, credits: { id: "busy-incremental", totalUnits: 2000, dailyUnits: 2000 } };
+  const app = createLiveApplication(f.pool, settings, f.env);
+  let release, entered;
+  const pending = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  let first = true;
+  await mocked(async () => {
+    if (first) { first = false; entered(); await pending; }
+    return page();
+  }, async () => {
+    const running = app.runSync(targetId);
+    await started;
+    try {
+      const competing = await app.runSync(targetId);
+      assert.equal(competing.kind, "busy");
+      const lease = (await f.pool.query("SELECT owner_job_id FROM sync_lease WHERE singleton")).rows[0];
+      const lock = (await f.pool.query("SELECT owner_id FROM collection_job_lock WHERE singleton")).rows[0];
+      assert.equal(competing.jobId, lease.owner_job_id);
+      assert.notEqual(competing.jobId, lock.owner_id);
+      assert.equal((await app.readJob(competing.jobId)).id, competing.jobId);
+    } finally { release(); }
+    assert.equal((await running).kind, "finished");
+  });
+});
+
+test("a valid orphan batch lease rejects resume until expiry, then the same cold job resumes", async () => {
+  const f = await fixture();
+  const app = createLiveApplication(f.pool, f.settings, f.env);
+  const admitted = await app.coldStart.start(3);
+  const orphan = await new PostgresLeaseStore(f.pool, liveLimits(f.settings)).beginJob(f.settings.config, "live");
+  await assert.rejects(app.coldStart.resume(admitted.runId), /active_lease/);
+  const busy = await resumeColdStart(f.pool, f.settings, f.env, admitted.runId);
+  assert.equal(busy.kind, "busy");
+  assert.equal(busy.expiresAt, orphan.token.expiresAt);
+  assert.equal((await readColdStartJob(f.pool, f.settings, admitted.runId)).resumable, false);
+  await f.pool.query("UPDATE sync_lease SET expires_at=clock_timestamp()-interval '1 second' WHERE owner_job_id=$1", [orphan.token.jobId]);
+  assert.deepEqual(await app.coldStart.resume(admitted.runId), admitted);
+  await mocked(() => page(), () => app.coldStart.run(admitted.runId));
+  assert.equal((await app.coldStart.status()).run.status, "completed");
+});
+
+test("admin service facade admits durably, exposes its view and chains bounded batches", async () => {
+  const f = await fixture({ maxRequestsPerBatch: 1 });
+  const service = createLiveApplication(f.pool, f.settings, f.env).coldStart;
+  assert.equal((await service.status()).run, null);
+  assert.deepEqual((await service.status()).options.map(option => option.days), [3, 5, 7]);
+  const admitted = await service.start(3);
+  await assert.rejects(service.start(5), /active_lease/);
+  const pending = await service.status();
+  assert.equal(pending.run.id, admitted.runId);
+  assert.equal(pending.run.days, 3);
+  assert.equal(pending.run.budgetUsd, 9.44);
+  await mocked(() => page(), async () => { await service.run(admitted.runId); });
+  const final = await service.status();
+  assert.equal(final.run.status, "completed");
+  assert.equal(final.run.completedSlices, final.run.totalSlices);
+  assert.equal(final.run.resumable, false);
+  assert.equal(final.run.storedPosts, 0);
+  assert.deepEqual(final.run.ledger, [{
+    day: new Date().toISOString().slice(0, 10), posts: 0, authors: 0, chargedUsd: 0, reservedUsd: 0,
+  }]);
+  assert.ok(final.run.slices.every(slice => slice.from === final.run.from && slice.to === final.run.to));
+});
+
+test("a zero-progress batch pauses durably instead of spinning the server chain", async () => {
+  const f = await fixture();
+  const service = createLiveApplication(f.pool, f.settings, f.env).coldStart;
+  const admitted = await service.start(3);
+  const transport = load("platforms/x/live");
+  const original = transport.createLiveXAdapter;
+  let attempts = 0;
+  transport.createLiveXAdapter = options => ({
+    ...original(options),
+    async fetchPage() {
+      attempts++;
+      return { ok: false, error: { code: "request_timeout", httpStatus: null, retryAfter: null } };
+    },
+  });
+  try { await service.run(admitted.runId); }
+  finally { transport.createLiveXAdapter = original; }
+  const stopped = await readColdStartJob(f.pool, f.settings, admitted.runId);
+  assert.equal(attempts, 1);
+  assert.equal(stopped.status, "paused");
+  assert.equal(stopped.stopReason, "stopped_no_progress");
+  assert.equal(stopped.resumable, true);
+  assert.equal(stopped.httpAttempts, 0);
+  assert.equal((await f.pool.query("SELECT owner_id FROM collection_job_lock WHERE singleton")).rows[0].owner_id, null);
+  await service.resume(admitted.runId);
+  await mocked(() => page(), () => service.run(admitted.runId));
+  assert.equal((await service.status()).run.status, "completed");
 });
 
 test("daily unique resource settlement is atomic, idempotent and charges again on another UTC day", async () => {
@@ -285,7 +614,10 @@ test("daily unique resource settlement is atomic, idempotent and charges again o
   const nextDay = await reserve();
   await f.pool.query("UPDATE cold_start_requests SET usage_day=usage_day+1 WHERE id=$1", [nextDay]);
   await inTransaction(f.pool, tx => settleColdStartSpend(tx, nextDay, ["101"], ["500"]));
-  assert.equal((await readColdStartJob(f.pool, f.settings, started.job.id)).spendUsd, 0.030);
+  const final = await readColdStartJob(f.pool, f.settings, started.job.id);
+  assert.equal(final.spendUsd, 0.030);
+  assert.equal(final.ledger.length, 2);
+  assert.ok(final.ledger.every(day => day.posts === 1 && day.authors === 1 && day.chargedUsd === 0.015));
 });
 
 test("stale batch lease resumes the same durable job without skipping its saved page", async () => {
@@ -296,6 +628,9 @@ test("stale batch lease resumes the same durable job without skipping its saved 
   const stale = await lease.beginJob(f.settings.config, "live");
   await f.pool.query("UPDATE sync_jobs SET started_at=clock_timestamp()-interval '1 minute' WHERE id=$1", [stale.token.jobId]);
   await f.pool.query("UPDATE sync_lease SET expires_at=clock_timestamp()-interval '1 second' WHERE owner_job_id=$1", [stale.token.jobId]);
+  const interrupted = await readColdStartJob(f.pool, f.settings, started.job.id);
+  assert.equal(interrupted.batchActive, false);
+  assert.equal(interrupted.resumable, true);
   await mocked(url => {
     if (url.pathname.endsWith("/tweets")) assert.equal(url.searchParams.get("pagination_token"), "saved-page");
     return page();
@@ -306,6 +641,63 @@ test("stale batch lease resumes the same durable job without skipping its saved 
     assert.equal((await f.pool.query("SELECT status FROM sync_jobs WHERE id=$1", [stale.token.jobId])).rows[0].status, "interrupted");
     const staleWrite = await lease.withLease(stale.token, new Date(Date.now() + 1000).toISOString(), async () => assert.fail("stale write"));
     assert.equal(staleWrite.kind, "lease_lost");
+  });
+});
+
+test("page rows, unique spend, counters and cursor roll back atomically on commit failure", async () => {
+  const f = await fixture();
+  const started = await startColdStart(f.pool, f.settings, f.env, 3);
+  await f.pool.query(`CREATE FUNCTION st21_reject_page() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF NEW.pages > OLD.pages THEN RAISE EXCEPTION 'synthetic commit failure'; END IF; RETURN NEW; END $$;
+    CREATE TRIGGER st21_reject_page BEFORE UPDATE ON cold_start_streams FOR EACH ROW EXECUTE FUNCTION st21_reject_page()`);
+  try {
+    await mocked(url => url.pathname.endsWith("/tweets") ? page([post("97001")]) : page(), async () => {
+      const failed = await finish(f, started.job.id);
+      assert.equal(failed.status, "paused");
+      assert.equal(failed.streams[0].pages, 0);
+      assert.equal(failed.streams[0].resultCount, 0);
+      assert.equal(failed.spendUsd, 0);
+      assert.equal(failed.reservedUsd, 1.5);
+      assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM posts WHERE external_id='97001'")).rows[0].count, 0);
+      assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM cold_start_resources")).rows[0].count, 0);
+    });
+  } finally { await f.pool.query("DROP TRIGGER st21_reject_page ON cold_start_streams; DROP FUNCTION st21_reject_page()"); }
+  await resumeColdStart(f.pool, f.settings, f.env, started.job.id);
+  await mocked(url => url.pathname.endsWith("/tweets") ? page([post("97001")]) : page(), async () => {
+    const resumed = await finish(f, started.job.id);
+    assert.equal(resumed.status, "completed");
+    assert.equal(resumed.streams[0].storedCount, 1);
+    assert.equal(resumed.spendUsd, 0.015);
+    // Unknown interrupted responses stay conservatively reserved, not silently refunded.
+    assert.equal(resumed.reservedUsd, 1.5);
+  });
+});
+
+test("cold-start does not replace an existing incremental checkpoint or import posts after its fixed end", async () => {
+  const f = await fixture();
+  const checkpoint = {
+    windowId: "existing-window", recoveryGeneration: 0,
+    lowerBound: { kind: "snowflake", value: "9900" }, pageToken: "existing-page",
+    candidateHighWater: { kind: "snowflake", value: "9910" }, pagesCommitted: 2, automaticRescanCount: 0,
+    queryStartTime: new Date(Date.now() - 86400_000).toISOString(),
+  };
+  await f.pool.query(`INSERT INTO sync_checkpoints
+    (watch_target_id,stream_key,cursor_kind,completed_through,open_window,window_id,recovery_generation,stream_status,reason)
+    VALUES($1,'authored_timeline','snowflake','{"kind":"snowflake","value":"9900"}',$2,'existing-window',0,'truncated','page_or_request_cap')`,
+  [targetId, checkpoint]);
+  const started = await startColdStart(f.pool, f.settings, f.env, 3);
+  await mocked(url => url.pathname.endsWith("/tweets") ? page([
+    post("98001"), post("98002", "500", { created_at: new Date(Date.parse(started.job.windowEnd) + 60000).toISOString() }),
+  ]) : page(), async () => {
+    const job = await finish(f, started.job.id);
+    assert.equal(job.streams[0].resultCount, 2);
+    assert.equal(job.streams[0].storedCount, 1);
+    assert.equal(job.streams.some(row => row.rootExternalId === "98002"), false);
+    assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM posts WHERE external_id='98002'")).rows[0].count, 0);
+    const saved = (await f.pool.query("SELECT open_window,completed_through,stream_status,reason FROM sync_checkpoints WHERE watch_target_id=$1 AND stream_key='authored_timeline'", [targetId])).rows[0];
+    assert.deepEqual(saved.open_window, checkpoint);
+    assert.equal(saved.completed_through.value, "9900");
+    assert.equal(saved.stream_status, "truncated"); assert.equal(saved.reason, "page_or_request_cap");
   });
 });
 

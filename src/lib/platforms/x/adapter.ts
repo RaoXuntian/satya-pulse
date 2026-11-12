@@ -51,6 +51,8 @@ function pageRequest(
       typeof input.stream !== "string" || !record(input.lowerBound) ||
       !Number.isInteger(input.requestedPageSize) || input.requestedPageSize < 1 ||
       (input.startTime !== undefined && instantMillis(input.startTime) === null) ||
+      (input.endTime !== undefined && (instantMillis(input.endTime) === null ||
+        (input.startTime !== undefined && Date.parse(input.endTime) <= Date.parse(input.startTime)))) ||
       input.requestedPageSize > xCandidateCapabilities.localMaxPageSize ||
       (input.pageToken !== null && (typeof input.pageToken !== "string" || !input.pageToken.trim()))) {
     return null;
@@ -103,6 +105,7 @@ function pageRequest(
     query.start_time = new Date(Math.max(Date.parse(input.startTime),
       query.start_time ? Date.parse(query.start_time) : -Infinity)).toISOString();
   }
+  if (input.endTime !== undefined && !isQuotes) query.end_time = input.endTime;
   if (isQuotes) omitQuoteWindowParams(query);
   if (isSearch && !input.fixedWindow) clampRecentSearchQuery(query, nowMs);
   return { method: "GET", path, query };
@@ -183,6 +186,7 @@ export function createNormalizedXAdapter(
       // Snapshot the frozen boundary/token before the first await.
       const { kind, value: lower } = input.lowerBound;
       const startTime = input.startTime;
+      const endTime = input.endTime;
       const hasToken = input.pageToken !== null;
       const response = await client.request(request, context);
       if (!response.ok) return response;
@@ -199,6 +203,7 @@ export function createNormalizedXAdapter(
               Date.parse(result.value.oldestPostAt) < Date.parse(startTime),
           } : {}),
           posts: result.value.posts.filter((post) => {
+            if (endTime !== undefined && post.postedAt !== null && Date.parse(post.postedAt) > Date.parse(endTime)) return false;
             if (startTime !== undefined) {
               if (post.availability === "deleted" || post.availability === "unavailable") return true;
               if (post.postedAt === null || Date.parse(post.postedAt) < Date.parse(startTime)) return false;
@@ -224,6 +229,28 @@ export function createNormalizedXAdapter(
       if (!response.ok) return response;
       const mapped = noTokenError(mapCandidateLookup(response.value, ids, new Date(clock.now()).toISOString()));
       return mapped.ok ? { ok: true, value: mapped.value.posts } : mapped;
+    },
+    async lookupAuthors(input, context) {
+      if (!Array.isArray(input) || input.length === 0 || input.length > 100 ||
+          ![...input].every(canonicalId)) return failure("invalid_payload");
+      const ids = [...new Set(input)];
+      const response = await client.request({
+        method: "GET", path: "/2/users", query: { ids: ids.join(","), "user.fields": "id,username,name" },
+      }, context);
+      if (!response.ok) return response;
+      const { body, httpStatus } = response.value;
+      if (httpStatus !== 200) {
+        const status = noTokenError(mapCandidatePage(response.value, "snowflake", new Date(clock.now()).toISOString()));
+        return status.ok ? failure("unavailable_resource", httpStatus) : status;
+      }
+      if (!record(body) || !Array.isArray(body.data) ||
+          body.data.some(user => !record(user) || !canonicalId(user.id) || !ids.includes(user.id))) {
+        return failure("invalid_payload", httpStatus);
+      }
+      const mapped = mapCandidatePage({
+        ...response.value, body: { data: [], includes: { users: body.data }, meta: { result_count: 0 } },
+      }, "snowflake", new Date(clock.now()).toISOString());
+      return mapped.ok ? { ok: true, value: mapped.value.authors ?? [] } : mapped;
     },
   });
 }

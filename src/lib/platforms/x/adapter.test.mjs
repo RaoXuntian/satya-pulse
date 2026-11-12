@@ -159,8 +159,9 @@ const deferred = () => {
 const emptyResponse = (readBody = async () => ({ data: [] })) =>
   ({ httpStatus: 200, retryAfterHeader: null, readBody });
 
-test("A14: all six candidate endpoints remain unverified, window unknown, no backfill/full archive", () => {
-  assert.equal(xCandidateCapabilities.endpoints.length, 6);
+test("A14: candidate endpoints remain unverified, window unknown, no backfill/full archive", () => {
+  assert.equal(xCandidateCapabilities.endpoints.length, 7);
+  assert.ok(xCandidateCapabilities.endpoints.includes("/2/users"));
   assert.equal(xCandidateCapabilities.status, "unverified");
   assert.equal(xCandidateCapabilities.recentSearchWindow, "unverified");
   assert.equal(xCandidateCapabilities.recentSearchWindowDays, null);
@@ -1107,4 +1108,45 @@ test("ST21 fixed cold-start search keeps its exact start across the safety margi
   clock.elapse(300_000);
   error(await fixture.adapter.fetchPage(request, context(clock)), "outside_7d_window");
   fixture.script.assertDone();
+});
+
+test("ST21 missing-author lookup is bounded GET with validated expanded profiles", async () => {
+  const fixture = scripted([step(okResponse({
+    data: [{ id: "2", username: "fake_two", name: "Synthetic Two" }, { id: "3", username: "fake_three" }],
+  }), "/2/users", { ids: "2,3", "user.fields": "id,username,name" })]);
+  const authors = value(await fixture.adapter.lookupAuthors(["2", "3", "2"], context(fixture.clock)));
+  assert.deepEqual(authors, [
+    { externalId: "2", handle: "fake_two", name: "Synthetic Two" },
+    { externalId: "3", handle: "fake_three", name: null },
+  ]);
+  for (const ids of [[], Array(101).fill("2"), ["bad"]]) {
+    error(await fixture.adapter.lookupAuthors(ids, context(fixture.clock)), "invalid_payload");
+  }
+  fixture.script.assertDone();
+});
+
+test("ST21 fixed windows send their end to timeline, mentions and searches but filter quotes locally", async () => {
+  const startTime = "2025-12-29T00:00:00.000Z";
+  const endTime = "2025-12-31T12:00:00.000Z";
+  for (const stream of ["authored_timeline", "mentions", "mentions_search", "replies:100", "quotes:100"]) {
+    const search = stream === "mentions_search" || stream.startsWith("replies:");
+    const quotes = stream.startsWith("quotes:");
+    const root = stream.includes(":") ? "100" : null;
+    const path = quotes ? "/2/tweets/100/quote_tweets" : search ? "/2/tweets/search/recent"
+      : `/2/users/1/${stream === "mentions" ? "mentions" : "tweets"}`;
+    const fixture = scripted([step(okResponse({ data: [
+      { id: "200", author_id: "2", text: "Synthetic selected post", created_at: "2025-12-31T00:00:00.000Z" },
+      { id: "300", author_id: "2", text: "Synthetic newer post", created_at: f.mappingNow },
+    ], meta: { result_count: 2 } }), path)], { rootRelations: () => ["authored"] });
+    const result = value(await fixture.adapter.fetchPage(page({
+      stream, rootExternalId: root, conversationId: root, targetHandle: "satyanadella",
+      lowerBound: { kind: search ? "time" : "snowflake", value: null },
+      startTime, endTime, fixedWindow: true,
+    }), context(fixture.clock)));
+    assert.equal(fixture.script.calls[0].query.end_time, quotes ? undefined : endTime);
+    assert.deepEqual(result.posts.map(post => post.externalId), ["200"]);
+    assert.equal(result.resultCount, 2);
+    assert.deepEqual(result.returnedPostIds, ["200", "300"]);
+    fixture.script.assertDone();
+  }
 });

@@ -14,6 +14,7 @@ export const xCandidateCapabilities = Object.freeze({
   origin: "https://api.x.com",
   endpoints: Object.freeze([
     "/2/users/by/username/:username",
+    "/2/users",
     "/2/users/:id/tweets",
     "/2/users/:id/mentions",
     "/2/tweets/:id/quote_tweets",
@@ -82,7 +83,7 @@ export interface CandidateClientOptions {
 function permittedRequest(request: CandidateRequest): boolean {
   return record(request) && request.method === "GET" &&
     typeof request.path === "string" &&
-    /^(?:\/2\/users\/by\/username\/[a-z0-9_]{1,15}|\/2\/users\/(?:0|[1-9][0-9]*)\/(?:tweets|mentions)|\/2\/tweets\/(?:0|[1-9][0-9]*)\/quote_tweets|\/2\/tweets\/search\/recent|\/2\/tweets)$/.test(request.path) &&
+    /^(?:\/2\/users|\/2\/users\/by\/username\/[a-z0-9_]{1,15}|\/2\/users\/(?:0|[1-9][0-9]*)\/(?:tweets|mentions)|\/2\/tweets\/(?:0|[1-9][0-9]*)\/quote_tweets|\/2\/tweets\/search\/recent|\/2\/tweets)$/.test(request.path) &&
     record(request.query) && Object.values(request.query).every((value) => typeof value === "string");
 }
 

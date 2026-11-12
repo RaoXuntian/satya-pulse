@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import test, { after } from "node:test";
 import { createIsolatedPostgres } from "../src/lib/db/testing/postgres-cluster.mjs";
+import { syntheticAdminCookie, syntheticAdminEnvironment } from "./http/admin-fixture.mjs";
 
 const root = process.cwd();
 const output = path.join(root, ".test-build", `live-${randomUUID()}`);
@@ -26,22 +27,21 @@ const { createDemoSyncConfig } = load("sync/demo-config");
 const { runLiveSync } = load("live/runner");
 const { inTransaction } = load("db/repositories");
 const { reserveReadCredits, readUnits } = load("live/credits");
-const { createXLoginHandlers, authorizeSignedInRefresh } = load("http/x-login");
+const { requireAdmin } = load("http/admin-auth");
 
 const origin = "https://synthetic.example";
-const admin = "synthetic-admin-token-01234567890123456789";
-const deployment = { SATYA_PULSE_DEPLOYMENT: "remote", SATYA_PULSE_MODE: "live", SATYA_PULSE_PUBLIC_ORIGIN: origin, SATYA_PULSE_ADMIN_TOKEN: admin };
+const deployment = { ...syntheticAdminEnvironment, SATYA_PULSE_DEPLOYMENT: "remote", SATYA_PULSE_MODE: "live", SATYA_PULSE_PUBLIC_ORIGIN: origin };
 const context = () => ({ jobId: "test-job", epoch: "1", lane: "discovery", deadline: new Date(Date.now() + 5000).toISOString(), signal: new AbortController().signal });
 
-test("remote reads are anonymous; writes require the server admin secret and reject cross-origin requests", () => {
+test("remote reads are anonymous; writes require an admin session and exact origin", () => {
   const request = (method, headers = {}) => new Request(`${origin}/api/targets`, { method, headers });
   assert.equal(authorizeRemoteRequest(request("GET"), false, deployment), true);
-  for (const headers of [{}, { authorization: "Bearer wrong" }, { "x-forwarded-user": "admin" }, { origin: "https://attacker.example", authorization: `Bearer ${admin}` }]) {
-    assert.equal(authorizeRemoteRequest(request("POST", headers), true, deployment), false);
+  for (const headers of [{}, { cookie: "satya-admin-session=synthetic-wrong" }, { "x-forwarded-user": "admin" }]) {
+    assert.equal(requireAdmin(request("POST", headers), deployment, true).status, 401);
   }
-  assert.equal(authorizeRemoteRequest(request("POST", { authorization: `Bearer ${admin}` }), true, deployment), true);
-  assert.equal(authorizeRemoteRequest(request("POST", { authorization: `Bearer ${admin}`, origin }), true, deployment), true);
-  assert.throws(() => authorizeRemoteRequest(request("POST"), true, { ...deployment, SATYA_PULSE_ADMIN_TOKEN: "short" }));
+  assert.equal(requireAdmin(request("POST", { cookie: syntheticAdminCookie() }), deployment, true).status, 403);
+  assert.equal(requireAdmin(request("POST", { cookie: syntheticAdminCookie(), origin: "https://attacker.example" }), deployment, true).status, 403);
+  assert.equal(requireAdmin(request("POST", { cookie: syntheticAdminCookie(), origin }), deployment, true), null);
   assert.throws(() => authorizeRemoteRequest(request("GET"), false, { ...deployment, SATYA_PULSE_PUBLIC_ORIGIN: "http://localhost:3000" }));
 });
 
@@ -49,7 +49,7 @@ test("remote unconfigured Live never falls back to fixtures; anonymous sync fail
   let composed = 0;
   const h = createHttpHandlers({ environment: deployment, application: () => { composed++; throw Error("not allowed"); }, log() {} });
   const denied = await h.sync(new Request(`${origin}/api/sync`, { method: "POST" }));
-  assert.equal(denied.status, 403);
+  assert.equal(denied.status, 401);
   const blocked = await h.targets(new Request(`${origin}/api/targets?mode=live`));
   assert.equal(blocked.status, 503);
   assert.equal((await blocked.json()).usedSampleData, false);
@@ -307,9 +307,9 @@ test("production path persists real-shaped data in isolated Postgres, preserves 
     const before = calls;
     const denied = await h.sync(new Request(`${origin}/api/sync`, { method: "POST",
       headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: "live", targetId: settings.scope.targetId }) }));
-    assert.equal(denied.status, 403); assert.equal(calls, before);
+    assert.equal(denied.status, 401); assert.equal(calls, before);
     const wrongMode = await h.sync(new Request(`${origin}/api/sync`, { method: "POST",
-      headers: { authorization: `Bearer ${admin}`, "content-type": "application/json" },
+      headers: { cookie: syntheticAdminCookie(), origin, "content-type": "application/json" },
       body: JSON.stringify({ mode: "demo", targetId: settings.scope.targetId }) }));
     assert.equal(wrongMode.status, 503);
     assert.equal(calls, before, "A Demo request must never trigger Live collection");
@@ -372,82 +372,13 @@ test("recent-window filtering freezes request parameters and preserves explicit 
   assert.equal(result.value.posts[1].text, null);
 });
 
-test("X OAuth uses one-use state/PKCE, private sessions and shared durable credit/rate limits", async () => {
+test("incremental read credits retain durable concurrency and daily limits", async () => {
   const cluster = await createIsolatedPostgres();
   const { pool } = cluster;
   try {
     for (const file of readdirSync(path.join(root, "db/migrations")).filter(file => file.endsWith(".sql")).sort()) {
       await pool.query(readFileSync(path.join(root, "db/migrations", file), "utf8"));
     }
-    const identity = await inTransaction(pool, databaseIdentity);
-    const raw = settingsFor(identity);
-    raw.login = { taskId: "synthetic-login", kind: "probe", operator: raw.operator,
-      endpoints: ["/2/oauth2/token", "/2/users/me"], fields: ["id", "access_token"], requestTypes: ["GET", "POST"], maxRequests: 10 };
-    raw.evidence.push({ ...raw.evidence.find(row => row.permission === "http_authorization"), http: raw.login });
-    const env = { ...deployment, DATABASE_URL: "injected-pool", X_BEARER_TOKEN: "synthetic-app-token",
-      X_OAUTH_CLIENT_ID: "synthetic-client", X_OAUTH_CLIENT_SECRET: "synthetic-client-secret",
-      SATYA_PULSE_AUTH_SECRET: "synthetic-session-key-01234567890123456789", SATYA_PULSE_X_SEND_ENABLED: "true",
-      SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(raw) };
-    const settings = readLiveSettings(env);
-    const app = createLiveApplication(pool, settings, env);
-    const service = () => ({ settings, pool, app, config: "synthetic" });
-    let calls = 0;
-    let verifier;
-    const auth = createXLoginHandlers({ environment: env, service, fetch: async (url, init) => {
-      calls++;
-      assert.equal(init.redirect, "error");
-      if (String(url).endsWith("/oauth2/token")) {
-        verifier = init.body.get("code_verifier");
-        assert.ok(verifier.length >= 43);
-        assert.equal(init.body.get("redirect_uri"), `${origin}/api/auth/x/callback`);
-        return Response.json({ access_token: "synthetic-user-token", token_type: "bearer" });
-      }
-      assert.equal(String(url), "https://api.x.com/2/users/me?user.fields=id");
-      return Response.json({ data: { id: "777", name: "Synthetic only" } });
-    } });
-    const signedOut = await (await auth.session(new Request(`${origin}/api/auth/session`))).json();
-    assert.deepEqual(signedOut, { enabled: true, signedIn: false });
-    const begin = await auth.begin(new Request(`${origin}/api/auth/x/start`));
-    assert.equal(begin.status, 303);
-    const authorization = new URL(begin.headers.get("location"));
-    assert.equal(authorization.origin, "https://x.com");
-    assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
-    const state = authorization.searchParams.get("state");
-    const stateCookie = begin.headers.get("set-cookie").split(";")[0];
-    assert.match(begin.headers.get("set-cookie"), /HttpOnly; Secure; SameSite=Lax/);
-    const bad = await auth.callback(new Request(`${origin}/api/auth/x/callback?state=bad&code=synthetic`, { headers: { cookie: stateCookie } }));
-    assert.equal(bad.headers.get("location"), `${origin}/?login=failed`);
-    assert.equal(calls, 0);
-    const callbackRequest = () => new Request(`${origin}/api/auth/x/callback?state=${state}&code=synthetic`, { headers: { cookie: stateCookie } });
-    const callback = await auth.callback(callbackRequest());
-    assert.equal(callback.headers.get("location"), `${origin}/`);
-    assert.equal(calls, 2);
-    const crypto = await import("node:crypto");
-    assert.equal(crypto.createHash("sha256").update(verifier).digest("base64url"), authorization.searchParams.get("code_challenge"));
-    const sessionCookie = callback.headers.getSetCookie().find(value => value.startsWith("satya-x-session=")).split(";")[0];
-    assert.ok(!JSON.stringify(await (await auth.session(new Request(`${origin}/api/auth/session`, { headers: { cookie: sessionCookie } }))).json()).includes("777"));
-    const row = (await pool.query("SELECT * FROM x_login_sessions")).rows[0];
-    assert.notEqual(row.token_hash, sessionCookie.split("=")[1]);
-    assert.notEqual(row.subject_hash, "777");
-    const replay = await auth.callback(callbackRequest());
-    assert.equal(replay.headers.get("location"), `${origin}/?login=failed`);
-    assert.equal(calls, 2);
-    const refreshRequest = (headers = {}) => new Request(`${origin}/api/sync`, { method: "POST",
-      headers: { cookie: sessionCookie, origin, ...headers } });
-    assert.equal(await authorizeSignedInRefresh(refreshRequest({ origin: "https://other.example" }), env, service), "unauthenticated");
-    assert.equal(await authorizeSignedInRefresh(refreshRequest(), env, service), "allowed");
-    assert.equal(await authorizeSignedInRefresh(refreshRequest(), env, service), "rate_limited");
-    for (let attempt = 0; attempt < 2; attempt++) {
-      await pool.query("UPDATE x_refresh_limits SET not_before=clock_timestamp()-interval '1 second'");
-      assert.equal(await authorizeSignedInRefresh(refreshRequest(), env, service), "allowed");
-    }
-    await pool.query("UPDATE x_refresh_limits SET not_before=clock_timestamp()-interval '1 second'");
-    assert.equal(await authorizeSignedInRefresh(refreshRequest(), env, service), "rate_limited", "Daily per-subject cap persists independently of the cooldown");
-    const logout = await auth.logout(new Request(`${origin}/api/auth/logout`, { method: "POST", headers: { cookie: sessionCookie, origin } }));
-    assert.equal(logout.status, 204);
-    assert.equal(await authorizeSignedInRefresh(refreshRequest(), env, service), "unauthenticated");
-    assert.equal((await pool.query("SELECT used_units FROM read_credit_balances WHERE budget_id=$1", [settings.credits.id])).rows[0].used_units, 1);
-
     const credit = { id: "synthetic-small-grant", totalUnits: 20, dailyUnits: 10 };
     const results = await Promise.allSettled([1, 2].map(() => inTransaction(pool, tx => reserveReadCredits(tx, credit, 6))));
     assert.equal(results.filter(result => result.status === "fulfilled").length, 1);

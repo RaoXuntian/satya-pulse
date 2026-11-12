@@ -137,7 +137,7 @@ The app-only `X_BEARER_TOKEN` remains exclusively for authorized GET collection.
 Store the password hash and signing secret only in `/etc/satya-pulse/app.env`, never in git,
 chat, logs, command arguments, or browser configuration.
 
-Use `npm run --silent hash:admin-password` (`scripts/hash-admin-password.mjs`) with the password
+Use `scripts/hash-admin-password` or `npm run --silent hash:admin-password` with the password
 supplied on **stdin**, not argv. The helper hides terminal input when run interactively.
 Run it privately with terminal echo disabled, and securely place its output in
 `SATYA_PULSE_ADMIN_PASSWORD_HASH`; do not copy the output into repository files.
@@ -166,7 +166,9 @@ must authorize the same limit. These remain independent safety limits, not guara
 The job persists its selected 3/5/7-day UTC range. Seven days starts at the recent-search
 floor (now minus seven days plus five minutes). Collection priority is own timeline,
 replies under every own root, mentions, the `@satyanadella -is:retweet` supplement, then
-quotes for each root. All returned author expansions are retained. The supplement upserts
+quotes for each root, then missing-author lookup through GET `/2/users` (up to 100 IDs).
+That endpoint must also be present in the scoped HTTP authorization/evidence.
+All returned author expansions are retained. The supplement upserts
 the same post IDs as other streams. Quotes send no time parameters and stop at older results.
 Pure retweets remain excluded from displayed posts.
 
@@ -190,6 +192,14 @@ do not create a replacement job to discard its spend history. X credit exhaustio
 saves `stopped_x_credits_exhausted`; replenish the provider balance before resuming.
 An interrupted process leaves saved progress for resume. Concurrent jobs return 409.
 No browser disconnect should cancel the server's bounded continuation.
+If the process loses an in-flight response before its resource IDs can be committed,
+the request's reservation remains visible separately from settled spend. It is not
+silently refunded or reported as an actual charge; reconciling that uncertain provider
+charge requires operator review. Such holds can require additional approved headroom.
+
+The old CLI/service sync path is retired. On an existing installation, use the reviewed
+upgrade procedure to remove its old service and configure the password hash; never
+mint a browser session from an administrative bearer token.
 
 Migration 007 adds cold-start job/progress, resource spend and author persistence in place.
 Migrations 001–006 remain unchanged: existing posts, IDs, links, analyses, checkpoints and

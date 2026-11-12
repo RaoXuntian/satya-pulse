@@ -65,6 +65,7 @@ def proxy_config(ip, port):
         }}
     }}
     reverse_proxy 127.0.0.1:3000 {{
+        header_up X-Real-IP {{remote_host}}
         transport http {{
             dial_timeout 5s
             response_header_timeout 35s
@@ -147,26 +148,6 @@ WantedBy=multi-user.target
 """
 
 
-def sync_unit():
-    return MARKER + """[Unit]
-Description=One explicit, bounded Satya Pulse refresh (not scheduled)
-After=satya-pulse-web.service
-
-[Service]
-Type=oneshot
-User=satya-pulse
-Group=satya-pulse
-WorkingDirectory=/opt/satya-pulse/current
-EnvironmentFile=/etc/satya-pulse/app.env
-ExecStart=/opt/satya-pulse/current/runtime/node scripts/remote-sync.mjs
-TimeoutStartSec=60
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectHome=true
-ProtectSystem=strict
-"""
-
-
 def environment_text(origin, database_password):
     return MARKER + f"""NODE_ENV=production
 NEXT_TELEMETRY_DISABLED=1
@@ -177,14 +158,24 @@ SATYA_PULSE_MODE=live
 SATYA_PULSE_BIND_ADDRESS=127.0.0.1
 SATYA_PULSE_PUBLIC_ORIGIN={origin}
 DATABASE_URL=postgresql://satya_pulse:{database_password}@127.0.0.1:5432/satya_pulse
-SATYA_PULSE_ADMIN_TOKEN={secrets.token_urlsafe(32)}
+SATYA_PULSE_ADMIN_PASSWORD_HASH=
 SATYA_PULSE_AUTH_SECRET={secrets.token_urlsafe(32)}
+SATYA_PULSE_TRUST_PROXY_IP=true
 SATYA_PULSE_LIVE_SETTINGS_FILE=/etc/satya-pulse/live-settings.json
 SATYA_PULSE_X_SEND_ENABLED=false
 X_BEARER_TOKEN=
-X_OAUTH_CLIENT_ID=
-X_OAUTH_CLIENT_SECRET=
 """
+
+
+def migrate_admin_environment(text):
+    retired = re.compile(r"^\s*(SATYA_PULSE_ADMIN_TOKEN|X_OAUTH_CLIENT_ID|X_OAUTH_CLIENT_SECRET)\s*=")
+    lines = [line for line in text.splitlines() if not retired.match(line)]
+    for key, value in (("SATYA_PULSE_ADMIN_PASSWORD_HASH", ""),
+                       ("SATYA_PULSE_AUTH_SECRET", secrets.token_urlsafe(32)),
+                       ("SATYA_PULSE_TRUST_PROXY_IP", "true")):
+        if not any(re.match(rf"^\s*{key}\s*=", line) for line in lines):
+            lines.append(f"{key}={value}")
+    return "\n".join(lines) + "\n"
 
 
 def run(args, *, input_text=None, capture=False, environment=None):
@@ -237,7 +228,7 @@ def preflight(ip, port):
             raise RuntimeError("An unmanaged satya-pulse account already exists")
         except KeyError:
             pass
-    for managed in (PROXY_CONFIG, *(Path("/etc/systemd/system") / name for name in (WEB, PROXY, "satya-pulse-sync.service"))):
+    for managed in (PROXY_CONFIG, *(Path("/etc/systemd/system") / name for name in (WEB, PROXY))):
         if managed.exists() and not managed.read_text().startswith(MARKER):
             raise RuntimeError(f"Existing unmanaged service/configuration requires review: {managed}")
     return origin
@@ -313,6 +304,11 @@ def install(args):
             (CONFIG / "live-settings.json").touch(mode=0o640)
             os.chown(CONFIG / "live-settings.json", 0, user.pw_gid)
 
+        environment_file = CONFIG / "app.env"
+        previous_environment = environment_file.read_text()
+        updated_environment = migrate_admin_environment(previous_environment)
+        if updated_environment != previous_environment:
+            owned_write(environment_file, updated_environment, 0o600)
         user = pwd.getpwnam("satya-pulse")
         cache = STATE / "cache"
         cache.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -336,7 +332,7 @@ def install(args):
             next_cache.symlink_to(cache)
         owned_write(PROXY_CONFIG, proxy_config(args.public_ip, args.port))
         PROXY_CONFIG.parent.chmod(0o755)
-        for name, content in ((WEB, web_unit()), (PROXY, proxy_unit()), ("satya-pulse-sync.service", sync_unit())):
+        for name, content in ((WEB, web_unit()), (PROXY, proxy_unit())):
             owned_write(Path("/etc/systemd/system") / name, content)
         next_link = ROOT / "current.next"
         if next_link.exists() or next_link.is_symlink():
@@ -351,6 +347,7 @@ def install(args):
         print(f"Endpoint: {origin}; open only TCP 80 and {args.port} in the cloud firewall for this application.")
         print("Health checks and HTTPS issuance are not proof of real X data. X sends remain disabled until explicit activation.")
         print("Secrets: /etc/satya-pulse/app.env (edit privately; never paste it into chat).")
+        print("Set SATYA_PULSE_ADMIN_PASSWORD_HASH using scripts/hash-admin-password.mjs; use /admin/login for all sync operations.")
         print("Activation settings: /etc/satya-pulse/live-settings.json. An empty file deliberately leaves Live unavailable.")
         print(f"Read migration metadata with: journalctl -u {WEB} -n 40 --no-pager")
 

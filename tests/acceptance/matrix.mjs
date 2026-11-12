@@ -20,7 +20,7 @@ const E = {
   retryCap: unit("collection/streams", "A10 exhausted retry budget keeps open pass"),
   revisit: unit("sync/job", "A11 protected initial analysis precedes any HTTP; revisit finds old interaction; same cursor tail"),
   backoff: unit("sync/job", "A12/A13/A47 empty 12/24/48 hour backoff never retires and failures leave due/streak intact"),
-  window: unit("platforms/x/adapter", "A14: all six candidate endpoints remain unverified, window unknown, no backfill/full archive"),
+  window: unit("platforms/x/adapter", "A14: candidate endpoints remain unverified, window unknown, no backfill/full archive"),
   pgEdge: { stage: "postgres", file: "src/lib/db/postgres.test.mjs", test: "global edge identity, scoped removal and parent resolution are idempotent and target-isolated" },
   isolatedQueries: unit("queries/queries", "Filters keep Feed and Overview consistent; scope/target isolation and UTC validation"),
   ancestor: unit("collection/ancestors", "A17 parent fills endpoints and reclassifies only current target/root"),
