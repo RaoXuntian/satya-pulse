@@ -83,7 +83,6 @@ test("cold-start requires cost/cap confirmation, polls progress and resumes the 
   await page.getByRole("button", { name: "刷新进度" }).click();
   await expect(page.getByRole("region", { name: "冷启动进度" })).toContainText("已结束（覆盖不完整）");
   await expect(page.getByRole("region", { name: "冷启动进度" })).toContainText("存在截断或窗口缺口");
-  run = Object.assign({}, run, { status: "running" });
   run = Object.assign({}, run, { status: "running", resumable: false });
   await page.getByRole("button", { name: "刷新进度" }).click();
   await expect(page.getByRole("button", { name: "继续采集", exact: true })).toHaveCount(0);
