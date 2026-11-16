@@ -21,7 +21,7 @@ export function createLiveApplication(pool: SqlPool, settings: LiveSettings, env
       const job = await readColdStartJob(pool, settings);
       const limits = coldStartSettings(settings.coldStart);
       const previewNow = Date.now();
-      const completed = (status: string) => ["exhausted", "outside_7d_window", "truncated_by_limit"].includes(status);
+      const finished = (status: string) => ["exhausted", "outside_7d_window", "truncated_by_limit"].includes(status);
       return {
         options: ([3, 5, 7] as const).map(days => ({
           days, ...coldStartWindow(days, previewNow),
@@ -29,7 +29,7 @@ export function createLiveApplication(pool: SqlPool, settings: LiveSettings, env
         })),
         run: job ? {
           id: job.id, days: job.windowDays, status: job.status, from: job.windowStart, to: job.windowEnd,
-          completedSlices: job.streams.filter(stream => completed(stream.status)).length, totalSlices: job.streams.length,
+          finishedSlices: job.streams.filter(stream => finished(stream.status)).length, totalSlices: job.streams.length,
           reads: job.streams.reduce((sum, stream) => sum + stream.resultCount, 0),
           storedPosts: job.storedPosts, ledger: job.ledger,
           spendUsd: job.spendUsd, reservedUsd: job.reservedUsd, remainingUsd: job.remainingUsd, budgetUsd: job.budgetUsd,

@@ -45,7 +45,7 @@ export interface ColdStartJob {
   windowDays: 3 | 5 | 7;
   windowStart: string;
   windowEnd: string;
-  status: "running" | "paused" | "completed";
+  status: "running" | "paused" | "completed" | "incomplete";
   stopReason: string | null;
   createdAt: string;
   updatedAt: string;
@@ -136,7 +136,7 @@ async function readJob(client: Pick<SqlClient, "query">, settings: LiveSettings,
     streams, spendUsd, reservedUsd, budgetUsd, remainingUsd: Math.max(0, budgetUsd - spendUsd - reservedUsd),
     batchActive: job.status === "running" && Boolean(batch),
     batchLeaseExpiresAt: batch?.expiresAt.toISOString() ?? null,
-    resumable: job.status !== "completed" && !batch,
+    resumable: ["running", "paused"].includes(job.status) && !batch,
     storedPosts, ledger,
   };
 }
@@ -191,7 +191,7 @@ export async function resumeColdStart(
     const lock = await collectionLock(client);
     const job = await readJob(client, settings, id);
     if (!job) return { kind: "rejected", code: "not_found" };
-    if (job.status === "completed") return { kind: "ready", job };
+    if (job.status === "completed" || job.status === "incomplete") return { kind: "ready", job };
     const other = (await client.query<{ id: string }>("SELECT id FROM cold_start_jobs WHERE status='running' AND id<>$1", [id])).rows[0];
     if (other || (lock.owner_id !== id && lock.owner_id && lock.active)) return {
       kind: "busy", jobId: other?.id ?? lock.owner_id!, expiresAt: lock.expires_at?.toISOString() ?? iso(),
@@ -470,8 +470,12 @@ export async function runColdStartBatch(
       job = (await readColdStartJob(pool, settings, id))!;
       stream = job.streams.find(row => !terminal(row.status));
       if (!stream) {
+        const incomplete = job.streams.some(row => row.status !== "exhausted");
         await fenced(async tx => {
-          await tx.query("UPDATE cold_start_jobs SET status='completed',stop_reason=NULL,completed_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1", [id]);
+          await tx.query(
+            "UPDATE cold_start_jobs SET status=$2,stop_reason=$3,completed_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1",
+            [id, incomplete ? "incomplete" : "completed", incomplete ? "incomplete_coverage" : null],
+          );
           await tx.query("UPDATE collection_job_lock SET owner_id=NULL,kind=NULL,expires_at=NULL WHERE singleton AND owner_id=$1", [id]);
         });
         break;

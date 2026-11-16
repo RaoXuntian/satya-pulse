@@ -38,7 +38,7 @@ test("cold-start requires cost/cap confirmation, polls progress and resumes the 
     }
     mutations.push(route.request().postDataJSON());
     run = { id, days: 5, status: "paused", from: "2026-11-07T00:00:00.000Z", to: "2026-11-12T00:00:00.000Z",
-      completedSlices: 1, totalSlices: 5, reads: 100, spendUsd: 1, reservedUsd: 0.1, remainingUsd: 1.4, budgetUsd: 2.5, stopReason: "rate_limited", resumable: true,
+      finishedSlices: 1, totalSlices: 5, reads: 100, spendUsd: 1, reservedUsd: 0.1, remainingUsd: 1.4, budgetUsd: 2.5, stopReason: "rate_limited", resumable: true,
       storedPosts: 90, ledger: [{ day: "2026-11-12", posts: 100, authors: 50, chargedUsd: 1, reservedUsd: 0.1 }],
       slices: [{ index: 0, key: "authored_timeline", from: "2026-11-07", to: "2026-11-08", status: "outside_7d_window", reads: 100, resultCount: 100, storedCount: 90, pages: 2 },
         { index: 1, key: "author_lookup", from: "2026-11-07", to: "2026-11-12", status: "exhausted", reads: 5, resultCount: 5, storedCount: 5, pages: 1 }] };
@@ -61,7 +61,7 @@ test("cold-start requires cost/cap confirmation, polls progress and resumes the 
   await page.getByRole("button", { name: "确认并开始" }).click();
   await expect(page.getByRole("region", { name: "冷启动进度" })).toContainText("rate_limited");
   expect(mutations).toEqual([{ days: 5, confirmed: true }]);
-  await expect(page.getByRole("progressbar", { name: "已完成分片" })).toHaveAttribute("value", "1");
+  await expect(page.getByRole("progressbar", { name: "已结束数据流" })).toHaveAttribute("value", "1");
   await expect(page.getByText("已保存去重帖子：90")).toBeVisible();
   await expect(page.getByRole("table", { name: "共享每日计费台账（UTC）" })).toContainText("2026-11-12");
   const slices = page.getByRole("table", { name: "冷启动分片详情" });
@@ -79,6 +79,11 @@ test("cold-start requires cost/cap confirmation, polls progress and resumes the 
   await expect(page.getByRole("region", { name: "冷启动进度" })).toContainText(id);
   await expect.poll(() => reads).toBeGreaterThan(3);
   expect(mutations.length).toBe(2);
+  run = Object.assign({}, run, { status: "incomplete", stopReason: "incomplete_coverage", resumable: false });
+  await page.getByRole("button", { name: "刷新进度" }).click();
+  await expect(page.getByRole("region", { name: "冷启动进度" })).toContainText("已结束（覆盖不完整）");
+  await expect(page.getByRole("region", { name: "冷启动进度" })).toContainText("存在截断或窗口缺口");
+  run = Object.assign({}, run, { status: "running" });
   run = Object.assign({}, run, { status: "running", resumable: false });
   await page.getByRole("button", { name: "刷新进度" }).click();
   await expect(page.getByRole("button", { name: "继续采集", exact: true })).toHaveCount(0);

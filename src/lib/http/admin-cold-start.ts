@@ -5,7 +5,7 @@ export interface ColdStartView {
   options: { days: 3 | 5 | 7; maxPagesPerStream: number; budgetUsd: number; estimatedCostUsd: number | null; windowStart: string; windowEnd: string }[];
   run: null | {
     id: string; days: number; status: string; from: string; to: string;
-    completedSlices: number; totalSlices: number; reads: number;
+    finishedSlices: number; totalSlices: number; reads: number;
     spendUsd: number; reservedUsd: number; remainingUsd: number; budgetUsd: number;
     storedPosts: number;
     ledger: readonly { day: string; posts: number; authors: number; chargedUsd: number; reservedUsd: number }[];

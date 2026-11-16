@@ -151,6 +151,12 @@ versioned; the installer does not replace the global Node binary or erase databa
 The running application version is checked against its activation scope. Review/update that
 scope for a new build rather than silently carrying old approvals forward.
 
+The ST-21 completion-contract release includes migration 008. The normal checksum-tracked
+migration step applies it before the new application starts; it changes only cold-start status
+metadata, preserving rows and collected data. Take a policy-approved backup and review migration
+compatibility before upgrade. Roll forward rather than running an older application against the
+new `incomplete` status.
+
 For rollback, disable X sends, restore the previous managed `current` release link, restart
 only the two Satya Pulse services, and verify migration compatibility. Do not drop the database,
 turn Live into Demo, or stop the existing port 443 application.

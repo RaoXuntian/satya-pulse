@@ -250,10 +250,29 @@ test("default 20-page terminal cap is not confused with exhaustion", async () =>
   const started = await startColdStart(f.pool, f.settings, f.env, 5);
   await mocked(url => url.pathname.endsWith("/tweets") ? page([], `page-${randomUUID()}`) : page(), async () => {
     const job = await finish(f, started.job.id);
-    assert.equal(job.status, "completed");
+    assert.equal(job.status, "incomplete");
+    assert.equal(job.stopReason, "incomplete_coverage");
+    assert.equal(job.resumable, false);
     assert.equal(job.streams[0].pages, 20);
     assert.equal(job.streams[0].status, "truncated_by_limit");
+    assert.equal((await resumeColdStart(f.pool, f.settings, f.env, started.job.id)).job.status, "incomplete");
   });
+});
+
+test("completion-contract migration reclassifies legacy completed jobs with stream gaps", async () => {
+  const f = await fixture();
+  const started = await startColdStart(f.pool, f.settings, f.env, 3);
+  await f.pool.query("UPDATE cold_start_jobs SET status='completed' WHERE id=$1", [started.job.id]);
+  await f.pool.query(
+    "UPDATE cold_start_streams SET status='truncated_by_limit' WHERE job_id=$1 AND stream_key='authored_timeline'",
+    [started.job.id],
+  );
+  await f.pool.query(readFileSync("db/migrations/008_cold_start_completion_contract.sql", "utf8"));
+  const job = await readColdStartJob(f.pool, f.settings, started.job.id);
+  assert.equal(job.status, "incomplete");
+  assert.equal(job.stopReason, "incomplete_coverage");
+  assert.equal(job.resumable, false);
+  assert.equal(job.streams.find(row => row.key === "authored_timeline").status, "truncated_by_limit");
 });
 
 test("budget preflight sends no request and top-up resumes the same saved cursor", async () => {
@@ -404,7 +423,9 @@ test("aged fixed search window is explicit outside_7d_window without moving its 
   await f.pool.query("UPDATE cold_start_jobs SET window_start=$2 WHERE id=$1", [started.job.id, old]);
   await mocked(url => { assert.notEqual(url.pathname, "/2/tweets/search/recent"); return page(); }, async () => {
     const job = await finish(f, started.job.id);
-    assert.equal(job.status, "completed");
+    assert.equal(job.status, "incomplete");
+    assert.equal(job.stopReason, "incomplete_coverage");
+    assert.equal(job.resumable, false);
     assert.equal(job.windowStart, old);
     assert.equal(job.streams.find(row => row.key === "mentions_search").status, "outside_7d_window");
   });
@@ -566,7 +587,7 @@ test("admin service facade admits durably, exposes its view and chains bounded b
   await mocked(() => page(), async () => { await service.run(admitted.runId); });
   const final = await service.status();
   assert.equal(final.run.status, "completed");
-  assert.equal(final.run.completedSlices, final.run.totalSlices);
+  assert.equal(final.run.finishedSlices, final.run.totalSlices);
   assert.equal(final.run.resumable, false);
   assert.equal(final.run.storedPosts, 0);
   assert.deepEqual(final.run.ledger, [{

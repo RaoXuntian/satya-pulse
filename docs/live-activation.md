@@ -176,8 +176,9 @@ Progress shows pages, stored counts, summed source `meta.result_count`, final st
 the durable spend ledger. Stored counts and result counts can differ due to duplicates,
 retweets, local time filtering and focal classification. `exhausted`, `truncated_by_limit`
 and `outside_7d_window` are terminal stream states; the latter means
-**已超出 7 天窗口，无法补齐**. A complete job may still have explicit truncation or window gaps;
-inspect every stream rather than treating the job label as proof of full historical coverage.
+**已超出 7 天窗口，无法补齐**. A job is `completed` only when every stream is `exhausted`.
+When all streams have stopped but any is truncated or outside the supported window, the job is
+`incomplete` with `incomplete_coverage`; inspect each stream's status for the specific gap.
 
 Before each page the server requires headroom for 100 posts and 100 authors ($1.50).
 Actual returned resources settle at $0.005/post and $0.010/author with UTC-day deduplication.
@@ -202,10 +203,12 @@ upgrade procedure to remove its old service and configure the password hash; nev
 mint a browser session from an administrative bearer token.
 
 Migration 007 adds cold-start job/progress, resource spend and author persistence in place.
-Migrations 001–006 remain unchanged: existing posts, IDs, links, analyses, checkpoints and
-legacy tables are preserved. Old OAuth tables are inert, not dropped. Apply migrations with
-the existing checksum-tracked migration command after taking a policy-approved backup;
-this task does not run migrations against the VM or authorize deployment.
+Migration 008 adds the `incomplete` terminal job state and reclassifies previously completed
+jobs that contain truncated or outside-window streams. Migrations 001–007 remain unchanged:
+existing posts, IDs, links, analyses, checkpoints and legacy tables are preserved. Old OAuth
+tables are inert, not dropped. Apply migrations with the existing checksum-tracked migration
+command after taking a policy-approved backup; this task does not run migrations against the VM
+or authorize deployment.
 
 ### Historical cache and the recent window
 

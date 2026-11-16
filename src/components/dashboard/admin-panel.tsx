@@ -18,7 +18,8 @@ const errorText: Record<string, string> = {
 };
 function safeError(code: string) { return Object.hasOwn(errorText, code) ? errorText[code] : "操作未确认。请查看已保存进度后重试。"; }
 const statusText: Record<string, string> = {
-  running: "采集中", paused: "已暂停", completed: "已完成", pending: "等待采集", exhausted: "已采集至窗口末尾",
+  running: "采集中", paused: "已暂停", completed: "已完整采集", incomplete: "已结束（覆盖不完整）",
+  incomplete_coverage: "存在截断或窗口缺口", pending: "等待采集", exhausted: "已采集至窗口末尾",
   outside_7d_window: "已超出 7 天窗口，无法补齐", truncated_by_limit: "达到每流页数上限",
   rate_limited: "接口限流", stopped_budget_cap: "达到费用硬上限", stopped_x_credits_exhausted: "X 额度已用尽",
   stopped_no_progress: "本批次无有效进展，任务已暂停", author_lookup_unavailable: "作者资料接口不可用",
@@ -103,10 +104,10 @@ export function AdminPanel() {
         </div>}
         {run && <section aria-label="冷启动进度" aria-live="polite" className="mt-5 space-y-3">
           <p className="break-all font-mono text-xs">任务 {run.id}</p>
-          <p>状态：{statusLabel(run.status)} · 数据流 {run.completedSlices}/{run.totalSlices} · 返回资源 {run.reads}</p>
+          <p>状态：{statusLabel(run.status)} · 已结束数据流 {run.finishedSlices}/{run.totalSlices} · 返回资源 {run.reads}</p>
           {run.storedPosts !== undefined && <p>已保存去重帖子：{run.storedPosts}</p>}
           <p>已计费估算 ${run.spendUsd.toFixed(2)} · 预留 ${run.reservedUsd.toFixed(2)} · 剩余 ${run.remainingUsd.toFixed(2)} / ${run.budgetUsd.toFixed(2)} USD</p>
-          <progress aria-label="已完成分片" className="w-full" max={Math.max(1, run.totalSlices)} value={run.completedSlices} />
+          <progress aria-label="已结束数据流" className="w-full" max={Math.max(1, run.totalSlices)} value={run.finishedSlices} />
           <p className="break-words text-xs">固定 UTC 窗口：{run.from} → {run.to}</p>
           {run.stopReason && <p className="text-sm text-amber-900">停止原因：{statusLabel(run.stopReason)}</p>}
           {run.resumable && <Button disabled={pending || sync.pending} onClick={() => void mutate(true)}>继续采集</Button>}
