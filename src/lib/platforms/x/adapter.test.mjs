@@ -1115,13 +1115,34 @@ test("ST21 missing-author lookup is bounded GET with validated expanded profiles
     data: [{ id: "2", username: "fake_two", name: "Synthetic Two" }, { id: "3", username: "fake_three" }],
   }), "/2/users", { ids: "2,3", "user.fields": "id,username,name" })]);
   const authors = value(await fixture.adapter.lookupAuthors(["2", "3", "2"], context(fixture.clock)));
-  assert.deepEqual(authors, [
-    { externalId: "2", handle: "fake_two", name: "Synthetic Two" },
-    { externalId: "3", handle: "fake_three", name: null },
-  ]);
+  assert.deepEqual(authors, {
+    authors: [
+      { externalId: "2", handle: "fake_two", name: "Synthetic Two" },
+      { externalId: "3", handle: "fake_three", name: null },
+    ],
+    errors: [],
+  });
   for (const ids of [[], Array(101).fill("2"), ["bad"]]) {
     error(await fixture.adapter.lookupAuthors(ids, context(fixture.clock)), "invalid_payload");
   }
+  fixture.script.assertDone();
+});
+
+test("ST21 author lookup preserves sanitized per-ID failures without exposing provider values", async () => {
+  const fixture = scripted([step(okResponse({
+    data: [{ id: "2", username: "fake_two", name: "Synthetic Two" }],
+    errors: [{
+      resource_id: "3", type: "https://api.x.com/2/problems/resource-not-found",
+      title: "Not Found Error", parameters: { ids: ["3"] }, detail: "private provider detail",
+    }],
+  }), "/2/users", { ids: "2,3", "user.fields": "id,username,name" })]);
+  const result = value(await fixture.adapter.lookupAuthors(["2", "3"], context(fixture.clock)));
+  assert.deepEqual(result.authors, [{ externalId: "2", handle: "fake_two", name: "Synthetic Two" }]);
+  assert.deepEqual(result.errors, [{
+    externalId: "3",
+    problem: { httpStatus: 200, errorType: "resource-not-found", errorTitle: "Not Found Error", parameters: ["ids"] },
+  }]);
+  assert.equal(JSON.stringify(result).includes("private provider detail"), false);
   fixture.script.assertDone();
 });
 

@@ -250,7 +250,7 @@ test("default 20-page terminal cap is not confused with exhaustion", async () =>
   const started = await startColdStart(f.pool, f.settings, f.env, 5);
   await mocked(url => url.pathname.endsWith("/tweets") ? page([], `page-${randomUUID()}`) : page(), async () => {
     const job = await finish(f, started.job.id);
-    assert.equal(job.status, "incomplete");
+    assert.equal(job.status, "incomplete", JSON.stringify(job));
     assert.equal(job.stopReason, "incomplete_coverage");
     assert.equal(job.resumable, false);
     assert.equal(job.streams[0].pages, 20);
@@ -269,7 +269,7 @@ test("completion-contract migration reclassifies legacy completed jobs with stre
   );
   await f.pool.query(readFileSync("db/migrations/008_cold_start_completion_contract.sql", "utf8"));
   const job = await readColdStartJob(f.pool, f.settings, started.job.id);
-  assert.equal(job.status, "incomplete");
+  assert.equal(job.status, "incomplete", JSON.stringify(job));
   assert.equal(job.stopReason, "incomplete_coverage");
   assert.equal(job.resumable, false);
   assert.equal(job.streams.find(row => row.key === "authored_timeline").status, "truncated_by_limit");
@@ -358,6 +358,127 @@ test("missing author profiles are looked up only after quotes, persisted and dai
     assert.equal(enriched.author_handle, "syntheticauthor");
     assert.equal(enriched.author_name, "Synthetic profile");
     assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM cold_start_resources WHERE resource_kind='author' AND external_id='760'")).rows[0].count, 1);
+  });
+});
+
+test("partial author lookup keeps per-ID failures queued, retries them, and settles only returned resources", async () => {
+  const f = await fixture({ maxRequestsPerBatch: 1, maxPagesPerStream: 3 });
+  let lookupCalls = 0;
+  const requests = [];
+  await mocked(url => {
+    if (url.pathname === "/2/users") {
+      lookupCalls++;
+      requests.push(url.searchParams.get("ids"));
+      if (lookupCalls === 1) return Response.json({
+        data: [{ id: "760", username: "syntheticauthor", name: "Synthetic author" }],
+        errors: [{ resource_id: "761", type: "https://api.x.com/2/problems/resource-not-found",
+          title: "Not Found Error", parameters: { ids: ["761"] }, detail: "private provider data" }],
+      });
+      assert.equal(url.searchParams.get("ids"), "761");
+      return Response.json({ data: [{ id: "761", username: "recoveredauthor", name: "Recovered author" }] });
+    }
+    if (url.pathname.endsWith("/tweets")) return page([post("101")]);
+    if (url.pathname === "/2/tweets/search/recent" && url.searchParams.get("query").startsWith("conversation_id:")) {
+      return page([
+        post("76001", "760", { conversation_id: "101", referenced_tweets: [{ type: "replied_to", id: "101" }] }),
+        post("76101", "761", { conversation_id: "101", referenced_tweets: [{ type: "replied_to", id: "101" }] }),
+      ], undefined, []);
+    }
+    return page();
+  }, async () => {
+    const started = await startColdStart(f.pool, f.settings, f.env, 3);
+    for (let attempt = 0; attempt < 30 && lookupCalls === 0; attempt++) {
+      const batch = await runColdStartBatch(f.pool, f.settings, f.env, started.job.id);
+      assert.equal(batch.kind, "ready");
+      assert.equal(batch.job.status, "running");
+    }
+    assert.equal(lookupCalls, 1);
+    const queued = (await f.pool.query(
+      "SELECT external_id,done,last_error FROM cold_start_author_queue WHERE job_id=$1 ORDER BY external_id", [started.job.id],
+    )).rows;
+    assert.equal(queued.find(row => row.external_id === "760").done, true);
+    assert.equal(queued.find(row => row.external_id === "760").last_error, null);
+    assert.equal(queued.find(row => row.external_id === "761").done, false);
+    assert.deepEqual(queued.find(row => row.external_id === "761").last_error, {
+      httpStatus: 200, errorType: "resource-not-found", errorTitle: "Not Found Error", parameters: ["ids"],
+    });
+    assert.equal(JSON.stringify(queued).includes("private provider data"), false);
+    const job = await finish(f, started.job.id);
+    assert.equal(job.status, "completed");
+    assert.deepEqual(requests, ["760,761", "761"]);
+    assert.equal(job.streams.find(stream => stream.key === "author_lookup").status, "exhausted");
+    assert.equal(job.streams.find(stream => stream.key === "author_lookup").pages, 2);
+    assert.equal(job.streams.find(stream => stream.key === "author_lookup").authorErrors.length, 0);
+    assert.equal((await f.pool.query(
+      "SELECT count(*)::int AS count FROM cold_start_resources WHERE resource_kind='author' AND external_id IN ('760','761')",
+    )).rows[0].count, 2);
+    assert.equal(job.ledger[0].authors, 3);
+    assert.equal(job.reservedUsd, 0);
+  });
+});
+
+test("missing author profile stays unresolved and makes the configured stream limit incomplete", async () => {
+  const f = await fixture({ maxPagesPerStream: 1 });
+  await mocked(url => {
+    if (url.pathname === "/2/users") return Response.json({ data: [] });
+    if (url.pathname.endsWith("/tweets")) return page([post("101")]);
+    if (url.pathname === "/2/tweets/search/recent" && url.searchParams.get("query").startsWith("conversation_id:")) {
+      return page([post("76101", "761", { conversation_id: "101", referenced_tweets: [{ type: "replied_to", id: "101" }] })],
+        undefined, []);
+    }
+    return page();
+  }, async () => {
+    const started = await startColdStart(f.pool, f.settings, f.env, 3);
+    const job = await finish(f, started.job.id);
+    assert.equal(job.status, "incomplete", JSON.stringify(job));
+    const lookup = job.streams.find(stream => stream.key === "author_lookup");
+    assert.equal(lookup.status, "truncated_by_limit");
+    assert.deepEqual(lookup.authorErrors, [{ externalId: "761", problem: { httpStatus: 200 } }]);
+    assert.equal((await f.pool.query(
+      "SELECT done FROM cold_start_author_queue WHERE job_id=$1 AND external_id='761'", [started.job.id],
+    )).rows[0].done, false);
+  });
+});
+
+test("partial page without a next token commits and bills usable data, pauses, and resumes the same page", async () => {
+  const f = await fixture();
+  let timelineCalls = 0;
+  await mocked(url => {
+    if (url.pathname.endsWith("/tweets")) {
+      timelineCalls++;
+      const body = {
+        data: [post("101")],
+        includes: { users: [{ id: "500", username: "satyanadella", name: "Synthetic author" }] },
+        meta: { result_count: 1 },
+        ...(timelineCalls === 1 ? { errors: [{ type: "https://api.x.com/2/problems/partial-data",
+          title: "Partial Data Warning", parameters: { ids: ["private-value"] } }] } : {}),
+      };
+      return Response.json(body);
+    }
+    return page();
+  }, async () => {
+    const started = await startColdStart(f.pool, f.settings, f.env, 3);
+    const interrupted = await runColdStartBatch(f.pool, f.settings, f.env, started.job.id);
+    assert.equal(interrupted.job.status, "paused");
+    assert.equal(interrupted.job.stopReason, "provider_partial_errors");
+    const stream = interrupted.job.streams.find(row => row.key === "authored_timeline");
+    assert.equal(stream.status, "stopped");
+    assert.equal(stream.nextToken, null);
+    assert.deepEqual(stream.partialErrors, [{
+      httpStatus: 200, errorType: "partial-data", errorTitle: "Partial Data Warning", parameters: ["ids"],
+    }]);
+    assert.equal(interrupted.job.spendUsd, 0.015);
+    assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM posts WHERE external_id='101'")).rows[0].count, 1);
+    const resumed = await resumeColdStart(f.pool, f.settings, f.env, started.job.id);
+    assert.equal(resumed.kind, "ready");
+    assert.equal(resumed.job.status, "running");
+    const complete = await finish(f, started.job.id);
+    assert.equal(complete.status, "completed");
+    assert.equal(timelineCalls, 2);
+    assert.deepEqual(complete.streams.find(row => row.key === "authored_timeline").partialErrors, []);
+    assert.equal(complete.spendUsd, 0.015);
+    assert.equal(complete.reservedUsd, 0);
+    assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM posts WHERE external_id='101'")).rows[0].count, 1);
   });
 });
 

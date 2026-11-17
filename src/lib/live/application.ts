@@ -37,6 +37,7 @@ export function createLiveApplication(pool: SqlPool, settings: LiveSettings, env
           slices: job.streams.map((stream, index) => ({
             index, key: stream.key, from: job.windowStart, to: job.windowEnd, status: stream.status, reads: stream.resultCount,
             pages: stream.pages, storedCount: stream.storedCount, resultCount: stream.resultCount,
+            partialErrors: stream.partialErrors, authorErrors: stream.authorErrors ?? [],
           })),
         } : null,
       };

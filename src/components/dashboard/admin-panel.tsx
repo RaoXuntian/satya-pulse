@@ -21,6 +21,7 @@ const statusText: Record<string, string> = {
   running: "采集中", paused: "已暂停", completed: "已完整采集", incomplete: "已结束（覆盖不完整）",
   incomplete_coverage: "存在截断或窗口缺口", pending: "等待采集", exhausted: "已采集至窗口末尾",
   outside_7d_window: "已超出 7 天窗口，无法补齐", truncated_by_limit: "达到每流页数上限",
+  provider_partial_errors: "接口返回部分错误，等待检查点重试",
   rate_limited: "接口限流", stopped_budget_cap: "达到费用硬上限", stopped_x_credits_exhausted: "X 额度已用尽",
   stopped_no_progress: "本批次无有效进展，任务已暂停", author_lookup_unavailable: "作者资料接口不可用",
 };
@@ -111,7 +112,7 @@ export function AdminPanel() {
           <p className="break-words text-xs">固定 UTC 窗口：{run.from} → {run.to}</p>
           {run.stopReason && <p className="text-sm text-amber-900">停止原因：{statusLabel(run.stopReason)}</p>}
           {run.resumable && <Button disabled={pending || sync.pending} onClick={() => void mutate(true)}>继续采集</Button>}
-          <div className="overflow-x-auto"><table className="w-full text-left text-xs"><caption className="sr-only">冷启动分片详情</caption><thead><tr><th>数据流</th><th>UTC 窗口</th><th>状态</th><th>页数</th><th>返回条数</th><th>已保存条数</th></tr></thead><tbody>{run.slices.map(slice => <tr key={slice.index}><td className="py-2">{slice.key === "author_lookup" ? "作者资料补全（author_lookup）" : slice.key}</td><td>{slice.from} → {slice.to}</td><td>{statusLabel(slice.status)}</td><td>{slice.pages ?? "—"}</td><td>{slice.resultCount ?? slice.reads}</td><td>{slice.storedCount ?? "—"}</td></tr>)}</tbody></table></div>
+          <div className="overflow-x-auto"><table className="w-full text-left text-xs"><caption className="sr-only">冷启动分片详情</caption><thead><tr><th>数据流</th><th>UTC 窗口</th><th>状态</th><th>页数</th><th>返回条数</th><th>已保存条数</th><th>错误与警告</th></tr></thead><tbody>{run.slices.map(slice => <tr key={slice.index}><td className="py-2">{slice.key === "author_lookup" ? "作者资料补全（author_lookup）" : slice.key}</td><td>{slice.from} → {slice.to}</td><td>{statusLabel(slice.status)}</td><td>{slice.pages ?? "—"}</td><td>{slice.resultCount ?? slice.reads}</td><td>{slice.storedCount ?? "—"}</td><td>{[...(slice.partialErrors ?? []).map(problem => `${problem.errorTitle ?? problem.errorType ?? "Provider warning"}${problem.httpStatus ? ` (HTTP ${problem.httpStatus})` : ""}`), ...(slice.authorErrors ?? []).map(error => `${error.externalId}: ${error.problem.errorTitle ?? error.problem.errorType ?? "Profile unresolved"}${error.problem.httpStatus ? ` (HTTP ${error.problem.httpStatus})` : ""}`)].join("; ") || "—"}</td></tr>)}</tbody></table></div>
           {run.ledger && <div className="overflow-x-auto"><table className="w-full text-left text-xs"><caption className="py-2 text-left font-semibold">共享每日计费台账（UTC）</caption><thead><tr><th>日期</th><th>帖子资源</th><th>作者资源</th><th>估算 USD</th><th>预留 USD</th></tr></thead><tbody>{run.ledger.map(day => <tr key={day.day}><td className="py-2">{day.day}</td><td>{day.posts}</td><td>{day.authors}</td><td>{day.chargedUsd.toFixed(3)}</td><td>{day.reservedUsd.toFixed(3)}</td></tr>)}</tbody></table></div>}
         </section>}
       </>}

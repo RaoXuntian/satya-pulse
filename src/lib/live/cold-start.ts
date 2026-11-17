@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import type {
-  NormalizedPage, PlatformAdapter, RequestContext, StreamCheckpoint, StreamKey, LeaseToken,
+  NormalizedPage, PlatformAdapter, RequestContext, SanitizedProblem, StreamCheckpoint, StreamKey, LeaseToken,
 } from "../contracts";
 import { createValidatedConfigSnapshot } from "../contracts";
 import { evaluateActivityGate, reserveAuthorizedHttpAttempt, type HttpOperation } from "../access";
@@ -30,6 +30,8 @@ export interface ColdStartStream {
   storedCount: number;
   lastResultCount: number;
   stopReason: string | null;
+  partialErrors: readonly SanitizedProblem[];
+  authorErrors?: readonly { externalId: string; problem: SanitizedProblem }[];
   tokenResets: number;
 }
 export interface ColdStartLedgerDay {
@@ -68,10 +70,12 @@ export type ColdStartResult =
   | { kind: "busy"; jobId: string; expiresAt: string }
   | { kind: "rejected"; code: string };
 const terminal = (status: string) => ["exhausted", "outside_7d_window", "truncated_by_limit"].includes(status);
+const usableAuthorHandle = (handle: string | null) => handle !== null && /^[A-Za-z0-9_]{1,15}$/.test(handle);
 const iso = () => new Date().toISOString();
 const uuid = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
 const progress = (job: ColdStartJob) => JSON.stringify([job.httpAttempts, job.streams.map(stream => [
-  stream.key, stream.status, stream.nextToken, stream.pages, stream.resultCount, stream.storedCount, stream.tokenResets,
+  stream.key, stream.status, stream.nextToken, stream.pages, stream.resultCount, stream.storedCount,
+  stream.partialErrors, stream.authorErrors, stream.tokenResets,
 ])]);
 
 async function activeBatch(client: Pick<SqlClient, "query">) {
@@ -102,9 +106,16 @@ async function readJob(client: Pick<SqlClient, "query">, settings: LiveSettings,
   const streams = (await client.query<ColdStartStream>(
     `SELECT stream_key AS key,root_external_id AS "rootExternalId",conversation_id AS "conversationId",
      status,next_token AS "nextToken",pages,result_count AS "resultCount",stored_count AS "storedCount",
-     last_result_count AS "lastResultCount",stop_reason AS "stopReason",token_resets AS "tokenResets"
+     last_result_count AS "lastResultCount",stop_reason AS "stopReason",partial_errors AS "partialErrors",
+     token_resets AS "tokenResets"
      FROM cold_start_streams WHERE job_id=$1 ORDER BY priority,root_external_id::numeric NULLS FIRST,stream_key`, [job.id],
   )).rows;
+  const authorErrors = (await client.query<{ externalId: string; problem: SanitizedProblem }>(
+    `SELECT external_id AS "externalId",last_error AS problem FROM cold_start_author_queue
+     WHERE job_id=$1 AND NOT done AND last_error IS NOT NULL ORDER BY external_id::numeric`, [job.id],
+  )).rows;
+  const streamsWithAuthorErrors = streams.map(stream => stream.key === "author_lookup"
+    ? { ...stream, authorErrors } : stream);
   const budget = (await client.query<{ spent: string; reserved: string }>(
     "SELECT spent_microusd::text AS spent,reserved_microusd::text AS reserved FROM cold_start_budget WHERE singleton",
   )).rows[0];
@@ -133,7 +144,7 @@ async function readJob(client: Pick<SqlClient, "query">, settings: LiveSettings,
     ...job, windowStart: new Date(job.windowStart).toISOString(), windowEnd: new Date(job.windowEnd).toISOString(),
     createdAt: new Date(job.createdAt).toISOString(), updatedAt: new Date(job.updatedAt).toISOString(),
     completedAt: job.completedAt ? new Date(job.completedAt).toISOString() : null,
-    streams, spendUsd, reservedUsd, budgetUsd, remainingUsd: Math.max(0, budgetUsd - spendUsd - reservedUsd),
+    streams: streamsWithAuthorErrors, spendUsd, reservedUsd, budgetUsd, remainingUsd: Math.max(0, budgetUsd - spendUsd - reservedUsd),
     batchActive: job.status === "running" && Boolean(batch),
     batchLeaseExpiresAt: batch?.expiresAt.toISOString() ?? null,
     resumable: ["running", "paused"].includes(job.status) && !batch,
@@ -508,21 +519,44 @@ export async function runColdStartBatch(
           throw new Error(response.error.code === "x_credits_exhausted" ? "stopped_x_credits_exhausted" : response.error.code);
         }
         await fenced(async tx => {
-          const authors = response.value;
+          const authors = response.value.authors;
+          const errorsById = new Map<string, SanitizedProblem>();
+          const globalErrors: SanitizedProblem[] = [];
+          for (const error of response.value.errors) {
+            if (error.externalId === null) globalErrors.push(error.problem);
+            else errorsById.set(error.externalId, error.problem);
+          }
+          const profiles = new Map(authors.map(author => [author.externalId, author]));
+          const resolvedIds = ids.filter(authorId => {
+            const profile = profiles.get(authorId);
+            return !globalErrors.length && !errorsById.has(authorId) && Boolean(profile && usableAuthorHandle(profile.handle));
+          });
+          const unresolvedIds = ids.filter(authorId => !resolvedIds.includes(authorId));
           if (activeRequest) await settleColdStartSpend(tx, activeRequest, [], authors.map(author => author.externalId));
           const fresh = await readLiveSnapshot(tx, job!.targetId, settings.retentionDays);
           for (const author of authors) {
+            const handle = usableAuthorHandle(author.handle) ? author.handle : null;
             await tx.query(
               `INSERT INTO cold_start_authors(external_id,handle,name) VALUES($1,$2,$3)
                ON CONFLICT(external_id) DO UPDATE SET handle=COALESCE(EXCLUDED.handle,cold_start_authors.handle),
                  name=COALESCE(EXCLUDED.name,cold_start_authors.name),updated_at=clock_timestamp()`,
-              [author.externalId, author.handle, author.name],
+              [author.externalId, handle, author.name],
             );
             for (const post of fresh.posts.filter(post => post.authorExternalId === author.externalId)) {
-              await tx.repositories.enrichPost({ ...post, authorHandle: author.handle, authorName: author.name });
+              await tx.repositories.enrichPost({ ...post, authorHandle: handle, authorName: author.name });
             }
           }
-          await tx.query("UPDATE cold_start_author_queue SET done=true WHERE job_id=$1 AND external_id=ANY($2::text[])", [id, ids]);
+          await tx.query(
+            "UPDATE cold_start_author_queue SET done=true,last_error=NULL WHERE job_id=$1 AND external_id=ANY($2::text[])",
+            [id, resolvedIds],
+          );
+          for (const authorId of unresolvedIds) {
+            const problem = errorsById.get(authorId) ?? globalErrors[0] ?? { httpStatus: 200 };
+            await tx.query(
+              "UPDATE cold_start_author_queue SET last_error=$3::jsonb WHERE job_id=$1 AND external_id=$2 AND NOT done",
+              [id, authorId, JSON.stringify(problem)],
+            );
+          }
           await tx.query(
             `UPDATE cold_start_streams SET pages=pages+1,result_count=result_count+$2,last_result_count=$2,
              stored_count=stored_count+$2,status=CASE WHEN NOT EXISTS(
@@ -556,20 +590,33 @@ export async function runColdStartBatch(
           ? "stopped_x_credits_exhausted" : response.error.code);
       }
       const page = response.value;
+      const partialPage = Boolean(page.partialErrors?.length);
       await fenced(async tx => {
         const count = await storePage(tx, settings, job!, selected, page);
         if (activeRequest) await settleColdStartSpend(tx, activeRequest,
           page.returnedPostIds ?? page.posts.map(post => post.externalId), (page.authors ?? []).map(author => author.externalId));
-        const status = page.nextToken === null || (selected.key.startsWith("quotes:") && page.outsideWindow) ? "exhausted" :
+        const status = partialPage ? "stopped" :
+          page.nextToken === null || (selected.key.startsWith("quotes:") && page.outsideWindow) ? "exhausted" :
           selected.pages + 1 >= job!.config.maxPagesPerStream ? "truncated_by_limit" : "in_progress";
         await tx.query(
           `UPDATE cold_start_streams SET status=$3,next_token=$4,pages=pages+1,result_count=result_count+$5,
-           last_result_count=$5,stored_count=stored_count+$6,stop_reason=$7 WHERE job_id=$1 AND stream_key=$2`,
-          [id, selected.key, status, status === "exhausted" ? null : page.nextToken, page.resultCount ?? page.posts.length, count,
-            status === "truncated_by_limit" ? status : null],
+           last_result_count=$5,stored_count=stored_count+$6,stop_reason=$7,partial_errors=$8::jsonb
+           WHERE job_id=$1 AND stream_key=$2`,
+          [id, selected.key, status, partialPage ? selected.nextToken : status === "exhausted" ? null : page.nextToken,
+            page.resultCount ?? page.posts.length, count, partialPage ? "provider_partial_errors" :
+              status === "truncated_by_limit" ? status : null, JSON.stringify(page.partialErrors ?? [])],
         );
-        await tx.query("UPDATE cold_start_jobs SET updated_at=clock_timestamp() WHERE id=$1", [id]);
+        if (partialPage) {
+          await tx.query(
+            "UPDATE cold_start_jobs SET status='paused',stop_reason='provider_partial_errors',updated_at=clock_timestamp() WHERE id=$1",
+            [id],
+          );
+          await tx.query("UPDATE collection_job_lock SET owner_id=NULL,kind=NULL,expires_at=NULL WHERE singleton AND owner_id=$1", [id]);
+        } else {
+          await tx.query("UPDATE cold_start_jobs SET updated_at=clock_timestamp() WHERE id=$1", [id]);
+        }
       });
+      if (partialPage) break;
     }
   } catch (error) {
     const code = error instanceof Error ? error.message : "unexpected_internal";

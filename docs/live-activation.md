@@ -179,6 +179,12 @@ and `outside_7d_window` are terminal stream states; the latter means
 **已超出 7 天窗口，无法补齐**. A job is `completed` only when every stream is `exhausted`.
 When all streams have stopped but any is truncated or outside the supported window, the job is
 `incomplete` with `incomplete_coverage`; inspect each stream's status for the specific gap.
+For HTTP 200 responses with provider partial errors, usable data and its billing are committed,
+the affected page cursor is held for retry, and the job pauses as `provider_partial_errors`.
+Resume retries that same page; only a clean retry clears its persisted warning. Author lookups
+mark only returned profiles with a usable handle as resolved. Missing profiles and sanitized
+per-ID errors remain queued for bounded retry; unresolved IDs at the configured page limit leave
+the job `incomplete` and are shown in admin progress.
 
 Before each page the server requires headroom for 100 posts and 100 authors ($1.50).
 Actual returned resources settle at $0.005/post and $0.010/author with UTC-day deduplication.
@@ -204,11 +210,12 @@ mint a browser session from an administrative bearer token.
 
 Migration 007 adds cold-start job/progress, resource spend and author persistence in place.
 Migration 008 adds the `incomplete` terminal job state and reclassifies previously completed
-jobs that contain truncated or outside-window streams. Migrations 001–007 remain unchanged:
-existing posts, IDs, links, analyses, checkpoints and legacy tables are preserved. Old OAuth
-tables are inert, not dropped. Apply migrations with the existing checksum-tracked migration
-command after taking a policy-approved backup; this task does not run migrations against the VM
-or authorize deployment.
+jobs that contain truncated or outside-window streams. Migration 009 stores sanitized provider
+page warnings and per-author lookup errors for retry and admin reporting. Migrations 001–008
+remain unchanged: existing posts, IDs, links, analyses, checkpoints and legacy tables are
+preserved. Old OAuth tables are inert, not dropped. Apply migrations with the existing
+checksum-tracked migration command after taking a policy-approved backup; this task does not run
+migrations against the VM or authorize deployment.
 
 ### Historical cache and the recent window
 

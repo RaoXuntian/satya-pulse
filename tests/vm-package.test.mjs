@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import test from "node:test";
@@ -42,7 +42,9 @@ test("native VM artifact runs with bundled Node, production-only dependencies an
     for (let pass = 0; pass < 2; pass++) {
       execFileSync(node, ["scripts/migrate.mjs"], { cwd: app, env: environment, stdio: "pipe" });
     }
-    assert.equal((await cluster.pool.query("SELECT count(*)::int AS n FROM schema_migrations")).rows[0].n, 7);
+    const packagedMigrations = readdirSync(path.join(app, "db/migrations"));
+    assert.equal((await cluster.pool.query("SELECT count(*)::int AS n FROM schema_migrations")).rows[0].n,
+      packagedMigrations.filter(name => /^\d+_.+\.sql$/.test(name)).length);
     const identity = (await cluster.pool.query("SELECT current_database() || ':' || id::text AS identity FROM deployment_identity")).rows[0].identity;
     const settings = JSON.parse(readFileSync("docs/live-settings.example.json", "utf8"));
     settings.scope = { ...settings.scope, designRevision: manifest.sourceRevision, environmentId: "synthetic-vm",

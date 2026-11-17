@@ -19,7 +19,7 @@ import {
   record,
   XAdapterPreflightError,
 } from "./internal";
-import { clampRecentSearchQuery, omitQuoteWindowParams, RECENT_SEARCH_WINDOW_MS } from "./reliability";
+import { clampRecentSearchQuery, omitQuoteWindowParams, RECENT_SEARCH_WINDOW_MS, sanitizeProblemEntry } from "./reliability";
 
 export interface XAdapterOptions extends CandidateClientOptions {
   readonly frozenTargets?: readonly { readonly handle: string; readonly externalId: string }[];
@@ -243,14 +243,27 @@ export function createNormalizedXAdapter(
         const status = noTokenError(mapCandidatePage(response.value, "snowflake", new Date(clock.now()).toISOString()));
         return status.ok ? failure("unavailable_resource", httpStatus) : status;
       }
-      if (!record(body) || !Array.isArray(body.data) ||
-          body.data.some(user => !record(user) || !canonicalId(user.id) || !ids.includes(user.id))) {
+      if (!record(body) || (body.data !== undefined && !Array.isArray(body.data)) ||
+          (!Array.isArray(body.data) && !Array.isArray(body.errors)) ||
+          (body.data !== undefined && body.data.some(user => !record(user) || !canonicalId(user.id) || !ids.includes(user.id)))) {
         return failure("invalid_payload", httpStatus);
       }
+      if (body.errors !== undefined && !Array.isArray(body.errors)) return failure("invalid_payload", httpStatus);
+      const errors: { externalId: string | null; problem: { httpStatus: number | null; errorType?: string; errorTitle?: string; parameters?: readonly string[] } }[] = [];
+      for (const error of (body.errors ?? []) as unknown[]) {
+        if (!record(error)) return failure("invalid_payload", httpStatus);
+        let externalId: string | null = null;
+        if (error.resource_id !== undefined && error.resource_id !== null) {
+          if (!canonicalId(error.resource_id) || !ids.includes(error.resource_id)) return failure("invalid_payload", httpStatus);
+          externalId = error.resource_id;
+        }
+        const problem = sanitizeProblemEntry(error, httpStatus) ?? { httpStatus };
+        errors.push({ externalId, problem });
+      }
       const mapped = mapCandidatePage({
-        ...response.value, body: { data: [], includes: { users: body.data }, meta: { result_count: 0 } },
+        ...response.value, body: { data: [], includes: { users: body.data ?? [] }, meta: { result_count: 0 } },
       }, "snowflake", new Date(clock.now()).toISOString());
-      return mapped.ok ? { ok: true, value: mapped.value.authors ?? [] } : mapped;
+      return mapped.ok ? { ok: true, value: { authors: mapped.value.authors ?? [], errors } } : mapped;
     },
   });
 }

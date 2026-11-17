@@ -10,7 +10,14 @@ export interface ColdStartView {
     storedPosts: number;
     ledger: readonly { day: string; posts: number; authors: number; chargedUsd: number; reservedUsd: number }[];
     stopReason: string | null; resumable: boolean;
-    slices: { index: number; key: string; from: string; to: string; status: string; reads: number; pages: number; storedCount: number; resultCount: number }[];
+    slices: {
+      index: number; key: string; from: string; to: string; status: string; reads: number; pages: number;
+      storedCount: number; resultCount: number;
+      partialErrors: readonly { httpStatus: number | null; errorType?: string; errorTitle?: string; parameters?: readonly string[] }[];
+      authorErrors: readonly {
+        externalId: string; problem: { httpStatus: number | null; errorType?: string; errorTitle?: string; parameters?: readonly string[] };
+      }[];
+    }[];
   };
 }
 export interface ColdStartHttpService {

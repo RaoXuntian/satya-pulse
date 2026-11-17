@@ -5,7 +5,12 @@ import type {
   PageRequest,
   RequestContext,
 } from "./domain";
-import type { AdapterResult } from "./errors";
+import type { AdapterResult, SanitizedProblem } from "./errors";
+
+export interface AuthorLookupResult {
+  readonly authors: NonNullable<NormalizedPage["authors"]>;
+  readonly errors: readonly { readonly externalId: ExternalId | null; readonly problem: SanitizedProblem }[];
+}
 
 export interface PlatformAdapter {
   resolveTarget(
@@ -23,5 +28,5 @@ export interface PlatformAdapter {
   lookupAuthors?(
     ids: readonly ExternalId[],
     context: RequestContext,
-  ): Promise<AdapterResult<NonNullable<NormalizedPage["authors"]>>>;
+  ): Promise<AdapterResult<AuthorLookupResult>>;
 }
