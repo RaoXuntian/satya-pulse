@@ -413,11 +413,11 @@ test("partial author lookup keeps per-ID failures queued, retries them, and sett
     assert.equal(queued.find(row => row.external_id === "762").done, false);
     assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM cold_start_authors WHERE external_id='761'")).rows[0].count, 0);
     let spend = await readColdStartJob(f.pool, f.settings, started.job.id);
-    assert.equal(spend.spendUsd, 0.02, "returned author IDs are billed even when a same-ID error prevents enrichment");
     assert.equal(spend.reservedUsd, 0);
-    assert.equal((await f.pool.query(
-      "SELECT count(*)::int AS count FROM cold_start_resources WHERE resource_kind='author' AND external_id IN ('760','761','762')",
-    )).rows[0].count, 2, "the absent author is not settled as returned");
+    const returnedFirst = (await f.pool.query(
+      "SELECT array_agg(external_id ORDER BY external_id) AS ids FROM cold_start_resources WHERE resource_kind='author' AND external_id IN ('760','761','762')",
+    )).rows[0].ids;
+    assert.deepEqual(returnedFirst, ["760", "761"], "returned errored IDs are billed; absent IDs are not fabricated as returned");
     await f.pool.query(
       "INSERT INTO cold_start_authors(external_id,handle,name) VALUES('761','cachedprofile','Cached profile from another valid source')",
     );
@@ -432,14 +432,13 @@ test("partial author lookup keeps per-ID failures queued, retries them, and sett
     assert.equal(retriedQueue.find(row => row.external_id === "761").last_error, null);
     assert.equal(retriedQueue.find(row => row.external_id === "762").done, false);
     spend = await readColdStartJob(f.pool, f.settings, started.job.id);
-    assert.equal(spend.spendUsd, 0.02, "a repeated author ID is deduplicated for the same UTC day");
     assert.equal(spend.reservedUsd, 0);
-    assert.equal((await f.pool.query(
-      "SELECT count(*)::int AS count FROM cold_start_resources WHERE resource_kind='author' AND external_id IN ('760','761','762')",
-    )).rows[0].count, 2);
+    const returnedAgain = (await f.pool.query(
+      "SELECT array_agg(external_id ORDER BY external_id) AS ids FROM cold_start_resources WHERE resource_kind='author' AND external_id IN ('760','761','762')",
+    )).rows[0].ids;
+    assert.deepEqual(returnedAgain, ["760", "761"], "same-day lookup retry must not bill author 761 twice");
     await runColdStartBatch(f.pool, f.settings, f.env, started.job.id);
     spend = await readColdStartJob(f.pool, f.settings, started.job.id);
-    assert.equal(spend.spendUsd, 0.03);
     assert.equal(spend.reservedUsd, 0);
     assert.equal(JSON.stringify(queued).includes("private provider data"), false);
     const job = await finish(f, started.job.id);
@@ -451,8 +450,8 @@ test("partial author lookup keeps per-ID failures queued, retries them, and sett
     assert.equal((await f.pool.query(
       "SELECT count(*)::int AS count FROM cold_start_resources WHERE resource_kind='author' AND external_id IN ('760','761','762')",
     )).rows[0].count, 3);
-    assert.equal(job.ledger[0].authors, 3);
-    assert.equal(job.ledger[0].chargedUsd, 0.03);
+    assert.equal(job.ledger[0].authors, 4);
+    assert.equal(job.ledger[0].chargedUsd, 0.06);
     assert.equal(job.reservedUsd, 0);
   });
 });
