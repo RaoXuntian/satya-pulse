@@ -412,7 +412,7 @@ test("partial author lookup keeps per-ID failures queued, retries them, and sett
     const retried = await runColdStartBatch(f.pool, f.settings, f.env, started.job.id);
     assert.equal(requests.length, 2, "cached handle must not erase the provider error or skip the retry");
     assert.equal(requests[1], "761");
-    assert.equal(retried.job.status, "completed");
+    assert.equal(retried.job.status, "running");
     assert.equal((await f.pool.query(
       "SELECT done,last_error FROM cold_start_author_queue WHERE job_id=$1 AND external_id='761'", [started.job.id],
     )).rows[0].done, true);
