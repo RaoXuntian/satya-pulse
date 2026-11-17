@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomUUID, scryptSync } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -22,11 +22,17 @@ const { createHttpHandlers } = load("http/handlers");
 const { createApplicationProvider, getApplication } = load("http/application");
 const { createDemoApplication } = load("runtime/application");
 const { utcDate } = load("http/validation");
+const { adminCookie, createAdminSession } = load("http/admin-auth");
 const targetId = "11111111-1111-4111-8111-111111111111";
-const environment = { SATYA_PULSE_LOCAL_ISOLATION: "loopback-no-proxy-v1" };
+const salt = Buffer.alloc(16, 1);
+const passwordHash = `scrypt$32768$8$1$${salt.toString("hex")}$${scryptSync("synthetic-admin-password", salt, 32, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }).toString("hex")}`;
+const environment = { SATYA_PULSE_LOCAL_ISOLATION: "loopback-no-proxy-v1",
+  SATYA_PULSE_ADMIN_PASSWORD_HASH: passwordHash, SATYA_PULSE_AUTH_SECRET: "synthetic-only-signing-key".repeat(2) };
+const cookie = `${adminCookie}=${createAdminSession(environment)}`;
 const scope = `mode=demo&targetId=${targetId}`;
 const origin = "http://127.0.0.1:3000";
-const request = (query = scope, options = {}) => new Request(`${origin}/api/test${query ? `?${query}` : ""}`, options);
+const request = (query = scope, options = {}) => new Request(`${origin}/api/test${query ? `?${query}` : ""}`,
+  { ...options, headers: { cookie, ...options.headers } });
 const post = (body = { mode: "demo", targetId }, options = {}) => request("", {
   method: "POST", headers: { origin, "content-type": "application/json", ...options.headers },
   body: typeof body === "string" ? body : JSON.stringify(body), ...options,
@@ -90,6 +96,25 @@ test("all malformed surfaces fail validation before provider access", async () =
     assert.equal(response.status, 400, `${surface}: ${query}: ${id}`);
   }
   assert.equal(composed, 0);
+});
+
+test("collection contention is 409 and only a persisted incremental job is exposed for recovery", async () => {
+  const app = createDemoApplication();
+  await app.initialize();
+  const jobId = randomUUID();
+  const expiresAt = "2026-11-12T12:00:00.000Z";
+  for (const result of [{ kind: "busy", jobId, expiresAt }, { kind: "rejected", code: "active_lease" }]) {
+    const h = handlers({ application: async () => ({ ...app, runSync: async () => result }) });
+    const response = await body(await h.sync(post()), 409);
+    assert.equal(response.error.code, "active_lease");
+    if (result.kind === "busy") {
+      assert.equal(response.jobId, jobId);
+      assert.equal(response.leaseExpiresAt, expiresAt);
+    } else {
+      assert.equal(Object.hasOwn(response, "jobId"), false);
+      assert.equal(Object.hasOwn(response, "leaseExpiresAt"), false);
+    }
+  }
 });
 
 test("strict UTC inclusive days, leap days, and full UTC timestamps", async () => {
@@ -165,7 +190,7 @@ test("local guard requires launcher attestation, exact origin, and rejects spoof
       await body(await handlers({ application })[name](req, name === "detail" ? "100" : randomUUID()), 403);
     }
     const req = name === "sync" ? post() : request(name === "targets" ? "mode=demo" : scope);
-    await body(await handlers({ application, environment: {} })[name](req, "100"), 403);
+    await body(await handlers({ application, environment: {} })[name](req, "100"), name === "sync" ? 401 : 403);
   }
   await body(await handlers({ application }).sync(post(undefined, { headers: { "content-type": "application/json" } })), 403);
   assert.equal(accesses, 0);
@@ -231,7 +256,7 @@ test("POST body is exact bounded JSON, including streamed bytes, duplicate keys 
     { "content-type": "application/json", "content-encoding": "gzip" },
   ]) await body(await h.sync(post(undefined, { headers: { origin, ...headers } })), 400);
   const streamed = new Request(`${origin}/api/sync`, {
-    method: "POST", headers: { origin, "content-type": "application/json", "content-length": "1" },
+    method: "POST", headers: { cookie, origin, "content-type": "application/json", "content-length": "1" },
     body: new ReadableStream({ start(c) { c.enqueue(new Uint8Array(1025)); c.close(); } }), duplex: "half",
   });
   await body(await h.sync(streamed), 400);
@@ -267,8 +292,10 @@ test("constructor provider single initialization, shared bundle identity, sticky
 });
 
 test("actual standard and partial jobs persist public DTO only and GET never restarts", async () => {
+  const now = Date.now();
+  const clocks = { wallNow: () => now, monotonicNow: () => 0 };
   for (const scenario of ["standard", "partial"]) {
-    const app = createDemoApplication({ scenario }); await app.initialize();
+    const app = createDemoApplication({ scenario, clocks }); await app.initialize();
     const h = handlers({ application: async () => app });
     const result = await body(await h.sync(post()));
     assert.equal(result.data.status, scenario === "partial" ? "partial" : "succeeded");
@@ -295,6 +322,13 @@ test("persisted failed job maps 502, interrupted ownership maps noncompletion, t
   assert.equal(result.jobId, failed.id); assert.equal(result.data.status, "failed");
   const persisted = await body(await h.job(request(), result.jobId));
   assert.equal(persisted.data.status, "failed");
+  const exhausted = { ...failed, errors: [{ code: "x_credits_exhausted" }] };
+  const exhaustedHandlers = handlers({ application: async () => ({ ...app,
+    runSync: async () => ({ kind: "finished", job: exhausted }), readJob: () => exhausted,
+  }) });
+  const credits = await body(await exhaustedHandlers.sync(post()), 429);
+  assert.equal(credits.error.code, "x_credits_exhausted");
+  assert.equal(credits.jobId, failed.id);
   for (const kind of ["lease_lost", "deadline_exceeded"]) {
     const lost = handlers({ application: async () => ({ ...app, runSync: async () => ({ kind, jobId: failed.id }) }) });
     const value = await body(await lost.sync(post()), 503);

@@ -6,6 +6,7 @@ import net from "node:net";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { syntheticAdminEnvironment, syntheticAdminCookie } from "./admin-fixture.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const targetId = "11111111-1111-4111-8111-111111111111";
@@ -22,7 +23,7 @@ async function server(t, environment = {}, direct = false) {
   const origin = `http://127.0.0.1:${port}`;
   const args = direct ? ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", `${port}`]
     : ["scripts/local-server.mjs", "start", "--port", `${port}`];
-  const env = { ...process.env, SATYA_PULSE_MODE: "demo", SATYA_PULSE_DEMO_SCENARIO: "standard", ...environment };
+  const env = { ...process.env, ...syntheticAdminEnvironment, SATYA_PULSE_MODE: "demo", SATYA_PULSE_DEMO_SCENARIO: "standard", ...environment };
   delete env.SATYA_PULSE_LOCAL_ISOLATION;
   const child = spawn(process.execPath, args, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
@@ -52,8 +53,8 @@ async function server(t, environment = {}, direct = false) {
     line: (prefix) => output.split("\n").find((line) => line.startsWith(prefix)),
     get: (url, options) => fetch(`${origin}${url}`, options),
     sync: (options = {}) => fetch(`${origin}/api/sync`, {
-      method: "POST", headers: { origin, "content-type": "application/json" },
-      body: JSON.stringify({ mode: "demo", targetId }), ...options,
+      method: "POST", body: JSON.stringify({ mode: "demo", targetId }), ...options,
+      headers: { cookie: syntheticAdminCookie(), ...(options.headers ?? { origin, "content-type": "application/json" }) },
     }),
   };
 }
@@ -105,7 +106,7 @@ test("actual production Next: same-instance routes, normal framework headers, re
   await json(await s.sync({ headers: { "content-type": "application/json" } }), 403);
   await json(await s.sync({ headers: { origin: localhost, "content-type": "application/json" } }), 403);
   const localJob = await json(await fetch(`${localhost}/api/sync`, {
-    method: "POST", headers: { origin: localhost, "content-type": "application/json" },
+    method: "POST", headers: { cookie: syntheticAdminCookie(), origin: localhost, "content-type": "application/json" },
     body: JSON.stringify({ mode: "demo", targetId }),
   }));
   assert.ok(localJob.data.jobId);

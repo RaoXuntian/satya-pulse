@@ -19,7 +19,7 @@ import {
   record,
   XAdapterPreflightError,
 } from "./internal";
-import { clampRecentSearchQuery, omitQuoteWindowParams } from "./reliability";
+import { clampRecentSearchQuery, omitQuoteWindowParams, RECENT_SEARCH_WINDOW_MS, sanitizeProblemEntry } from "./reliability";
 
 export interface XAdapterOptions extends CandidateClientOptions {
   readonly frozenTargets?: readonly { readonly handle: string; readonly externalId: string }[];
@@ -51,14 +51,17 @@ function pageRequest(
       typeof input.stream !== "string" || !record(input.lowerBound) ||
       !Number.isInteger(input.requestedPageSize) || input.requestedPageSize < 1 ||
       (input.startTime !== undefined && instantMillis(input.startTime) === null) ||
+      (input.endTime !== undefined && (instantMillis(input.endTime) === null ||
+        (input.startTime !== undefined && Date.parse(input.endTime) <= Date.parse(input.startTime)))) ||
       input.requestedPageSize > xCandidateCapabilities.localMaxPageSize ||
       (input.pageToken !== null && (typeof input.pageToken !== "string" || !input.pageToken.trim()))) {
     return null;
   }
   const isReplies = input.stream.startsWith("replies:");
-  if (input.lowerBound.kind !== (isReplies ? "time" : "snowflake") ||
+  const isSearch = isReplies || input.stream === "mentions_search";
+  if (input.lowerBound.kind !== (isSearch ? "time" : "snowflake") ||
       (input.lowerBound.value !== null &&
-        (isReplies ? instantMillis(input.lowerBound.value) === null : !canonicalId(input.lowerBound.value)))) {
+        (isSearch ? instantMillis(input.lowerBound.value) === null : !canonicalId(input.lowerBound.value)))) {
     return null;
   }
   const query: Record<string, string> = { ...postFields, max_results: String(input.requestedPageSize) };
@@ -66,6 +69,11 @@ function pageRequest(
   if (input.stream === "authored_timeline" || input.stream === "mentions") {
     if (input.rootExternalId !== null || input.conversationId !== null) return null;
     path = `/2/users/${input.targetExternalId}/${input.stream === "mentions" ? "mentions" : "tweets"}`;
+  } else if (input.stream === "mentions_search") {
+    const handle = normalizedHandle(input.targetHandle);
+    if (handle === null || input.rootExternalId !== null || input.conversationId !== null) return null;
+    path = "/2/tweets/search/recent";
+    query.query = `@${handle} -is:retweet`;
   } else {
     if (!canonicalId(input.rootExternalId) ||
         (!isReplies && !input.stream.startsWith("quotes:")) ||
@@ -87,18 +95,19 @@ function pageRequest(
   }
   const isQuotes = input.stream.startsWith("quotes:");
   if (input.lowerBound.value !== null && !isQuotes) {
-    query[isReplies ? "start_time" : "since_id"] = input.lowerBound.value;
+    query[isSearch ? "start_time" : "since_id"] = input.lowerBound.value;
   }
   if (input.pageToken !== null) {
-    query[isReplies ? "next_token" : "pagination_token"] = input.pageToken;
+    query[isSearch ? "next_token" : "pagination_token"] = input.pageToken;
   }
   // quote_tweets rejects start_time; fetchPage still applies input.startTime locally.
   if (input.startTime !== undefined && !isQuotes) {
     query.start_time = new Date(Math.max(Date.parse(input.startTime),
       query.start_time ? Date.parse(query.start_time) : -Infinity)).toISOString();
   }
+  if (input.endTime !== undefined && !isQuotes) query.end_time = input.endTime;
   if (isQuotes) omitQuoteWindowParams(query);
-  if (isReplies) clampRecentSearchQuery(query, nowMs);
+  if (isSearch && !input.fixedWindow) clampRecentSearchQuery(query, nowMs);
   return { method: "GET", path, query };
 }
 
@@ -170,9 +179,14 @@ export function createNormalizedXAdapter(
     async fetchPage(input, context) {
       const request = pageRequest(input, rootRelations, clock.now());
       if (request === null) return failure("invalid_payload");
+      if (input.fixedWindow && request.path === "/2/tweets/search/recent" &&
+          request.query.start_time && Date.parse(request.query.start_time) < clock.now() - RECENT_SEARCH_WINDOW_MS) {
+        return failure("outside_7d_window");
+      }
       // Snapshot the frozen boundary/token before the first await.
       const { kind, value: lower } = input.lowerBound;
       const startTime = input.startTime;
+      const endTime = input.endTime;
       const hasToken = input.pageToken !== null;
       const response = await client.request(request, context);
       if (!response.ok) return response;
@@ -184,7 +198,12 @@ export function createNormalizedXAdapter(
         ok: true,
         value: {
           ...result.value,
+          ...(input.stream.startsWith("quotes:") && startTime !== undefined ? {
+            outsideWindow: result.value.oldestPostAt != null &&
+              Date.parse(result.value.oldestPostAt) < Date.parse(startTime),
+          } : {}),
           posts: result.value.posts.filter((post) => {
+            if (endTime !== undefined && post.postedAt !== null && Date.parse(post.postedAt) > Date.parse(endTime)) return false;
             if (startTime !== undefined) {
               if (post.availability === "deleted" || post.availability === "unavailable") return true;
               if (post.postedAt === null || Date.parse(post.postedAt) < Date.parse(startTime)) return false;
@@ -210,6 +229,41 @@ export function createNormalizedXAdapter(
       if (!response.ok) return response;
       const mapped = noTokenError(mapCandidateLookup(response.value, ids, new Date(clock.now()).toISOString()));
       return mapped.ok ? { ok: true, value: mapped.value.posts } : mapped;
+    },
+    async lookupAuthors(input, context) {
+      if (!Array.isArray(input) || input.length === 0 || input.length > 100 ||
+          ![...input].every(canonicalId)) return failure("invalid_payload");
+      const ids = [...new Set(input)];
+      const response = await client.request({
+        method: "GET", path: "/2/users", query: { ids: ids.join(","), "user.fields": "id,username,name" },
+      }, context);
+      if (!response.ok) return response;
+      const { body, httpStatus } = response.value;
+      if (httpStatus !== 200) {
+        const status = noTokenError(mapCandidatePage(response.value, "snowflake", new Date(clock.now()).toISOString()));
+        return status.ok ? failure("unavailable_resource", httpStatus) : status;
+      }
+      if (!record(body) || (body.data !== undefined && !Array.isArray(body.data)) ||
+          (!Array.isArray(body.data) && !Array.isArray(body.errors)) ||
+          (body.data !== undefined && body.data.some(user => !record(user) || !canonicalId(user.id) || !ids.includes(user.id)))) {
+        return failure("invalid_payload", httpStatus);
+      }
+      if (body.errors !== undefined && !Array.isArray(body.errors)) return failure("invalid_payload", httpStatus);
+      const errors: { externalId: string | null; problem: { httpStatus: number | null; errorType?: string; errorTitle?: string; parameters?: readonly string[] } }[] = [];
+      for (const error of (body.errors ?? []) as unknown[]) {
+        if (!record(error)) return failure("invalid_payload", httpStatus);
+        let externalId: string | null = null;
+        if (error.resource_id !== undefined && error.resource_id !== null) {
+          if (!canonicalId(error.resource_id) || !ids.includes(error.resource_id)) return failure("invalid_payload", httpStatus);
+          externalId = error.resource_id;
+        }
+        const problem = sanitizeProblemEntry(error, httpStatus) ?? { httpStatus };
+        errors.push({ externalId, problem });
+      }
+      const mapped = mapCandidatePage({
+        ...response.value, body: { data: [], includes: { users: body.data ?? [] }, meta: { result_count: 0 } },
+      }, "snowflake", new Date(clock.now()).toISOString());
+      return mapped.ok ? { ok: true, value: { authors: mapped.value.authors ?? [], errors } } : mapped;
     },
   });
 }

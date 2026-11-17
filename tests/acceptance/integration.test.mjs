@@ -29,7 +29,8 @@ async function seedReply(h, p, relations = false) {
 
 test("ST17 page-two recovery preserves exact token and BigInt boundary through runner and HTTP", async () => {
   const steps = [ok([mention("9007199254740993")], "opaque+/page2", "snowflake", "9007199254740993"),
-    fail("rate_limited", 429), ok([mention("99")], null, "snowflake", "99")];
+    { ok: false, error: { code: "rate_limited", httpStatus: 429, retryAfter: "2026-11-09T00:00:00.000Z" } },
+    ok([mention("99")], null, "snowflake", "99")];
   const h = await harness({ roots: [], page: (input) =>
     input.stream === "mentions" ? steps.shift() : ok([], null, input.lowerBound.kind) });
   await h.store.transaction((tx) => tx.setCheckpoint(targetId, "mentions", complete("snowflake", "10")));

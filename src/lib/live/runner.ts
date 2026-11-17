@@ -17,6 +17,7 @@ import { databaseIdentity, liveLimits, readLiveSnapshot } from "./database";
 import { liveContext, LiveConfigurationError, type LiveSettings } from "./config";
 import { LiveCollector } from "./collector";
 import { readUnits, reserveReadCredits } from "./credits";
+import { acquireIncrementalLock, releaseCollectionLock } from "./collection-lock";
 
 const now = () => new Date().toISOString();
 const knownErrors = new Set<ErrorCode>([
@@ -26,7 +27,7 @@ const knownErrors = new Set<ErrorCode>([
   "ancestor_lookup_capped", "analysis_backlog", "analysis_not_run", "partial_response", "no_time", "lease_lost",
   "lease_expired", "deadline_exceeded", "transaction_failed", "invalid_checkpoint",
   "invalid_analysis", "cursor_recovery", "live_unavailable", "database_unavailable", "unexpected_internal",
-  "read_budget_exhausted",
+  "read_budget_exhausted", "x_credits_exhausted",
 ]);
 function safeCode(reason: string): ErrorCode {
   for (const code of knownErrors) if (reason === code) return code;
@@ -42,6 +43,13 @@ function operation(request: CandidateRequest, settings: LiveSettings): HttpOpera
 }
 
 export async function runLiveSync(pool: SqlPool, settings: LiveSettings, environment: RuntimeEnvironment, signal?: AbortSignal): Promise<SyncRunResult> {
+  const lock = await acquireIncrementalLock(pool, settings);
+  if (lock.kind !== "acquired") return lock;
+  try { return await runLiveSyncOwned(pool, settings, environment, signal); }
+  finally { await releaseCollectionLock(pool, settings, lock.id); }
+}
+
+async function runLiveSyncOwned(pool: SqlPool, settings: LiveSettings, environment: RuntimeEnvironment, signal?: AbortSignal): Promise<SyncRunResult> {
   const { config } = settings;
   const targetId = settings.scope.targetId;
   const identity = await inTransaction(pool, databaseIdentity, liveLimits(settings));

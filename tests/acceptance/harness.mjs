@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { load } from "./compiled.mjs";
 import { clock, post } from "../../src/lib/sync/testing/fixtures.mjs";
+import { syntheticAdminCookie, syntheticAdminEnvironment } from "../http/admin-fixture.mjs";
 
 export const { DemoSyncRunner, demoCoverage } = load("sync/job");
 export const { createDemoApplication } = load("runtime/application");
@@ -83,7 +84,7 @@ export async function harness({ roots = ["100"], page, lookup, compute, config: 
 }
 export function http(app) {
   const handlers = createHttpHandlers({
-    environment: { SATYA_PULSE_LOCAL_ISOLATION: "loopback-no-proxy-v1" },
+    environment: { SATYA_PULSE_LOCAL_ISOLATION: "loopback-no-proxy-v1", ...syntheticAdminEnvironment },
     application: async () => app, log() {},
   });
   const origin = "http://127.0.0.1:3000";
@@ -91,7 +92,7 @@ export function http(app) {
   return {
     read: (surface, extra = "", id) => handlers[surface](request(extra), id),
     sync: () => handlers.sync(new Request(`${origin}/api/sync`, {
-      method: "POST", headers: { origin, "content-type": "application/json" },
+      method: "POST", headers: { origin, "content-type": "application/json", cookie: syntheticAdminCookie() },
       body: JSON.stringify({ mode: "demo", targetId }),
     })),
   };

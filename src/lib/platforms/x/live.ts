@@ -46,7 +46,7 @@ export function createLiveXAdapter(options: AuthorizedXTransportOptions) {
           headers: { authorization: `Bearer ${options.bearerToken}`, accept: "application/json" },
         });
         const status = response.status;
-        const readable = status === 200 || status === 400 || status === 401 || status === 403 ||
+        const readable = status === 200 || status === 400 || status === 401 || status === 402 || status === 403 ||
           status === 404 || status === 429 || status >= 500;
         if (!readable) await response.body?.cancel();
         return {

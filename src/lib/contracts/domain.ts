@@ -44,6 +44,7 @@ export type DiscoveredVia =
 export type StreamKey =
   | "authored_timeline"
   | "mentions"
+  | "mentions_search"
   | `quotes:${string}`
   | `replies:${string}`;
 
@@ -87,6 +88,9 @@ export interface PageRequest {
   readonly pageToken: string | null;
   readonly requestedPageSize: number;
   readonly startTime?: Instant;
+  readonly endTime?: Instant;
+  readonly targetHandle?: string;
+  readonly fixedWindow?: boolean;
 }
 
 export interface RequestContext {
@@ -99,6 +103,11 @@ export interface RequestContext {
 
 export interface NormalizedPage {
   readonly posts: readonly NormalizedPost[];
+  readonly authors?: readonly { readonly externalId: ExternalId; readonly handle: string | null; readonly name: string | null }[];
+  readonly resultCount?: number;
+  readonly returnedPostIds?: readonly ExternalId[];
+  readonly oldestPostAt?: Instant | null;
+  readonly outsideWindow?: boolean;
   readonly nextToken: string | null;
   readonly candidateBoundary: Boundary;
   /** Usable items were kept from an HTTP 200 that also reported problems. */

@@ -37,7 +37,9 @@ const tables = ["watch_targets", "posts", "post_target_links", "post_edges", "ed
   "analyses", "sync_checkpoints", "revisit_roots", "sync_jobs", "sync_lease", "ancestor_lookups",
   "analysis_cursor", "analysis_attempts", "content_events", "deployment_identity",
   "http_authorization_ledger", "sync_rate_limit", "read_credit_balances", "x_oauth_states",
-  "x_login_sessions", "x_refresh_limits"];
+  "x_login_sessions", "x_refresh_limits", "cold_start_jobs", "cold_start_streams", "collection_job_lock",
+  "cold_start_budget", "cold_start_requests", "cold_start_resources", "cold_start_authors",
+  "cold_start_stream_posts", "cold_start_author_queue"];
 
 before(async () => {
   cluster = await createIsolatedPostgres();

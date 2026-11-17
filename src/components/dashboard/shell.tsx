@@ -14,10 +14,7 @@ import { ApiReadError, isTargets, type TargetSummary, type TargetsPayload } from
 import { useApi, type ReadState } from "./use-api";
 import { useSync } from "./use-sync";
 import { ErrorState, LoadingState } from "./states";
-import { refreshWindowCopy } from "./messages";
-import { SyncControl } from "./sync-control";
 import { cn } from "@/components/ui/utils";
-import { useXLogin, XLoginControl } from "./x-login";
 
 const DashboardContext = createContext<{
   mode: Mode;
@@ -43,7 +40,6 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
   const params = useSearchParams();
   const [generation, setGeneration] = useState(0);
   const runtimeError = "error" in status ? new ApiReadError(status.error.code, 503) : undefined;
-  const login = useXLogin(status.readOnly === true && status.mode === "live" && !runtimeError);
   const { state: targets, refresh: refreshTargets } = useApi(runtimeError ? null : `/api/targets?mode=${status.mode}`, status.mode, isTargets, generation);
   const configured = targets.status === "success" ? targets.response.data.targets.find((item) => item.enabled && item.handle.replace(/^@/, "").toLowerCase() === "satyanadella") : undefined;
   const requested = params.get("targetId");
@@ -54,8 +50,8 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
     setGeneration((value) => value + 1);
     refreshTargets();
   }, [refreshTargets]);
-  const readOnly = status.readOnly === true && !login.signedIn;
-  const sync = useSync({ mode: status.mode, targetId: target?.id, disabled: !!runtimeError || readOnly, refresh });
+  const readOnly = true;
+  const sync = useSync({ mode: status.mode, targetId: target?.id, disabled: !!runtimeError || pathname !== "/admin", refresh });
   const navigation = [
     { href: "/", label: t("Overview"), icon: LayoutDashboard },
     { href: "/feed", label: t("Feed"), icon: ListFilter },
@@ -95,7 +91,7 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
             <div className="flex max-w-full flex-wrap items-center gap-3">
               <span className="hidden items-center gap-1 font-mono text-[10px] tracking-wider text-muted-foreground lg:flex"><Activity className="size-3" />{t("COVERAGE ≠ COMPLETENESS")}</span>
               <LanguageToggle />
-              {status.readOnly && status.mode === "live" && <XLoginControl login={login} />}
+              <Link href="/admin/login" className="text-sm text-teal-800 hover:underline">管理员登录</Link>
             </div>
           </header>
           <div className={cn("mode-banner", status.mode === "live" && "live")}>
@@ -105,8 +101,6 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
             <Badge className="ml-auto hidden sm:inline-flex" tone={status.mode === "demo" ? "teal" : "rose"}>{status.mode === "demo" ? t("DEMO") : t("LIVE")}</Badge>
           </div>
           <main id="main-content" tabIndex={-1} className="main-content">
-            {params.get("login") === "failed" && <p role="alert" className="mb-4 text-sm text-rose-800">{t("X sign-in failed or expired. No refresh was started.")}</p>}
-            {status.mode === "live" && <p className="mb-4 text-xs text-muted-foreground">{t(refreshWindowCopy())}</p>}
             {children}
           </main>
           <footer className="workspace-footer"><span>{t("Heuristic text emotion, not a measure of public opinion.")}</span><a href="/api/status" className="inline-flex items-center gap-1">{t("Runtime status")}<ArrowUpRight className="size-3" /></a></footer>
@@ -118,11 +112,11 @@ export function DashboardShell({ status, children }: { status: RuntimeStatusDto;
 
 export function PageHeader({ eyebrow, title, description, actions = true }: { eyebrow: string; title: string; description: string; actions?: boolean }) {
   const { t } = useLanguage();
-  const { refresh, runtimeError, readOnly } = useDashboard();
+  const { refresh, runtimeError } = useDashboard();
   return (
     <div className="page-heading">
       <div><p className="eyebrow">{eyebrow}</p><h1>{title}</h1><p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">{description}</p></div>
-      {actions && <div className="flex shrink-0 items-center gap-2"><Button variant="outline" aria-label={t("Refresh snapshot")} onClick={refresh} disabled={!!runtimeError}><RefreshCw /></Button>{readOnly ? <Badge>{t("Public read-only view")}</Badge> : <SyncControl />}</div>}
+      {actions && <div className="flex shrink-0 items-center gap-2"><Button variant="outline" aria-label={t("Refresh snapshot")} onClick={refresh} disabled={!!runtimeError}><RefreshCw /></Button><Badge>{t("Public read-only view")}</Badge></div>}
     </div>
   );
 }

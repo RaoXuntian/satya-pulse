@@ -27,7 +27,7 @@ try {
   if (existsSync("public")) cpSync("public", path.join(app, "public"), { recursive: true });
   cpSync("db/migrations", path.join(app, "db/migrations"), { recursive: true });
   mkdirSync(path.join(app, "scripts"));
-  for (const name of ["remote-server.mjs", "migrate.mjs", "remote-sync.mjs"]) copyFileSync(`scripts/${name}`, path.join(app, "scripts", name));
+  for (const name of ["remote-server.mjs", "migrate.mjs", "hash-admin-password", "hash-admin-password.mjs"]) copyFileSync(`scripts/${name}`, path.join(app, "scripts", name));
   mkdirSync(path.join(app, "docs"));
   copyFileSync("docs/live-settings.example.json", path.join(app, "docs/live-settings.example.json"));
   execFileSync("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--prefix", app], { stdio: "inherit" });

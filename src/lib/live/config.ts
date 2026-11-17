@@ -29,9 +29,34 @@ export interface LiveSettings {
   readonly collectionLookbackHours: number;
   readonly transactionTimeoutMs: number;
   readonly credits: ReadCredits;
-  readonly login?: HttpAuthorization;
+  readonly coldStart?: ColdStartSettings;
 }
 
+export interface ColdStartSettings {
+  readonly budgetUsd: number;
+  readonly maxPagesPerStream: number;
+  readonly maxRequestsPerBatch: number;
+  readonly maxBatchRuntimeMs: number;
+}
+export const DEFAULT_COLD_START_SETTINGS: ColdStartSettings = Object.freeze({
+  budgetUsd: 9.44, maxPagesPerStream: 20, maxRequestsPerBatch: 60, maxBatchRuntimeMs: 25_000,
+});
+export function coldStartSettings(value: unknown): ColdStartSettings {
+  if (value === undefined) return DEFAULT_COLD_START_SETTINGS;
+  if (!record(value) || Object.keys(value).some(key => !Object.hasOwn(DEFAULT_COLD_START_SETTINGS, key))) {
+    throw new LiveConfigurationError("invalid_config");
+  }
+  const result = { ...DEFAULT_COLD_START_SETTINGS, ...value };
+  if (typeof result.budgetUsd !== "number" || !Number.isFinite(result.budgetUsd) ||
+      result.budgetUsd < 0.01 || result.budgetUsd > 1000 ||
+      Math.abs(result.budgetUsd * 100 - Math.round(result.budgetUsd * 100)) > 1e-8 ||
+      !positive(result.maxPagesPerStream) || result.maxPagesPerStream > 100 ||
+      !positive(result.maxRequestsPerBatch) || result.maxRequestsPerBatch > 60 ||
+      !positive(result.maxBatchRuntimeMs) || result.maxBatchRuntimeMs < 3000 || result.maxBatchRuntimeMs > 25_000) {
+    throw new LiveConfigurationError("invalid_config");
+  }
+  return Object.freeze(result);
+}
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const nonempty = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
@@ -51,7 +76,7 @@ function scope(value: unknown): value is ActivityScope {
 }
 function http(value: unknown): value is HttpAuthorization {
   return record(value) && nonempty(value.taskId) && (value.kind === "probe" || value.kind === "sync") &&
-    nonempty(value.operator) && positive(value.maxRequests) &&
+    nonempty(value.operator) && positive(value.maxRequests) && value.maxRequests <= 10_000 &&
     stringArray(value.endpoints) && stringArray(value.fields) && stringArray(value.requestTypes);
 }
 function evidence(value: unknown): value is EvidenceRecord {
@@ -86,7 +111,6 @@ export function readLiveSettings(environment: RuntimeEnvironment = process.env):
     const input: unknown = JSON.parse(raw);
     const lookbackHours = record(input) ? collectionLookbackHours(input.collectionLookbackHours) : null;
     if (!record(input) || lookbackHours === null || !scope(input.scope) || !http(input.http) || !configInput(input.config) ||
-        (input.login !== undefined && (!http(input.login) || input.login.kind !== "probe")) ||
         !record(input.credits) || !nonempty(input.credits.id) ||
         !positive(input.credits.totalUnits) || input.credits.totalUnits > 2000 ||
         !positive(input.credits.dailyUnits) || input.credits.dailyUnits > input.credits.totalUnits ||
@@ -101,6 +125,11 @@ export function readLiveSettings(environment: RuntimeEnvironment = process.env):
       throw new LiveConfigurationError("invalid_config");
     }
     const config = createValidatedConfigSnapshot(input.config);
+    const coldStart = coldStartSettings(input.coldStart);
+    createValidatedConfigSnapshot({
+      ...config, maxRuntimeMs: Math.min(config.maxRuntimeMs, coldStart.maxBatchRuntimeMs),
+      maxHttpAttempts: coldStart.maxRequestsPerBatch, requestedPageSize: 100,
+    });
     let deployedVersion = environment.SATYA_PULSE_APPLICATION_VERSION ?? environment.RENDER_GIT_COMMIT;
     const manifest = resolve("release.json");
     if (existsSync(manifest)) {
@@ -116,7 +145,6 @@ export function readLiveSettings(environment: RuntimeEnvironment = process.env):
         config.maxAnalyses > 200 || config.maxLookupIdsPerRoot > 20 || config.requestedPageSize > 100 ||
         input.hostRequestLimitMs < config.maxRuntimeMs + config.leaseGraceMs ||
         input.transactionTimeoutMs > config.t11.commitGuardMs || input.http.operator !== input.operator || input.http.kind !== "sync" ||
-        (input.login !== undefined && http(input.login) && input.login.operator !== input.operator) ||
         config.revisitTtlMs !== 14 * 86400_000 || config.baseVisitIntervalMs !== 12 * 3600_000 ||
         config.maxVisitIntervalMs !== 48 * 3600_000 || config.maxReplyDepth !== 3 ||
         Date.parse(input.initialReplyFrom) > Date.now()) throw new LiveConfigurationError("invalid_config");
@@ -129,7 +157,7 @@ export function readLiveSettings(environment: RuntimeEnvironment = process.env):
       initialReplyFrom: input.initialReplyFrom, collectionLookbackHours: lookbackHours,
       transactionTimeoutMs: input.transactionTimeoutMs,
       credits: { id: input.credits.id, totalUnits: input.credits.totalUnits, dailyUnits: input.credits.dailyUnits },
-      ...(input.login && http(input.login) ? { login: input.login } : {}),
+      coldStart,
     });
   } catch (error) {
     if (error instanceof LiveConfigurationError) throw error;

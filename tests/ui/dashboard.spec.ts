@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import type { CoverageDto, DetailData } from "../../src/lib/contracts/read-models";
+import { syntheticAdminCookie } from "../http/admin-fixture.mjs";
 import {
   completeCoverage, detail, emptyOverview, feed, notRunCoverage, observation,
   overview, partialCoverage, rootId, sample, sync, targetId, targets,
@@ -19,6 +20,12 @@ async function mockApi(page: Page) {
     if (url.pathname.startsWith("/api/sync")) return reply(route, sync);
     return route.continue();
   });
+}
+
+async function openAdmin(page: Page) {
+  const cookie = syntheticAdminCookie().split("=");
+  await page.context().addCookies([{ name: cookie[0], value: cookie[1], url: "http://127.0.0.1:3176" }]);
+  await page.goto("/admin");
 }
 
 test("overview displays shared aggregates, separate identity and accessible chart", async ({ page }) => {
@@ -161,8 +168,7 @@ test("manual sync sends only mode and target; status read never starts sync", as
   await mockApi(page);
   const posts: string[] = [];
   page.on("request", (request) => { if (request.method() === "POST") posts.push(request.url()); });
-  await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Confirmed feedback", exact: true })).toBeVisible();
+  await openAdmin(page);
   expect(posts).toHaveLength(0);
   const syncRequest = page.waitForRequest((request) => request.url().endsWith("/api/sync") && request.method() === "POST");
   await page.getByRole("button", { name: "Sync now", exact: true }).click();
@@ -178,7 +184,7 @@ test("lease conflict retains persisted job ID and succeeded never claims full co
   await mockApi(page);
   await page.route("**/api/sync", (route) => reply(route, { mode: "demo", usedSampleData: true, jobId: "synthetic-existing", leaseExpiresAt: "2026-11-06T12:01:00Z", error: { code: "active_lease" } }, 409));
   await page.route("**/api/sync/synthetic-existing?**", (route) => reply(route, sample({ jobId: "synthetic-existing", status: "succeeded" }, completeCoverage)));
-  await page.goto("/");
+  await openAdmin(page);
   await expect(page.getByRole("button", { name: "Sync now", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Sync now", exact: true }).click();
   await expect(page.getByRole("region", { name: "Sync status", exact: true }).getByRole("alert")).toContainText("no second sync was started");
@@ -199,7 +205,7 @@ test("in-flight sync is disabled and upstream failure keeps a recoverable job ID
     await reply(route, { mode: "demo", usedSampleData: true, jobId: "synthetic-failed", error: { code: "transient_upstream" } }, 502);
   });
   await page.route("**/api/sync/synthetic-failed?**", (route) => reply(route, sample({ jobId: "synthetic-failed", status: "failed" }, { ...partialCoverage, jobStatus: "failed" })));
-  await page.goto("/");
+  await openAdmin(page);
   await page.getByRole("button", { name: "Sync now", exact: true }).click();
   await expect(page.getByRole("button", { name: "Syncing…", exact: true })).toBeDisabled();
   await expect(page.getByText("Completion is not yet confirmed.", { exact: false })).toBeVisible();
@@ -364,7 +370,7 @@ test("review enum guard rejects array-valued sync status", async ({ page }) => {
   }));
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto("/");
+  await openAdmin(page);
   await page.getByRole("button", { name: "Sync now", exact: true }).click();
   await expect(page.getByRole("region", { name: "Sync status", exact: true }).getByRole("alert")).toContainText("invalid_response");
   await expect(page.getByText("Job partial", { exact: true })).toHaveCount(0);
@@ -446,7 +452,7 @@ for (const path of ["/feed", "/"] as const) {
 
 test("review2 placeholders meet actual WCAG AA contrast", async ({ page }) => {
   await mockApi(page);
-  await page.goto("/feed");
+  await openAdmin(page);
   await page.getByRole("button", { name: "Sync status and recovery" }).click();
   await expect(page.getByLabel("Persisted job ID")).toBeVisible();
   const measurements = await page.locator("input[placeholder]").evaluateAll((inputs) => {
@@ -473,7 +479,7 @@ test("review2 placeholders meet actual WCAG AA contrast", async ({ page }) => {
       };
     });
   });
-  expect(measurements.map((measurement) => measurement.hint).sort()).toEqual(["Job ID from a sync response", "Search collected text…"]);
+  expect(measurements.map((measurement) => measurement.hint).sort()).toEqual(["Job ID from a sync response"]);
   console.log("Computed placeholder contrast:", JSON.stringify(measurements));
   for (const measurement of measurements) {
     expect(measurement.ratio, `${measurement.hint}: ${measurement.foreground} on ${measurement.background}`).toBeGreaterThanOrEqual(4.5);
@@ -483,7 +489,7 @@ test("review2 placeholders meet actual WCAG AA contrast", async ({ page }) => {
 test("review2 mobile expanded sync recovery stays inside viewport", async ({ page }) => {
   await mockApi(page);
   await page.setViewportSize({ width: 320, height: 640 });
-  await page.goto("/feed");
+  await openAdmin(page);
   await page.getByRole("button", { name: "Sync status and recovery" }).click();
   const panel = page.getByRole("region", { name: "Sync status", exact: true });
   for (const viewport of [
@@ -523,6 +529,7 @@ for (const code of ["__proto__", "constructor"]) {
     await page.getByRole("button", { name: "Retry read" }).click();
     await expect(page.getByRole("article")).toHaveCount(feed.data.posts.length);
     await page.route("**/api/sync", (route) => reply(route, { mode: "demo", usedSampleData: true, error: { code }, jobId: "synthetic-unknown-error" }, 502));
+    await openAdmin(page);
     await page.getByRole("button", { name: "Sync now", exact: true }).click();
     await expect(page.getByRole("region", { name: "Sync status", exact: true }).getByRole("alert")).toContainText("Sync was not confirmed");
     await expect(page.getByLabel("Persisted job ID")).toHaveValue("synthetic-unknown-error");
@@ -610,18 +617,20 @@ test("review2 sync completion survives navigation while request is pending", asy
     await gate;
     await reply(route, sync);
   });
-  await page.goto("/");
+  await openAdmin(page);
   await page.getByRole("button", { name: "Sync now", exact: true }).click();
   await expect(page.getByRole("button", { name: "Syncing…", exact: true })).toBeDisabled();
   await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "Feed", exact: true }).click();
   await expect(page).toHaveURL(/\/feed$/);
-  await expect(page.getByRole("button", { name: "Syncing…", exact: true })).toBeDisabled();
-  await expect(page.getByText("Completion is not yet confirmed.", { exact: false })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Syncing…", exact: true })).toHaveCount(0);
+  const completed = page.waitForResponse(response => new URL(response.url()).pathname === "/api/sync");
   release();
+  await completed;
+  await page.getByRole("link", { name: `Open observation ${rootId}`, exact: true }).click();
+  await expect(page.getByText("Job partial", { exact: true })).toHaveCount(0);
+  await page.getByRole("link", { name: "管理员登录", exact: true }).click();
   await expect(page.getByText("Job partial", { exact: true })).toBeVisible();
   await expect(page.getByLabel("Persisted job ID")).toHaveValue(sync.data.jobId);
-  await page.getByRole("link", { name: `Open observation ${rootId}`, exact: true }).click();
-  await expect(page.getByText("Job partial", { exact: true })).toBeVisible();
   const statusRequest = page.waitForRequest((request) => new URL(request.url()).pathname === `/api/sync/${sync.data.jobId}`);
   await page.getByRole("button", { name: "Check job status" }).click();
   expect((await statusRequest).method()).toBe("GET");
@@ -638,7 +647,7 @@ test("review2 failed sync job ID survives a page without sync controls", async (
     await reply(route, { mode: "demo", usedSampleData: true, error: { code: "transient_upstream" }, jobId }, 502);
   });
   await page.route(`**/api/sync/${jobId}?**`, (route) => reply(route, sample({ jobId, status: "failed" }, { ...partialCoverage, jobStatus: "failed" })));
-  await page.goto("/");
+  await openAdmin(page);
   await page.getByRole("button", { name: "Sync now", exact: true }).click();
   const nav = page.getByRole("navigation", { name: "Main navigation" });
   await nav.getByRole("link", { name: "Targets", exact: true }).click();
@@ -646,12 +655,14 @@ test("review2 failed sync job ID survives a page without sync controls", async (
   const failure = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/sync");
   release();
   await failure;
-  await nav.getByRole("link", { name: "Feed", exact: true }).click();
+  await page.getByRole("link", { name: "管理员登录", exact: true }).click();
   await expect(page.getByLabel("Persisted job ID")).toHaveValue(jobId);
   await expect(page.getByRole("region", { name: "Sync status", exact: true }).getByRole("alert")).toContainText("transient_upstream");
   await page.getByRole("button", { name: "Check job status" }).click();
   await expect(page.getByText("Job failed", { exact: true })).toBeVisible();
   await nav.getByRole("link", { name: "Overview", exact: true }).click();
+  await expect(page.getByText("Job failed", { exact: true })).toHaveCount(0);
+  await page.getByRole("link", { name: "管理员登录", exact: true }).click();
   await expect(page.getByText("Job failed", { exact: true })).toBeVisible();
   await expect(page.getByLabel("Persisted job ID")).toHaveValue(jobId);
 });

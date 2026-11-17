@@ -11,7 +11,7 @@ export function isPureRepost(post: NormalizedPost): boolean {
 export function classifyDiscoveryPost(
   post: NormalizedPost,
   target: TargetIdentity,
-  stream: "authored_timeline" | "mentions",
+  stream: "authored_timeline" | "mentions" | "mentions_search",
 ): {
   readonly identity: AuthorIdentity;
   readonly relations: readonly LinkRelation[];
@@ -23,7 +23,7 @@ export function classifyDiscoveryPost(
       post.authorExternalId !== null && target.externalId !== post.authorExternalId) {
     return { identity, relations: [], reason: "identity_anomaly" };
   }
-  const relations: LinkRelation[] = stream === "mentions" ? ["mention"] : [];
+  const relations: LinkRelation[] = stream === "mentions" || stream === "mentions_search" ? ["mention"] : [];
   if (identity === "target") relations.push("authored");
   return { identity, relations, reason: null };
 }

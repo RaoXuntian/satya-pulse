@@ -6,6 +6,7 @@ import path from "node:path";
 import { expect, test as base, type APIRequestContext, type Page } from "@playwright/test";
 import type { ModeReadSuccessDto, SyncJobData } from "../../../src/lib/contracts";
 import { spawnOwned, type OwnedProcess } from "../processes.mjs";
+import { syntheticAdminCookie, syntheticAdminEnvironment } from "../../http/admin-fixture.mjs";
 
 export const targetId = "11111111-1111-4111-8111-111111111111";
 export const scope = `mode=demo&targetId=${targetId}`;
@@ -31,7 +32,7 @@ export const test = base.extend<{ start: Start }, { compiled: string }>({
         const port = (socket.address() as net.AddressInfo).port;
         await new Promise<void>((resolve, reject) => socket.close((error) => error ? reject(error) : resolve()));
         const origin = `http://127.0.0.1:${port}`;
-        const env: NodeJS.ProcessEnv = { ...process.env, SATYA_PULSE_MODE: mode, SATYA_PULSE_DEMO_SCENARIO: scenario,
+        const env: NodeJS.ProcessEnv = { ...process.env, ...syntheticAdminEnvironment, SATYA_PULSE_MODE: mode, SATYA_PULSE_DEMO_SCENARIO: scenario,
           SATYA_ACCEPTANCE_BUILD: compiled, SATYA_ACCEPTANCE_FAULT: fault,
           NODE_OPTIONS: `--require=${path.resolve("tests/acceptance/runtime-preload.cjs")}`,
         };
@@ -57,7 +58,7 @@ export const test = base.extend<{ start: Start }, { compiled: string }>({
         });
         expect([200, 503]).toContain((await request.get(`${origin}/api/status`)).status());
         return { origin, sync: () => request.post(`${origin}/api/sync`, {
-          headers: { origin }, data: { mode: "demo", targetId },
+          headers: { origin, cookie: syntheticAdminCookie() }, data: { mode: "demo", targetId },
         }) };
       });
     } finally {
@@ -66,6 +67,12 @@ export const test = base.extend<{ start: Start }, { compiled: string }>({
   },
 });
 export { expect };
+export async function openAdmin(page: Page, origin: string) {
+  const [name, value] = syntheticAdminCookie().split("=");
+  await page.context().addCookies([{ name, value, url: origin, httpOnly: true, sameSite: "Lax" }]);
+  await page.goto(`${origin}/admin`);
+  await expect(page.getByRole("heading", { name: "管理员控制台" })).toBeVisible();
+}
 export async function read(request: APIRequestContext, origin: string, url: string, status = 200) {
   const response = await request.get(`${origin}${url}`);
   expect(response.status()).toBe(status);

@@ -1,2 +1,3 @@
-import { xLogin } from "../../../../lib/http/x-login";
-export const POST = xLogin.logout;
+import { adminAuth } from "../../../../lib/http/admin-auth";
+export const runtime = "nodejs";
+export const POST = adminAuth.logout;
