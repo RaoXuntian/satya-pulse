@@ -1130,14 +1130,20 @@ test("ST21 missing-author lookup is bounded GET with validated expanded profiles
 
 test("ST21 author lookup preserves sanitized per-ID failures without exposing provider values", async () => {
   const fixture = scripted([step(okResponse({
-    data: [{ id: "2", username: "fake_two", name: "Synthetic Two" }],
+    data: [
+      { id: "2", username: "fake_two", name: "Synthetic Two" },
+      { id: "3", username: "contradictory_three", name: "Returned with per-ID error" },
+    ],
     errors: [{
       resource_id: "3", type: "https://api.x.com/2/problems/resource-not-found",
       title: "Not Found Error", parameters: { ids: ["3"] }, detail: "private provider detail",
     }],
   }), "/2/users", { ids: "2,3", "user.fields": "id,username,name" })]);
   const result = value(await fixture.adapter.lookupAuthors(["2", "3"], context(fixture.clock)));
-  assert.deepEqual(result.authors, [{ externalId: "2", handle: "fake_two", name: "Synthetic Two" }]);
+  assert.deepEqual(result.authors, [
+    { externalId: "2", handle: "fake_two", name: "Synthetic Two" },
+    { externalId: "3", handle: "contradictory_three", name: "Returned with per-ID error" },
+  ]);
   assert.deepEqual(result.errors, [{
     externalId: "3",
     problem: { httpStatus: 200, errorType: "resource-not-found", errorTitle: "Not Found Error", parameters: ["ids"] },

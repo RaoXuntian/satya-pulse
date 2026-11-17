@@ -533,7 +533,7 @@ export async function runColdStartBatch(
           });
           const unresolvedIds = ids.filter(authorId => !resolvedIds.includes(authorId));
           const resolvedAuthors = authors.filter(author => resolvedIds.includes(author.externalId));
-          if (activeRequest) await settleColdStartSpend(tx, activeRequest, [], resolvedAuthors.map(author => author.externalId));
+          if (activeRequest) await settleColdStartSpend(tx, activeRequest, [], authors.map(author => author.externalId));
           const fresh = await readLiveSnapshot(tx, job!.targetId, settings.retentionDays);
           for (const author of resolvedAuthors) {
             const handle = usableAuthorHandle(author.handle) ? author.handle : null;

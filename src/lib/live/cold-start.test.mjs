@@ -377,14 +377,19 @@ test("partial author lookup keeps per-ID failures queued, retries them, and sett
         errors: [{ resource_id: "761", type: "https://api.x.com/2/problems/resource-not-found",
           title: "Not Found Error", parameters: { ids: ["761"] }, detail: "private provider data" }],
       });
-      assert.equal(url.searchParams.get("ids"), "761");
-      return Response.json({ data: [{ id: "761", username: "recoveredauthor", name: "Recovered author" }] });
+      if (lookupCalls === 2) {
+        assert.equal(url.searchParams.get("ids"), "761,762");
+        return Response.json({ data: [{ id: "761", username: "recoveredauthor", name: "Recovered author" }] });
+      }
+      assert.equal(url.searchParams.get("ids"), "762");
+      return Response.json({ data: [{ id: "762", username: "lastauthor", name: "Last author" }] });
     }
     if (url.pathname.endsWith("/tweets")) return page([post("101")]);
     if (url.pathname === "/2/tweets/search/recent" && url.searchParams.get("query").startsWith("conversation_id:")) {
       return page([
         post("76001", "760", { conversation_id: "101", referenced_tweets: [{ type: "replied_to", id: "101" }] }),
         post("76101", "761", { conversation_id: "101", referenced_tweets: [{ type: "replied_to", id: "101" }] }),
+        post("76201", "762", { conversation_id: "101", referenced_tweets: [{ type: "replied_to", id: "101" }] }),
       ], undefined, []);
     }
     return page();
@@ -405,28 +410,49 @@ test("partial author lookup keeps per-ID failures queued, retries them, and sett
     assert.deepEqual(queued.find(row => row.external_id === "761").last_error, {
       httpStatus: 200, errorType: "resource-not-found", errorTitle: "Not Found Error", parameters: ["ids"],
     });
+    assert.equal(queued.find(row => row.external_id === "762").done, false);
     assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM cold_start_authors WHERE external_id='761'")).rows[0].count, 0);
+    let spend = await readColdStartJob(f.pool, f.settings, started.job.id);
+    assert.equal(spend.spendUsd, 0.02, "returned author IDs are billed even when a same-ID error prevents enrichment");
+    assert.equal(spend.reservedUsd, 0);
+    assert.equal((await f.pool.query(
+      "SELECT count(*)::int AS count FROM cold_start_resources WHERE resource_kind='author' AND external_id IN ('760','761','762')",
+    )).rows[0].count, 2, "the absent author is not settled as returned");
     await f.pool.query(
       "INSERT INTO cold_start_authors(external_id,handle,name) VALUES('761','cachedprofile','Cached profile from another valid source')",
     );
     const retried = await runColdStartBatch(f.pool, f.settings, f.env, started.job.id);
     assert.equal(requests.length, 2, "cached handle must not erase the provider error or skip the retry");
-    assert.equal(requests[1], "761");
+    assert.equal(requests[1], "761,762");
     assert.equal(retried.job.status, "running");
+    const retriedQueue = (await f.pool.query(
+      "SELECT external_id,done,last_error FROM cold_start_author_queue WHERE job_id=$1 ORDER BY external_id", [started.job.id],
+    )).rows;
+    assert.equal(retriedQueue.find(row => row.external_id === "761").done, true);
+    assert.equal(retriedQueue.find(row => row.external_id === "761").last_error, null);
+    assert.equal(retriedQueue.find(row => row.external_id === "762").done, false);
+    spend = await readColdStartJob(f.pool, f.settings, started.job.id);
+    assert.equal(spend.spendUsd, 0.02, "a repeated author ID is deduplicated for the same UTC day");
+    assert.equal(spend.reservedUsd, 0);
     assert.equal((await f.pool.query(
-      "SELECT done,last_error FROM cold_start_author_queue WHERE job_id=$1 AND external_id='761'", [started.job.id],
-    )).rows[0].done, true);
+      "SELECT count(*)::int AS count FROM cold_start_resources WHERE resource_kind='author' AND external_id IN ('760','761','762')",
+    )).rows[0].count, 2);
+    await runColdStartBatch(f.pool, f.settings, f.env, started.job.id);
+    spend = await readColdStartJob(f.pool, f.settings, started.job.id);
+    assert.equal(spend.spendUsd, 0.03);
+    assert.equal(spend.reservedUsd, 0);
     assert.equal(JSON.stringify(queued).includes("private provider data"), false);
     const job = await finish(f, started.job.id);
     assert.equal(job.status, "completed");
-    assert.deepEqual(requests, ["760,761", "761"]);
+    assert.deepEqual(requests, ["760,761,762", "761,762", "762"]);
     assert.equal(job.streams.find(stream => stream.key === "author_lookup").status, "exhausted");
-    assert.equal(job.streams.find(stream => stream.key === "author_lookup").pages, 2);
+    assert.equal(job.streams.find(stream => stream.key === "author_lookup").pages, 3);
     assert.equal(job.streams.find(stream => stream.key === "author_lookup").authorErrors.length, 0);
     assert.equal((await f.pool.query(
-      "SELECT count(*)::int AS count FROM cold_start_resources WHERE resource_kind='author' AND external_id IN ('760','761')",
-    )).rows[0].count, 2);
+      "SELECT count(*)::int AS count FROM cold_start_resources WHERE resource_kind='author' AND external_id IN ('760','761','762')",
+    )).rows[0].count, 3);
     assert.equal(job.ledger[0].authors, 3);
+    assert.equal(job.ledger[0].chargedUsd, 0.03);
     assert.equal(job.reservedUsd, 0);
   });
 });
