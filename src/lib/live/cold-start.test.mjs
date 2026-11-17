@@ -370,7 +370,10 @@ test("partial author lookup keeps per-ID failures queued, retries them, and sett
       lookupCalls++;
       requests.push(url.searchParams.get("ids"));
       if (lookupCalls === 1) return Response.json({
-        data: [{ id: "760", username: "syntheticauthor", name: "Synthetic author" }],
+        data: [
+          { id: "760", username: "syntheticauthor", name: "Synthetic author" },
+          { id: "761", username: "contradictoryprofile", name: "Must not cache errored profile" },
+        ],
         errors: [{ resource_id: "761", type: "https://api.x.com/2/problems/resource-not-found",
           title: "Not Found Error", parameters: { ids: ["761"] }, detail: "private provider data" }],
       });
@@ -402,6 +405,17 @@ test("partial author lookup keeps per-ID failures queued, retries them, and sett
     assert.deepEqual(queued.find(row => row.external_id === "761").last_error, {
       httpStatus: 200, errorType: "resource-not-found", errorTitle: "Not Found Error", parameters: ["ids"],
     });
+    assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM cold_start_authors WHERE external_id='761'")).rows[0].count, 0);
+    await f.pool.query(
+      "INSERT INTO cold_start_authors(external_id,handle,name) VALUES('761','cachedprofile','Cached profile from another valid source')",
+    );
+    const retried = await runColdStartBatch(f.pool, f.settings, f.env, started.job.id);
+    assert.equal(requests.length, 2, "cached handle must not erase the provider error or skip the retry");
+    assert.equal(requests[1], "761");
+    assert.equal(retried.job.status, "completed");
+    assert.equal((await f.pool.query(
+      "SELECT done,last_error FROM cold_start_author_queue WHERE job_id=$1 AND external_id='761'", [started.job.id],
+    )).rows[0].done, true);
     assert.equal(JSON.stringify(queued).includes("private provider data"), false);
     const job = await finish(f, started.job.id);
     assert.equal(job.status, "completed");

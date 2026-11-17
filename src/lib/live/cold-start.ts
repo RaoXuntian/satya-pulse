@@ -229,7 +229,7 @@ async function seedRootStreams(tx: PostgresLeaseTransaction, job: ColdStartJob, 
   const cached = new Map((await tx.query<{ externalId: string; handle: string; name: string | null }>(
     `SELECT a.external_id AS "externalId",a.handle,a.name FROM cold_start_author_queue q
      JOIN cold_start_authors a ON a.external_id=q.external_id
-     WHERE q.job_id=$1 AND NOT q.done AND a.handle IS NOT NULL`, [job.id],
+     WHERE q.job_id=$1 AND NOT q.done AND q.last_error IS NULL AND a.handle IS NOT NULL`, [job.id],
   )).rows.map(author => [author.externalId, author]));
   if (cached.size) {
     const snapshot = await readLiveSnapshot(tx, job.targetId, settings.retentionDays);
@@ -251,7 +251,7 @@ async function seedRootStreams(tx: PostgresLeaseTransaction, job: ColdStartJob, 
     [job.id, job.targetId, job.windowStart, job.windowEnd],
   );
   await tx.query(
-    `UPDATE cold_start_author_queue q SET done=true WHERE job_id=$1
+    `UPDATE cold_start_author_queue q SET done=true WHERE job_id=$1 AND q.last_error IS NULL
      AND EXISTS(SELECT 1 FROM cold_start_authors a WHERE a.external_id=q.external_id AND a.handle IS NOT NULL)`, [job.id],
   );
   await tx.query(
@@ -532,9 +532,10 @@ export async function runColdStartBatch(
             return !globalErrors.length && !errorsById.has(authorId) && Boolean(profile && usableAuthorHandle(profile.handle));
           });
           const unresolvedIds = ids.filter(authorId => !resolvedIds.includes(authorId));
-          if (activeRequest) await settleColdStartSpend(tx, activeRequest, [], authors.map(author => author.externalId));
+          const resolvedAuthors = authors.filter(author => resolvedIds.includes(author.externalId));
+          if (activeRequest) await settleColdStartSpend(tx, activeRequest, [], resolvedAuthors.map(author => author.externalId));
           const fresh = await readLiveSnapshot(tx, job!.targetId, settings.retentionDays);
-          for (const author of authors) {
+          for (const author of resolvedAuthors) {
             const handle = usableAuthorHandle(author.handle) ? author.handle : null;
             await tx.query(
               `INSERT INTO cold_start_authors(external_id,handle,name) VALUES($1,$2,$3)
