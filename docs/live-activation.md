@@ -59,11 +59,12 @@ Fill:
   job, 2-second finalization reserve, 2-second commit guard, and short request caps are bounded
   starting values, not platform measurements.
 - Whether public display/read is approved and its evidence reference.
-- A dated HTTP authorization task with endpoint/field scope and an overall `maxRequests`.
-  The example allows at most 60 HTTP attempts per cold-start run and 150 across the immutable authorized
-  task. Every real attempt, including failures/retries, debits the durable database ledger.
-  Changing only a running process or repeatedly clicking cannot reset it. New authorization
-  is an explicit operator action, not an automatic recovery behavior.
+- A dated HTTP authorization task with endpoint, field and request-type scope. There is no
+  application-local cumulative request-count ceiling. `http.maxRequests`, including a legacy
+  value of 30, is accepted and ignored. Every real attempt, including failures/retries, still
+  increments the durable database ledger. That count is history, not an admission limit.
+  Changing a running process, editing the old field, or deleting the count is not required
+  and is not performed automatically. A new task identity is an explicit operator action.
 - A stable `credits.id` for the shared grant. Do not rotate this ID to bypass the budget.
   Legacy `credits.totalUnits` / `credits.dailyUnits` apply only to incremental sync, not
   cold start. Cold start settles actual returned resources in a durable dollar ledger:
@@ -159,9 +160,10 @@ Read-only product GET APIs stay public; admin job/ledger APIs require the sessio
 
 The optional `coldStart` settings default to `maxPagesPerStream: 20`,
 `maxRequestsPerBatch: 60`, and `maxBatchRuntimeMs: 25000`. Each page requests 100 items.
-`http.maxRequests: 150` is the example per-version authorization; its matching evidence
-must authorize the same limit. These remain independent safety limits, not guarantees of
-1000 results or successful completion. Legacy incremental unit budgets do not debit cold starts.
+Those per-batch and per-job limits remain, as do deadlines, leases and provider rate limits.
+They are not a cumulative request ceiling and not a guarantee of 1000 results or completion.
+Legacy `http.maxRequests` on settings or evidence does not have to match and does not admit
+or reject a request. Legacy incremental unit budgets do not debit cold starts.
 
 The job persists its selected 3/5/7-day UTC range. Seven days starts at the recent-search
 floor (now minus seven days plus five minutes). Collection priority is own timeline,
@@ -195,11 +197,13 @@ An estimate for 1000 distinct posts and A distinct authors is **$5.00 + $0.01 ×
 Neither estimates nor reservations represent actual X billing or an account balance.
 No resource-count or completion guarantee follows from these estimates.
 
-Legacy `coldStart.budgetUsd` is accepted and ignored, regardless of its old value.
-Existing jobs paused as `stopped_budget_cap` remain paused until an authorized administrator
-explicitly chooses **继续采集**. Resume retains the same ID, fixed window, saved cursor and
-historical configuration; no top-up or ledger reset is needed. All other authorization,
-request/page/runtime, lease and provider gates still apply.
+Legacy `coldStart.budgetUsd` and legacy `http.maxRequests` are accepted and ignored, regardless
+of their old values. Existing jobs paused as `stopped_budget_cap` or
+`stopped_http_authorization` remain paused until an authorized administrator explicitly
+chooses **继续采集**. Nothing in startup, status polling or a page reload resumes them.
+Resume retains the same ID, fixed window, saved cursor and historical configuration. The
+HTTP attempt ledger is not reset, deleted or raised to a substitute ceiling. All other
+authorization, request/page/runtime, lease and provider gates still apply.
 X credit exhaustion still saves `stopped_x_credits_exhausted`; resolve the provider-side
 restriction before explicitly resuming.
 An interrupted process leaves saved progress for resume. Concurrent jobs return 409.

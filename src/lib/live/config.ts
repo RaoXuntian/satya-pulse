@@ -72,10 +72,20 @@ function scope(value: unknown): value is ActivityScope {
   return record(value) && ["designRevision", "environmentId", "targetId"].every(key => nonempty(value[key])) &&
     ["databaseIdentity", "accountId", "acceptedRunId", "dataSnapshotId", "applicationVersion"].every(key => nullableString(value[key]));
 }
+/** Legacy `maxRequests` is accepted and discarded. It is not an admission ceiling. */
+function httpAuthorization(value: unknown): HttpAuthorization | null {
+  if (!record(value)) return null;
+  const { maxRequests: _retiredRequestCap, ...authorization } = value;
+  if (!(nonempty(authorization.taskId) && (authorization.kind === "probe" || authorization.kind === "sync") &&
+      nonempty(authorization.operator) && stringArray(authorization.endpoints) &&
+      stringArray(authorization.fields) && stringArray(authorization.requestTypes))) return null;
+  return {
+    taskId: authorization.taskId, kind: authorization.kind, operator: authorization.operator,
+    endpoints: authorization.endpoints, fields: authorization.fields, requestTypes: authorization.requestTypes,
+  };
+}
 function http(value: unknown): value is HttpAuthorization {
-  return record(value) && nonempty(value.taskId) && (value.kind === "probe" || value.kind === "sync") &&
-    nonempty(value.operator) && positive(value.maxRequests) && value.maxRequests <= 10_000 &&
-    stringArray(value.endpoints) && stringArray(value.fields) && stringArray(value.requestTypes);
+  return httpAuthorization(value) !== null;
 }
 function evidence(value: unknown): value is EvidenceRecord {
   return scope(value) && record(value) && typeof value.permission === "string" &&
@@ -148,8 +158,16 @@ export function readLiveSettings(environment: RuntimeEnvironment = process.env):
         Date.parse(input.initialReplyFrom) > Date.now()) throw new LiveConfigurationError("invalid_config");
     if (!nonempty(environment.DATABASE_URL)) throw new LiveConfigurationError("database_unavailable");
     // The full gate validator checks approval, scope, validity and revocation before every activity.
+    const normalizedHttp = httpAuthorization(input.http);
+    if (!normalizedHttp) throw new LiveConfigurationError("invalid_config");
+    const evidenceRecords = input.evidence.map(item => {
+      if (!record(item) || item.http === undefined) return item;
+      const normalized = httpAuthorization(item.http);
+      if (!normalized) throw new LiveConfigurationError("invalid_config");
+      return { ...item, http: normalized };
+    });
     return Object.freeze({
-      scope: input.scope, operator: input.operator, http: input.http, evidence: input.evidence, config,
+      scope: input.scope, operator: input.operator, http: normalizedHttp, evidence: evidenceRecords, config,
       publicReadApproved: input.publicReadApproved, publicReadReference: input.publicReadReference,
       hostRequestLimitMs: input.hostRequestLimitMs, retentionDays: input.retentionDays,
       initialReplyFrom: input.initialReplyFrom, collectionLookbackHours: lookbackHours,

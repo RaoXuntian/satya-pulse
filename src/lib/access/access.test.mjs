@@ -100,7 +100,7 @@ test("Publication and acceptance bind an immutable run, data snapshot and applic
   }
 });
 
-test("HTTP task scope, operator, endpoints, fields, request types and durable budget cannot be widened", async () => {
+test("HTTP task scope, operator, endpoints, fields and request types cannot be widened", async () => {
   for (const changes of [
     { taskId: "other" }, { kind: "probe" }, { endpoint: "/different" },
     { fields: ["id", "body"] }, { fields: [] }, { requestType: "timeline" },
@@ -108,17 +108,37 @@ test("HTTP task scope, operator, endpoints, fields, request types and durable bu
   assert.equal(evaluateActivityGate("x_http", { ...context, subject: "different-operator" }, records).allowed, false);
   assert.equal(evaluateActivityGate("x_http", { ...context, http: undefined }, records).allowed, false);
   assert.equal((await reserveAuthorizedHttpAttempt("x_http", context, records, null)).allowed, false);
-  const ledgerRows = new Map();
-  const ledger = { reserve: async (key, cap) => {
-    const count = ledgerRows.get(key) ?? 0;
-    if (count >= cap) return null;
-    ledgerRows.set(key, count + 1);
-    return count + 1;
+  for (const maxRequests of [0, 1, 2, 30, 150, 10001, "30", null, undefined]) {
+    const legacy = records.map((row) => {
+      if (row.permission !== "http_authorization") return row;
+      const http = { ...row.http };
+      if (maxRequests === undefined) delete http.maxRequests;
+      else http.maxRequests = maxRequests;
+      return { ...row, http };
+    });
+    assert.equal(evaluateActivityGate("x_http", context, legacy).allowed, true, JSON.stringify(maxRequests));
+  }
+  const counts = new Map();
+  let seenKey = "";
+  const ledger = { reserve: async (key) => {
+    seenKey = key;
+    const count = (counts.get(key) ?? 0) + 1;
+    counts.set(key, count);
+    return count;
   } };
-  const results = await Promise.all(Array.from({ length: 5 }, () =>
-    reserveAuthorizedHttpAttempt("x_http", context, records, ledger)));
-  assert.equal(results.filter((result) => result.allowed).length, 2);
-  assert.equal((await reserveAuthorizedHttpAttempt("x_http", context, records, ledger)).allowed, false);
+  const results = [];
+  for (let index = 0; index < 31; index++) results.push(await reserveAuthorizedHttpAttempt("x_http", context, records, ledger));
+  assert.equal(results.every((result, index) => result.allowed && result.attempt === index + 1), true);
+  counts.set(seenKey, 30);
+  const continued = await reserveAuthorizedHttpAttempt("x_http", context, records, ledger);
+  assert.equal(continued.allowed, true);
+  assert.equal(continued.attempt, 31);
+  const rejected = await reserveAuthorizedHttpAttempt("x_http", {
+    ...context, http: { ...context.http, endpoint: "/other" },
+  }, records, ledger);
+  assert.equal(rejected.allowed, false);
+  assert.equal(counts.get(seenKey), 31);
+  assert.equal((await reserveAuthorizedHttpAttempt("x_http", context, records, { reserve: async () => null })).allowed, false);
 });
 
 test("Repository launcher refuses non-loopback binds before starting a server", () => {
@@ -127,7 +147,7 @@ test("Repository launcher refuses non-loopback binds before starting a server", 
   assert.match(result.stderr, /permits only/);
 });
 
-test("Independent HTTP tasks have independent caps and scoped revocations", async () => {
+test("Independent HTTP tasks keep independent counts and scoped revocations", async () => {
   const first = records.find((row) => row.permission === "http_authorization");
   const second = { ...first, http: { ...first.http, taskId: "second-task", maxRequests: 1 } };
   const evidence = [...records, second];
@@ -135,18 +155,18 @@ test("Independent HTTP tasks have independent caps and scoped revocations", asyn
   assert.equal(evaluateActivityGate("x_http", context, evidence).allowed, true);
   assert.equal(evaluateActivityGate("x_http", secondContext, evidence).allowed, true);
   const rows = new Map();
-  const ledger = { reserve: async (key, cap) => {
-    const count = rows.get(key) ?? 0;
-    if (count >= cap) return null;
-    rows.set(key, count + 1);
-    return count + 1;
+  const ledger = { reserve: async (key) => {
+    const count = (rows.get(key) ?? 0) + 1;
+    rows.set(key, count);
+    return count;
   } };
-  assert.equal((await reserveAuthorizedHttpAttempt("x_http", secondContext, evidence, ledger)).allowed, true);
-  assert.equal((await reserveAuthorizedHttpAttempt("x_http", secondContext, evidence, ledger)).allowed, false);
-  assert.equal((await reserveAuthorizedHttpAttempt("x_http", context, evidence, ledger)).allowed, true);
-  assert.equal((await reserveAuthorizedHttpAttempt("x_http", context, evidence, ledger)).allowed, true);
-  assert.equal((await reserveAuthorizedHttpAttempt("x_http", context, evidence, ledger)).allowed, false);
+  assert.equal((await reserveAuthorizedHttpAttempt("x_http", secondContext, evidence, ledger)).attempt, 1);
+  assert.equal((await reserveAuthorizedHttpAttempt("x_http", secondContext, evidence, ledger)).attempt, 2);
+  assert.equal((await reserveAuthorizedHttpAttempt("x_http", context, evidence, ledger)).attempt, 1);
   const revoked = [...evidence, { ...second, revoked: true }];
   assert.equal(evaluateActivityGate("x_http", context, revoked).allowed, true);
   assert.equal(evaluateActivityGate("x_http", secondContext, revoked).allowed, false);
+  assert.equal((await reserveAuthorizedHttpAttempt("x_http", secondContext, revoked, ledger)).allowed, false);
+  assert.equal([...rows.keys()].filter((key) => key.includes("second-task")).length, 1);
+  assert.equal(rows.get([...rows.keys()].find((key) => key.includes("second-task"))), 2);
 });

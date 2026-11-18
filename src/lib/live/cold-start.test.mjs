@@ -121,20 +121,33 @@ test("fixed 3/5/7-day windows and conservative validated defaults", () => {
     { maxPagesPerStream: 0 }, { maxBatchRuntimeMs: 25001 }, { unknown: true }]) assert.throws(() => coldStartSettings(bad));
 });
 
-test("HTTP authorization configuration rejects unbounded request grants", async () => {
+test("legacy HTTP request ceilings are ignored and other HTTP authorization fields stay required", async () => {
   const f = await fixture();
   const input = JSON.parse(f.env.SATYA_PULSE_LIVE_SETTINGS);
-  for (const maxRequests of [150, 10000]) {
+  assert.equal("maxRequests" in f.settings.http, false);
+  for (const maxRequests of [30, 150, 10000, 0, 10001, 1_000_000_000, 150.5, "150", null, {}, []]) {
     input.http.maxRequests = maxRequests;
-    assert.equal(readLiveSettings({ ...f.env, SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(input) }).http.maxRequests, maxRequests);
+    input.evidence.find(row => row.permission === "http_authorization").http.maxRequests = maxRequests;
+    const settings = readLiveSettings({ ...f.env, SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(input) });
+    assert.equal("maxRequests" in settings.http, false, JSON.stringify(maxRequests));
+    assert.equal("maxRequests" in settings.evidence.find(row => row.permission === "http_authorization").http, false);
+    assert.equal(settings.http.taskId, input.http.taskId);
+    assert.equal(settings.http.endpoints.includes("/2/tweets"), true);
   }
-  for (const maxRequests of [0, 10001, 1_000_000_000, 150.5, "150"]) {
-    input.http.maxRequests = maxRequests;
-    assert.throws(() => readLiveSettings({ ...f.env, SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(input) }));
+  delete input.http.maxRequests;
+  delete input.evidence.find(row => row.permission === "http_authorization").http.maxRequests;
+  const omitted = readLiveSettings({ ...f.env, SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(input) });
+  assert.equal(omitted.http.taskId, "synthetic-st21");
+  for (const mutate of [
+    value => { value.http.endpoints = []; },
+    value => { value.http.taskId = ""; },
+    value => { value.http.kind = "write"; },
+    value => { value.evidence.find(row => row.permission === "http_authorization").http.fields = []; },
+  ]) {
+    const invalid = structuredClone(input);
+    mutate(invalid);
+    assert.throws(() => readLiveSettings({ ...f.env, SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(invalid) }));
   }
-  input.http.maxRequests = 150;
-  input.evidence.find(row => row.permission === "http_authorization").http.maxRequests = 10001;
-  assert.throws(() => readLiveSettings({ ...f.env, SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(input) }));
 });
 
 test("many pages resume the same job, expand ALL own roots before mentions and preserve fixed bounds", async () => {
@@ -984,21 +997,98 @@ test("cold-start does not replace an existing incremental checkpoint or import p
   });
 });
 
-test("HTTP authorization remains a durable version-scoped limit independent of spend", async () => {
-  const f = await fixture({ maxPagesPerStream: 100, maxRequestsPerBatch: 60 });
+function authorizationScopeKey(settings) {
+  return JSON.stringify([
+    settings.scope.designRevision, settings.scope.environmentId, settings.scope.accountId, settings.scope.targetId,
+    settings.scope.databaseIdentity, settings.scope.acceptedRunId, settings.scope.dataSnapshotId,
+    settings.scope.applicationVersion, settings.http.taskId,
+  ]);
+}
+
+test("cold start records attempts beyond 30 without stopping for a legacy request count", async () => {
+  const f = await fixture({ maxPagesPerStream: 100, maxRequestsPerBatch: 4 });
+  const scopeKey = authorizationScopeKey(f.settings);
+  await f.pool.query(
+    "INSERT INTO http_authorization_ledger(scope_key,attempts) VALUES($1,30),('preserved-historical-scope',7)",
+    [scopeKey],
+  );
   const started = await startColdStart(f.pool, f.settings, f.env, 3);
+  assert.equal(started.kind, "ready");
   let calls = 0;
-  await mocked(url => {
+  await mocked(() => {
     calls++;
     return page([], `next-${calls}`);
   }, async () => {
-    const job = await finish(f, started.job.id);
-    assert.equal(job.status, "paused");
-    assert.equal(job.stopReason, "stopped_http_authorization");
-    assert.equal(calls, 150);
-    assert.equal(job.httpAttempts, 150);
-    assert.equal(job.spendUsd, 0);
-    assert.equal((await f.pool.query("SELECT max(attempts)::int AS count FROM http_authorization_ledger")).rows[0].count, 150);
+    const result = await runColdStartBatch(f.pool, f.settings, f.env, started.job.id);
+    assert.equal(result.kind, "ready", JSON.stringify(result));
+    assert.equal(calls, 4);
+    assert.equal(result.job.status, "running");
+    assert.equal(result.job.stopReason, null);
+    assert.equal(result.job.httpAttempts, 4);
+    assert.equal((await f.pool.query(
+      "SELECT attempts::int AS attempts FROM http_authorization_ledger WHERE scope_key=$1", [scopeKey],
+    )).rows[0].attempts, 34);
+    assert.equal((await f.pool.query(
+      "SELECT attempts::int AS attempts FROM http_authorization_ledger WHERE scope_key='preserved-historical-scope'",
+    )).rows[0].attempts, 7);
+    assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM http_authorization_ledger")).rows[0].count, 2);
+  });
+});
+
+test("paused stopped_http_authorization resumes only explicitly when the old count is exhausted", async () => {
+  const f = await fixture({ maxRequestsPerBatch: 1 });
+  const started = await startColdStart(f.pool, f.settings, f.env, 3);
+  const scopeKey = authorizationScopeKey(f.settings);
+  await f.pool.query("INSERT INTO http_authorization_ledger(scope_key,attempts) VALUES($1,30)", [scopeKey]);
+  await f.pool.query(
+    "UPDATE cold_start_jobs SET status='paused',stop_reason='stopped_http_authorization' WHERE id=$1",
+    [started.job.id],
+  );
+  await f.pool.query(`UPDATE cold_start_streams SET status='stopped',stop_reason='stopped_http_authorization',
+    pages=1,next_token='saved-page' WHERE job_id=$1 AND stream_key='authored_timeline'`, [started.job.id]);
+  let calls = 0;
+  await mocked(url => {
+    calls++;
+    assert.equal(url.searchParams.get("pagination_token"), "saved-page");
+    assert.equal(url.searchParams.get("start_time"), started.job.windowStart);
+    assert.equal(url.searchParams.get("end_time"), started.job.windowEnd);
+    return page([post("101")]);
+  }, async () => {
+    const status = await createLiveApplication(f.pool, f.settings, f.env).coldStart.status();
+    assert.equal(status.run.stopReason, "stopped_http_authorization");
+    assert.equal(status.run.resumable, true);
+    assert.equal(status.run.status, "paused");
+    assert.equal((await runColdStartBatch(f.pool, f.settings, f.env, started.job.id)).job.status, "paused");
+    const denied = await resumeColdStart(f.pool, f.settings, { ...f.env, SATYA_PULSE_X_SEND_ENABLED: "false" }, started.job.id);
+    assert.equal(denied.kind, "rejected");
+    const revoked = {
+      ...f.settings,
+      evidence: f.settings.evidence.map(row => row.permission === "http_authorization" ? { ...row, revoked: true } : row),
+    };
+    const unauthorized = await resumeColdStart(f.pool, revoked, f.env, started.job.id);
+    assert.equal(unauthorized.kind, "rejected");
+    assert.equal(unauthorized.code, "live_unavailable");
+    const paused = await readColdStartJob(f.pool, f.settings, started.job.id);
+    assert.equal(paused.status, "paused");
+    assert.equal(paused.stopReason, "stopped_http_authorization");
+    assert.equal(paused.windowStart, started.job.windowStart);
+    assert.equal(calls, 0);
+    assert.equal((await f.pool.query(
+      "SELECT attempts::int AS attempts FROM http_authorization_ledger WHERE scope_key=$1", [scopeKey],
+    )).rows[0].attempts, 30);
+    const resumed = await resumeColdStart(f.pool, f.settings, f.env, started.job.id);
+    assert.equal(resumed.job.id, started.job.id);
+    assert.equal(resumed.job.status, "running");
+    assert.equal(resumed.job.streams[0].nextToken, "saved-page");
+    assert.equal(calls, 0, "admission does not send HTTP");
+    const batch = await runColdStartBatch(f.pool, f.settings, f.env, started.job.id);
+    assert.equal(calls, 1);
+    assert.notEqual(batch.job.stopReason, "stopped_http_authorization");
+    assert.equal(batch.job.httpAttempts, 1);
+    assert.equal(batch.job.windowStart, started.job.windowStart);
+    assert.equal((await f.pool.query(
+      "SELECT attempts::int AS attempts FROM http_authorization_ledger WHERE scope_key=$1", [scopeKey],
+    )).rows[0].attempts, 31);
   });
 });
 
