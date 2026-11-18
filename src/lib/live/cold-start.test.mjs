@@ -1035,6 +1035,33 @@ test("cold start records attempts beyond 30 without stopping for a legacy reques
   });
 });
 
+test("timeline evidence narrower than the username preflight pauses stopped_http_authorization without sending", async () => {
+  const f = await fixture({ maxRequestsPerBatch: 1 });
+  const settings = {
+    ...f.settings,
+    evidence: f.settings.evidence.map(row => row.permission === "http_authorization" ? {
+      ...row, http: { ...row.http, endpoints: ["/2/users/by/username/:username"] },
+    } : row),
+  };
+  const started = await startColdStart(f.pool, settings, f.env, 3);
+  assert.equal(started.kind, "ready");
+  let calls = 0;
+  await mocked(() => {
+    calls++;
+    return page();
+  }, async () => {
+    const result = await runColdStartBatch(f.pool, settings, f.env, started.job.id);
+    assert.equal(result.kind, "ready", JSON.stringify(result));
+    assert.equal(result.job.status, "paused");
+    assert.equal(result.job.stopReason, "stopped_http_authorization");
+    assert.equal(calls, 0);
+    assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM http_authorization_ledger")).rows[0].count, 0);
+    const reread = await readColdStartJob(f.pool, settings, started.job.id);
+    assert.equal(reread.status, "paused");
+    assert.equal(reread.stopReason, "stopped_http_authorization");
+  });
+});
+
 test("paused stopped_http_authorization resumes only explicitly when the old count is exhausted", async () => {
   const f = await fixture({ maxRequestsPerBatch: 1 });
   const started = await startColdStart(f.pool, f.settings, f.env, 3);

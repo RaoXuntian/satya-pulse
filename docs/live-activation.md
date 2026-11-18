@@ -200,7 +200,10 @@ No resource-count or completion guarantee follows from these estimates.
 Legacy `coldStart.budgetUsd` and legacy `http.maxRequests` are accepted and ignored, regardless
 of their old values. Existing jobs paused as `stopped_budget_cap` or
 `stopped_http_authorization` remain paused until an authorized administrator explicitly
-chooses **继续采集**. Nothing in startup, status polling or a page reload resumes them.
+chooses **继续采集**. A `stopped_http_authorization` pause can be the old request count or a
+later request that the username check allowed but the endpoint, field, or evidence did not.
+Verify that authorization still matches the request before continuing. Nothing in startup,
+status polling, or a page reload resumes either pause.
 Resume retains the same ID, fixed window, saved cursor and historical configuration. The
 HTTP attempt ledger is not reset, deleted or raised to a substitute ceiling. All other
 authorization, request/page/runtime, lease and provider gates still apply.
