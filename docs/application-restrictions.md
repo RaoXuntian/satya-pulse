@@ -2,13 +2,20 @@
 
 ## Revision and verification scope
 
-**Base B:** `5e1eb42d9912e30c7afc9c21b793bc3e419210f1`, independently
-verified against remote `main` before branching. The previous ST-21 PR was already
-merged. **Final F:** the final commit containing this inventory on this PR; the PR
-validation report records its exact `git rev-parse HEAD`, commands, exit codes and
-results. F is not a moving reference to `main`. Symbol evidence below is evaluated
+**Count-ceiling base B:** `8b3af06bef4d50002006314ba0b1fb29315d6c36`, independently
+verified against remote `main` before branching. That commit is merged PR #35. It removed
+monetary admission caps, retained their bookkeeping, and still enforced cumulative
+`http.maxRequests` (example 150; a persisted count of 30 stopped cold start with
+`stopped_http_authorization`). **Final F:** the final commit containing this inventory on
+this PR; the PR validation report records its exact `git rev-parse HEAD`, commands, exit
+codes and results. F is not a moving reference to `main`. Symbol evidence below is evaluated
 in both B and F; `B=F` means the restriction is unchanged, not that the files have
 identical line numbers. Symbols avoid line drift caused by this change.
+
+The monetary section is the unchanged PR #35 record. Its own base is
+`5e1eb42d9912e30c7afc9c21b793bc3e419210f1` and its final is this revision's base B. Those
+monetary rows do not change between B and F. The HTTP request-count section is the B-to-F
+admission change.
 
 **Every production value is UNVERIFIED (U), including flags, limits, credentials,
 grants, persisted counters, provider entitlements, database size and VM settings.**
@@ -58,12 +65,15 @@ remains authoritative even when local validation allows an input.
 
 For example, `CS::runColdStartBatch` is the exact symbol in
 `src/lib/live/cold-start.ts` at each revision. Reproduce evidence with
-`git show 5e1eb42d9912e30c7afc9c21b793bc3e419210f1:src/lib/live/cold-start.ts`
+`git show 8b3af06bef4d50002006314ba0b1fb29315d6c36:src/lib/live/cold-start.ts`
 and `git show <reported-final-SHA>:src/lib/live/cold-start.ts`.
-All ordinary inventory rows below are B=F. Only the explicitly identified
-monetary-removal rows differ.
+Ordinary inventory rows below are B=F. Monetary admission was already absent at B.
+Only the explicitly identified HTTP request-count rows differ between B and F.
 
 ## Monetary change and retained accounting
+
+In this section only, B means `5e1eb42d9912e30c7afc9c21b793bc3e419210f1` and F means
+`8b3af06bef4d50002006314ba0b1fb29315d6c36`. This PR does not change that behavior.
 
 | Item | B default / field / range | F behavior and trigger | Exact B and F evidence | Owner | Prod |
 |---|---|---|---|---|---|
@@ -78,6 +88,19 @@ monetary-removal rows differ.
 The legacy SQL names `cold_start_budget`, `spent_microusd`, `charged_microusd`
 and DTO name `chargedUsd` are retained for compatibility. They denote local
 estimates, never measured provider billing. Migrations 001-009 are unchanged.
+
+## HTTP request-count change and retained accounting
+
+| Item | B default / field / range | F behavior and trigger | Exact B and F evidence | Owner | Prod |
+|---|---|---|---|---|---|
+| Aggregate HTTP request-count admission ceiling | Example `http.maxRequests` 150; required 1..10,000 on settings and matching evidence. Deployed stop observed at persisted attempts = 30. Ledger update required `attempts < cap`. | **Removed**, not increased or replaced with another number. No cumulative attempt count prevents reservation or admission for cold start or incremental sync. | B: `C::http`, `Access::allowsHttp`, `Access::reserveAuthorizedHttpAttempt`, `Runner::runLiveSyncOwned`, `CS::runColdStartBatch`. F: `C::httpAuthorization` discards the field; `Access::reserveAuthorizedHttpAttempt` records without a maximum; both SQL updates increment unconditionally. | App policy removed | U |
+| Legacy `maxRequests` configuration | Positive safe integer <= 10,000 required. A larger, non-integer, string or missing value rejected the whole settings document. | Retired key accepted on settings and evidence and discarded without validating its value, including omission. Returned settings do not carry it. Persisted job snapshots are not rewritten. | B/F: `C::httpAuthorization`, `C::readLiveSettings`; example `docs/live-settings.example.json` | App compatibility | U |
+| Legacy exhausted counter and paused jobs | `http_authorization_ledger.attempts` at the cap made `reserve` return null. Cold start paused `stopped_http_authorization`. Incremental sync failed `live_unavailable` and sent nothing further. | Existing rows stay. Attempts already at 30 or any larger safe count do not by themselves reject. The next authorized send increments the same row. Jobs already paused stay paused; explicit `resumeColdStart` can continue. Startup, status reads and batch runs do not auto-resume. Invalid task, endpoint, field, operator, scope, send switch or evidence still rejects and does not increment. | B/F: `Access::reserveAuthorizedHttpAttempt`; `CS::resumeColdStart`, `CS::runColdStartBatch`; `Runner::runLiveSyncOwned`; `AdminUI::statusText` | App compatibility | U |
+| Attempt counter | Same ledger row, incremented only while under the cap. No daily reset and no refund. | B=F storage and no reset, deletion, refund or daily reset. F increments on every recorded authorized attempt, including after the old ceiling. A missing ledger or an unrecorded increment still fails closed. Cold-start `http_attempts` and estimate reservations still advance with the send. | `db/migrations/005_live_deployment.sql::http_authorization_ledger`; `Access::AuthorizationLedger`; `Money::reserveColdStartSpend` | App audit | U |
+
+Per-batch cold HTTP allowance, incremental `config.maxHttpAttempts`, deadlines, leases,
+read-unit quotas, the 60-second sync interval and X 429 handling are unchanged and are
+not substitutes for the removed cumulative ceiling.
 
 ## Numeric collection, pagination, windows and scheduling
 
@@ -130,7 +153,7 @@ by `D::createDemoSyncConfig`. This shared evidence applies to every `config.*` r
 | Analysis CPU allowance: D=20ms, E=500ms | Required `config.t11.perAnalysisBudgetMs`, positive integer <usable runtime | Analysis starts only when CPU allowance+commit guard fits; cooperative monotonic checks during scanning. | `Budget::SyncBudget.analysisFits`; `src/lib/analyze/analyzer.ts::analyze` | App | U |
 | Discovery/revisit split | Fixed half remaining time and HTTP (rounded down for discovery) if due roots exist | Discovery cannot borrow revisit allocation. Only legitimately finished discovery transfers unused HTTP; incomplete discovery does not. No due roots gives all to discovery. | `Budget::SyncBudget.finishInitialAnalysis`, `finishDiscovery`, `abandonDiscovery` | App | U |
 | Incremental retry bound | Fixed 2 extra attempts; 200/400ms exponential waits (helper ceiling 2,000ms) | Only 429, 5xx, timeout/transport errors; reset header preferred over Retry-After; no wait crossing deadline. Every retry needs a new permit/page allowance. Target resolution separately permits one 5xx retry (two attempts total). Cold start has **no automatic transient retry** in a batch: pauses for provider failures. | `Reliability::RETRY_LIMIT`, `retryDelayMs`; `Collector::LiveCollector`; `Runner::runLiveSyncOwned`; `CS::runColdStartBatch` | App retry policy; X wait headers | U |
-| HTTP authorization total: E=150, no default | Required `http.maxRequests`, 1..10,000; matching evidence also bounded | Durable version/scope/task-key ledger uses minimum of settings/evidence grants. Debit before each send; no daily reset or refund on retry. Cold stop=`stopped_http_authorization`; independent of estimates and read units. | `C::http`; `Access::reserveAuthorizedHttpAttempt`; `Runner::runLiveSyncOwned`; `CS::runColdStartBatch` authorize callback | App authorization | U |
+| HTTP authorization attempt counter: no cumulative ceiling | Legacy `http.maxRequests` ignored on settings and evidence. No required count and no default ceiling. | **F, not B=F.** Before each cold-start or incremental send, increment the durable version/scope/task-key row and keep that history. The count does not admit or reject. No daily reset, refund, deletion or migration. `CS::runColdStartBatch` still saves `stopped_http_authorization` when the username preflight passes and a later request, including a timeline endpoint or field, fails the activity gate. The same stored reason also remains on jobs paused by the removed count ceiling. `AdminUI::statusText` names both causes and tells the operator to verify authorization before explicit resume. Nothing auto-resumes it. The reason is not a count ceiling. Independent of estimates and read units. B behavior is the removed ceiling in the HTTP request-count section. | `C::httpAuthorization`; `Access::reserveAuthorizedHttpAttempt`; `Runner::runLiveSyncOwned`; `CS::runColdStartBatch` authorize callback; `AdminUI::statusText` | App audit | U |
 | Incremental read-unit quotas: E=1,600 total / 200 daily | Required `credits.id`, `credits.totalUnits` 1..2,000, `credits.dailyUnits` 1..total | Reserve requested page size, lookup ID count, or 1 for target before send; no refund. Persisted limit only tightens via LEAST; UTC daily usage resets, cumulative usage does not. Exhaustion=`read_budget_exhausted`. **Cold start does not debit this ledger.** | `C::readLiveSettings`; `Credits::readUnits`, `reserveReadCredits`; `Runner::runLiveSyncOwned`; `db/migrations/006_login_and_read_budget.sql::read_credit_balances` | App units, not provider balance | U |
 | Incremental admission interval: 60 seconds | Fixed database-wide `sync_rate_limit.not_before` | Authorized attempts within interval return `rate_limited`; durable across process restarts. Separate from login throttle and X 429. Not used for cold-start admission. | `Runner::runLiveSyncOwned`; `db/migrations/005_live_deployment.sql::sync_rate_limit` | App | U |
 
@@ -141,7 +164,7 @@ by `D::createDemoSyncConfig`. This shared evidence applies to every `config.*` r
 | Runtime mode: demo if absent | `SATYA_PULSE_MODE`: demo/live only; remote launcher requires explicit value | Mode mismatch fails closed; Live never falls back to sample data. Core fixture-only factory rejects Live independently of real Live adapter. | `src/lib/runtime/environment.ts::readRuntimeMode`; `src/lib/runtime/index.ts::composeRuntime`; `Client::createCandidateClient`; `HTTP::createHttpHandlers` | App | U |
 | X send switch: disabled unless exact true | `SATYA_PULSE_X_SEND_ENABLED` literal `"true"`; token also required | Token alone never authorizes HTTP. Gate before start/resume and every request. Neither GET nor process startup silently starts/resumes production collection. | `C::liveContext`; `Access::evaluateActivityGate`; `AdminHTTP::createColdStartHandlers`; `App::createLiveApplication` | App | U |
 | X token shape | `X_BEARER_TOKEN`: required nonempty, no whitespace, <=8,192 characters | Transport preflight rejects invalid token; fixed bearer header server-side only. | `Transport::createLiveXAdapter` | App input policy for X auth | U |
-| Activity evidence: deny without records | `evidence`, `scope`, `operator`: required exact matching trusted server records | Require approved, unrevoked, valid dates, nonempty approver/reference/review condition; contradictory matching records deny. Scope includes design/environment/target/DB/account/run/data/version. Sync requires implementation, DB, HTTP, endpoint, window, host, content-policy permissions; read requires read/DB/content; acceptance/publication add their named records. | `Access::required`, `sameScope`, `evaluateActivityGate`; `C::scope`, `evidence` | App authorization | U |
+| Activity evidence: deny without records | `evidence`, `scope`, `operator`: required exact matching trusted server records | Require approved, unrevoked, valid dates, nonempty approver/reference/review condition; contradictory matching records deny. Scope includes design/environment/target/DB/account/run/data/version. Sync requires implementation, DB, HTTP, endpoint, window, host, content-policy permissions; read requires read/DB/content; acceptance/publication add their named records. HTTP task, kind, operator, endpoint, field and request type must match. **F:** a request count is not part of this match. | `Access::required`, `sameScope`, `allowsHttp`, `evaluateActivityGate`; `C::scope`, `evidence` | App authorization | U |
 | Public Live read: no implicit approval | Required boolean `publicReadApproved` and nonempty `publicReadReference`; E=false | Deny database-backed product reads without read evidence and configured deployment identity. Does not grant collection permission. | `C::assertLiveRead`; `App::createLiveApplication`; `DB::liveRead` | App | U |
 | Endpoint allowlist: no caller-selected origin | Required `http.endpoints`, nonempty list plus matching evidence; transport fixed GET path regex | Only `/2/users/by/username/:username`, `/2/users`, `/2/users/:id/tweets`, `/2/users/:id/mentions`, `/2/tweets/:id/quote_tweets`, `/2/tweets/search/recent`, `/2/tweets`. Origin fixed `https://api.x.com`; redirects error; no Full Archive/X writes/URL override. Generic config strings do not expand transport allowlist. | `Client::permittedRequest`; `Transport::createLiveXAdapter`; `CS::operation`; `Runner::operation`; `Access::allowsHttp` | App allowlist; X-shaped endpoints | U |
 | Field/request authorization | Required nonempty `http.fields`, `http.requestTypes`; no default grant | Every operation must be a permitted GET and all fields a subset of both settings and evidence. Posts request id,text,author_id,lang,created_at,conversation_id,referenced_tweets,public_metrics,withheld; expansion author_id; users id,username,name (resolution id,username). | `Adapter::postFields`, `createNormalizedXAdapter`; `Access::allowsHttp`; `CS::runColdStartBatch`; `Runner::runLiveSyncOwned` | App least-privilege policy | U |
@@ -160,7 +183,7 @@ by `D::createDemoSyncConfig`. This shared evidence applies to every `config.*` r
 | Lease fencing | Fixed owner ID + increasing epoch + DB-clock expiry + running status | Check before and after writes; transaction owns locked singleton. Successor rejects stale writes. Expired owner recorded interrupted; heartbeat bounded to original expiry. No deleting old jobs to recover. | `Lease::assertOwner`, `assertClock`, `LeaseStore`, `PostgresLeaseStore` | App | U |
 | Checkpoint/relationship/analysis concurrency | Fixed expected window ID/recovery generation, content hash/version and row/advisory locks | Stale pages/analysis cannot overwrite newer state. Endpoint repair serialized transactionally. Failed transaction cannot later commit. Demo store serializes cloned transactions. | `Tx::TransactionRepositories`, `commitPage`; `src/lib/collection/content-lifecycle.ts::applyPostgresLifecycleObservations`; `src/lib/analyze/catch-up-store.ts::AnalysisStore`; `src/lib/store/demo.ts::DemoStore` | App + DB mechanisms | U |
 | Invalid page-token recovery | Fixed one automatic reset per window/stream | Cold reset requires saved token and tokenResets<1, retains page count; second failure pauses. Incremental automatic rescan count 0/1; then recovery_required, next explicit sync can recover via planner. Demo manual recovery only once per job. | `CS::runColdStartBatch`; `src/lib/collection/streams.ts::invalidTokenCheckpoint`, `openStreamWindow`, `DemoStreamCollector`; `Window::planLiveCollectionWindow` | App | U |
-| Completion and resume | Fixed terminal stream/status sets | Job completed only when all streams exhausted; truncation/window gaps -> incomplete, not resumable. Only running/paused jobs with no active batch lease are resumable. Saved stopped streams reset to pending only on explicit authorized resume, including legacy cap reason. | `CS::terminal`, `readJob`, `resumeColdStart`, `runColdStartBatch`; `db/migrations/008_cold_start_completion_contract.sql` | App | U |
+| Completion and resume | Fixed terminal stream/status sets | Job completed only when all streams exhausted; truncation/window gaps -> incomplete, not resumable. Only running/paused jobs with no active batch lease are resumable. Saved stopped streams reset to pending only on explicit authorized resume, including legacy monetary and HTTP-count reasons. Paused jobs are not resumed by process start or status reads. | `CS::terminal`, `readJob`, `resumeColdStart`, `runColdStartBatch`; `db/migrations/008_cold_start_completion_contract.sql` | App | U |
 | Zero-progress guard | Fixed progress signature per batch | Running batch with unchanged attempts/stream state pauses `stopped_no_progress`, releases collection lock, prevents server chain spinning. Browser disconnect does not cancel admitted chain; restart does not auto-resume it. | `CS::progress`, `runColdStartBatch` finally; `App::createLiveApplication`; `AdminHTTP::createColdStartHandlers` | App | U |
 | Partial-provider page handling | Fixed; no completeness override | Cold commits usable data/estimates, saves sanitized warning, holds pre-request cursor, pauses `provider_partial_errors`; clean retry clears warning. Incremental collector records warning but keeps ordinary page-checkpoint semantics. | `CS::runColdStartBatch`; `Collector::LiveCollector.collect`; `Payload::pageProblems`; `db/migrations/009_cold_start_provider_gaps.sql` | App handling of X response | U |
 | Partial/missing author handling | Fixed usable handle 1..15 chars, per-ID/global error must be absent for resolution | Returned resources still estimated. Unresolved IDs remain queued, cached profile cannot erase persisted lookup error; page limit can make job incomplete. | `CS::usableAuthorHandle`, `seedRootStreams`, `runColdStartBatch`; `Adapter::createNormalizedXAdapter` lookupAuthors | App | U |
@@ -217,16 +240,20 @@ external host/provider has no limit.
 
 ## Regression/evidence interpretation
 
-`src/lib/live/cold-start.test.mjs` uses only mocked X responses and isolated
-PostgreSQL. Regressions cover legacy `$9.44` config; `$10.50` settled estimates
-plus `$10.50` open reservations admitting additional pages; byte-for-byte logical
-row preservation of historical requests/resources; interrupted uncertain records;
-same-day deduplication and next-UTC-day recount; explicit legacy pause resume;
-402/429; request authorization, pages, windows, deadlines, global exclusion,
-fencing, partial providers, no progress and transaction rollback. Admin browser
-tests use synthetic auth and mocked cold-start APIs, including no automatic resume.
+`src/lib/live/cold-start.test.mjs` and `tests/live-deployment.test.mjs` use only mocked
+X responses and isolated PostgreSQL. Regressions cover legacy `$9.44` config; `$10.50`
+settled estimates plus `$10.50` open reservations admitting additional pages;
+byte-for-byte logical row preservation of historical requests/resources; interrupted
+uncertain records; same-day deduplication and next-UTC-day recount; explicit legacy
+pause resume; 402/429; request authorization, pages, windows, deadlines, global
+exclusion, fencing, partial providers, no progress and transaction rollback. HTTP
+count regressions cover more than 30 recorded attempts, legacy `maxRequests` values
+and an already exhausted ledger row not rejecting by themselves, preserved ledger
+rows, explicit resume of `stopped_http_authorization`, and rejection of invalid
+authorization on both cold-start and incremental paths. Admin browser tests use
+synthetic auth and mocked cold-start APIs, including no automatic resume.
 
 The final report must distinguish successful tests from failed setup attempts.
 Neither a passing offline suite nor a packaging smoke test verifies any production
-value above. The implementation intentionally removes **only the monetary
-admission policy**, not these nonmonetary protections.
+value above. This revision removes **only the cumulative HTTP request-count admission
+policy**. Monetary admission stays removed. The other protections in this inventory remain.

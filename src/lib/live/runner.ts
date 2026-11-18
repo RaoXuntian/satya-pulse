@@ -139,12 +139,11 @@ async function runLiveSyncOwned(pool: SqlPool, settings: LiveSettings, environme
           const decision = await reserveAuthorizedHttpAttempt("live_sync", {
             ...liveContext(settings, environment, identity), http: requestOperation,
           }, settings.evidence, {
-            async reserve(key, maximum) {
-              maximum = Math.min(maximum, settings.http.maxRequests);
+            async reserve(key) {
               const row = (await tx.query<{ attempts: string }>(
                 `INSERT INTO http_authorization_ledger(scope_key,attempts) VALUES($1,1)
                  ON CONFLICT(scope_key) DO UPDATE SET attempts=http_authorization_ledger.attempts+1,updated_at=clock_timestamp()
-                 WHERE http_authorization_ledger.attempts<$2 RETURNING attempts::text`, [key, maximum],
+                 RETURNING attempts::text`, [key],
               )).rows[0];
               return row ? Number(row.attempts) : null;
             },

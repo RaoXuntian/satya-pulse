@@ -78,6 +78,10 @@ test("cold-start confirms estimates without a monetary cap, preserves unsettled 
   await expect(slices.getByRole("row").nth(1).getByRole("cell").nth(3)).toHaveText("2");
   await expect(slices.getByRole("row").nth(1).getByRole("cell").nth(4)).toHaveText("100");
   await expect(slices.getByRole("row").nth(1).getByRole("cell").nth(5)).toHaveText("90");
+  run = Object.assign({}, run, { stopReason: "stopped_http_authorization" });
+  await page.getByRole("button", { name: "刷新进度" }).click();
+  await expect(page.getByRole("region", { name: "冷启动进度" })).toContainText("旧版请求次数或当前接口授权未通过，继续前请核对授权");
+  expect(mutations.length).toBe(1);
   run = Object.assign({}, run, { stopReason: "stopped_budget_cap" });
   await page.getByRole("button", { name: "刷新进度" }).click();
   await expect(page.getByRole("region", { name: "冷启动进度" })).toContainText("旧版任务暂停，可手动继续");

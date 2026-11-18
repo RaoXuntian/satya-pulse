@@ -26,7 +26,6 @@ export interface HttpAuthorization {
   readonly endpoints: readonly string[];
   readonly fields: readonly string[];
   readonly requestTypes: readonly string[];
-  readonly maxRequests: number;
 }
 
 export interface HttpOperation {
@@ -92,8 +91,7 @@ function allowsHttp(record: EvidenceRecord, context: GateContext): boolean {
     present(bounds.operator) && bounds.operator === context.subject &&
     strings(bounds.endpoints) && bounds.endpoints.includes(operation.endpoint) &&
     strings(bounds.fields) && strings(operation.fields) && operation.fields.every((field) => bounds.fields.includes(field)) &&
-    strings(bounds.requestTypes) && bounds.requestTypes.includes(operation.requestType) &&
-    Number.isSafeInteger(bounds.maxRequests) && bounds.maxRequests > 0;
+    strings(bounds.requestTypes) && bounds.requestTypes.includes(operation.requestType);
 }
 const applicable = (record: EvidenceRecord, context: GateContext, permission: Permission) =>
   record.permission === permission && sameScope(record, context) &&
@@ -141,8 +139,8 @@ export function evaluateActivityGate(
 }
 
 export interface AuthorizationLedger {
-  /** Atomic durable increment per immutable scoped task; null means cap exhausted. */
-  reserve(scopeKey: string, maximum: number): Promise<number | null>;
+  /** Atomic durable increment per immutable scoped task. Null means the count was not recorded. */
+  reserve(scopeKey: string): Promise<number | null>;
 }
 
 export async function reserveAuthorizedHttpAttempt(
@@ -152,13 +150,10 @@ export async function reserveAuthorizedHttpAttempt(
   const decision = evaluateActivityGate(activity, context, evidence);
   if (!decision.allowed) return decision;
   if (!ledger || !context.http) return { allowed: false, code: "live_unavailable", missing: ["http_authorization"] };
-  const caps = evidence.filter((record) => applicable(record, context, "http_authorization"))
-    .map((record) => record.http?.maxRequests ?? 0);
-  const cap = Math.min(...caps);
   const scopeKey = JSON.stringify([context.designRevision, context.environmentId, context.accountId, context.targetId,
     context.databaseIdentity, context.acceptedRunId, context.dataSnapshotId, context.applicationVersion, context.http.taskId]);
-  const attempt = await ledger.reserve(scopeKey, cap);
-  return attempt !== null && Number.isSafeInteger(attempt) && attempt > 0 && attempt <= cap
+  const attempt = await ledger.reserve(scopeKey);
+  return attempt !== null && Number.isSafeInteger(attempt) && attempt > 0
     ? { allowed: true, attempt }
     : { allowed: false, code: "unauthorized", missing: ["http_authorization"] };
 }

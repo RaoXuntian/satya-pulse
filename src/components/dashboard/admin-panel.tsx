@@ -22,7 +22,8 @@ const statusText: Record<string, string> = {
   incomplete_coverage: "存在截断或窗口缺口", pending: "等待采集", exhausted: "已采集至窗口末尾",
   outside_7d_window: "已超出 7 天窗口，无法补齐", truncated_by_limit: "达到每流页数上限",
   provider_partial_errors: "接口返回部分错误，等待检查点重试",
-  rate_limited: "接口限流", stopped_budget_cap: "旧版任务暂停，可手动继续", stopped_x_credits_exhausted: "X 额度已用尽",
+  rate_limited: "接口限流", stopped_budget_cap: "旧版任务暂停，可手动继续",
+  stopped_http_authorization: "旧版请求次数或当前接口授权未通过，继续前请核对授权", stopped_x_credits_exhausted: "X 额度已用尽",
   stopped_no_progress: "本批次无有效进展，任务已暂停", author_lookup_unavailable: "作者资料接口不可用",
 };
 function statusLabel(status: string) { return Object.hasOwn(statusText, status) ? `${statusText[status]}（${status}）` : status; }

@@ -30,8 +30,7 @@
       "/2/tweets"
     ],
     "fields": ["id", "username", "name", "text", "author_id", "lang", "created_at", "conversation_id", "referenced_tweets", "public_metrics", "withheld"],
-    "requestTypes": ["GET"],
-    "maxRequests": 150
+    "requestTypes": ["GET"]
   },
   "publicReadApproved": false,
   "publicReadReference": "replace-with-public-display-and-read-approval-reference",

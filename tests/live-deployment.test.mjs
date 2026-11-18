@@ -128,7 +128,7 @@ test("Live configuration requires explicit limits and real-scope evidence; token
     value => { value.config.mode = "demo"; },
     value => { value.config.t11.commitGuardMs = 0; },
     value => { value.retentionDays = null; },
-    value => { value.http.maxRequests = "30"; },
+    value => { value.http.kind = "probe"; },
     value => { value.evidence[0].approved = "true"; },
     value => { value.scope.databaseIdentity = null; },
     value => { value.collectionLookbackHours = 0; },
@@ -139,6 +139,18 @@ test("Live configuration requires explicit limits and real-scope evidence; token
     const invalid = structuredClone(input); mutate(invalid);
     assert.throws(() => readLiveSettings({ ...env, SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(invalid) }));
   }
+  for (const maxRequests of [30, "30", 0, 10001, null]) {
+    const legacy = structuredClone(input);
+    legacy.http.maxRequests = maxRequests;
+    legacy.evidence.find(row => row.permission === "http_authorization").http.maxRequests = maxRequests;
+    const loaded = readLiveSettings({ ...env, SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(legacy) });
+    assert.equal("maxRequests" in loaded.http, false, JSON.stringify(maxRequests));
+    assert.equal(loaded.http.taskId, input.http.taskId);
+  }
+  const omitted = structuredClone(input);
+  delete omitted.http.maxRequests;
+  delete omitted.evidence.find(row => row.permission === "http_authorization").http.maxRequests;
+  assert.equal(readLiveSettings({ ...env, SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(omitted) }).http.endpoints.length, input.http.endpoints.length);
 });
 
 test("a 7-day lookback opens a new mentions window and imports posts older than the frozen 24h cutoff", async () => {
@@ -315,7 +327,8 @@ test("production path persists real-shaped data in isolated Postgres, preserves 
     assert.equal(calls, before, "A Demo request must never trigger Live collection");
     const limited = await runLiveSync(pool, settings, env);
     assert.equal(limited.kind, "rejected"); assert.equal(limited.code, "rate_limited"); assert.equal(calls, before);
-    const ledger = (await pool.query("SELECT sum(attempts)::int AS count FROM http_authorization_ledger")).rows[0].count;
+    const ledgerRows = (await pool.query("SELECT scope_key, attempts::int AS attempts FROM http_authorization_ledger ORDER BY scope_key")).rows;
+    const ledger = ledgerRows.reduce((sum, row) => sum + row.attempts, 0);
     assert.equal(ledger, calls);
     assert.equal((await app.readJob(run.job.id)).counts.httpAttempts, calls);
     const revokedRaw = structuredClone(raw);
@@ -325,11 +338,26 @@ test("production path persists real-shaped data in isolated Postgres, preserves 
     await assert.rejects(revoked.readSnapshot(), /live_unavailable/);
     await pool.query("UPDATE http_authorization_ledger SET attempts=30");
     await pool.query("DELETE FROM sync_rate_limit");
-    const exhausted = await runLiveSync(pool, settings, env);
-    assert.equal(exhausted.kind, "finished", JSON.stringify(exhausted));
-    assert.equal(exhausted.job.status, "failed");
-    assert.ok(exhausted.job.errors.some(error => error.code === "live_unavailable"));
-    assert.equal(calls, before, "Exhausted durable authorization must send no additional HTTP");
+    const continued = await runLiveSync(pool, settings, env);
+    assert.equal(continued.kind, "finished", JSON.stringify(continued));
+    assert.equal(continued.job.status, "succeeded", JSON.stringify(continued.job.errors));
+    assert.ok(calls > before, "a persisted count of 30 must not block the next authorized request");
+    const afterRows = (await pool.query("SELECT scope_key, attempts::int AS attempts FROM http_authorization_ledger ORDER BY scope_key")).rows;
+    assert.deepEqual(afterRows.map(row => row.scope_key), ledgerRows.map(row => row.scope_key));
+    assert.equal(afterRows.reduce((sum, row) => sum + row.attempts, 0), 30 * ledgerRows.length + (calls - before));
+    const frozenCalls = calls;
+    const unauthorizedRaw = structuredClone(raw);
+    unauthorizedRaw.evidence.find(record => record.permission === "http_authorization").revoked = true;
+    const unauthorizedEnvironment = { ...env, SATYA_PULSE_LIVE_SETTINGS: JSON.stringify(unauthorizedRaw) };
+    await pool.query("DELETE FROM sync_rate_limit");
+    const unauthorized = await runLiveSync(pool, readLiveSettings(unauthorizedEnvironment), unauthorizedEnvironment);
+    assert.equal(unauthorized.kind, "rejected");
+    assert.equal(unauthorized.code, "live_unavailable");
+    assert.equal(calls, frozenCalls, "invalid authorization must send no additional HTTP");
+    assert.deepEqual(
+      (await pool.query("SELECT scope_key, attempts::int AS attempts FROM http_authorization_ledger ORDER BY scope_key")).rows,
+      afterRows,
+    );
     const mismatch = { ...settings, scope: { ...settings.scope, databaseIdentity: "wrong-db" } };
     await assert.rejects(createLiveApplication(pool, mismatch, env).readSnapshot());
     await pool.query("UPDATE posts SET collected_at=clock_timestamp()-interval '2 days'");
