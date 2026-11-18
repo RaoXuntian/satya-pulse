@@ -195,8 +195,8 @@ by `D::createDemoSyncConfig`. This shared evidence applies to every `config.*` r
 These are **generated templates/build policy**, not inspected host settings. They
 remain unchanged. No installer or deployment was run against a real host.
 
-| Item / default | Configurable field and range | Trigger and behavior (B=F) | Exact file/symbol evidence | Owner | Prod |
-|---|---|---|---|---|---|
+| Item | Default | Configurable field and range | Trigger and behavior (B=F) | Exact file/symbol evidence | Owner | Prod |
+|---|---|---|---|---|---|---|
 | Listener | Local 127.0.0.1:3000; remote default 0.0.0.0:3000; VM sets 127.0.0.1:3000 | `PORT` 1..65535; remote `SATYA_PULSE_BIND_ADDRESS` only 127.0.0.1/0.0.0.0; local args only port and loopback hostname | Invalid binding/mode/isolation rejects startup, not silently rebinds. | `scripts/local-server.mjs`; `scripts/remote-server.mjs`; `deploy/vm/install.py::environment_text` | App | U |
 | VM platform and ports | Ubuntu 24.04 x86_64; public IPv4, HTTPS port default 8443 | Installer `--port` 1024..65535 except 3000/5432; existing unrelated listeners not replaced | Preflight refuses unsupported platform/private IP/conflicting service ownership. HTTP80 redirects; existing HTTPS443 untouched. | `deploy/vm/install.py::public_ip`, `origin_for`, `preflight`, `main` | App packaging | U |
 | Proxy timeouts/TLS | Fixed dial 5s, response headers 35s; HTTPS ACME short-lived profile, admin off | Generated config; no application runtime knob | Proxy can terminate header wait before server chain ends; browser timeout is not proof collection stopped. URI/cookie/auth logging filtered. | `deploy/vm/install.py::proxy_config` | App template / external TLS service | U |
