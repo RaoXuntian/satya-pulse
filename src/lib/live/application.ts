@@ -25,14 +25,14 @@ export function createLiveApplication(pool: SqlPool, settings: LiveSettings, env
       return {
         options: ([3, 5, 7] as const).map(days => ({
           days, ...coldStartWindow(days, previewNow),
-          maxPagesPerStream: limits.maxPagesPerStream, budgetUsd: limits.budgetUsd, estimatedCostUsd: null,
+          maxPagesPerStream: limits.maxPagesPerStream,
         })),
         run: job ? {
           id: job.id, days: job.windowDays, status: job.status, from: job.windowStart, to: job.windowEnd,
           finishedSlices: job.streams.filter(stream => finished(stream.status)).length, totalSlices: job.streams.length,
           reads: job.streams.reduce((sum, stream) => sum + stream.resultCount, 0),
           storedPosts: job.storedPosts, ledger: job.ledger,
-          spendUsd: job.spendUsd, reservedUsd: job.reservedUsd, remainingUsd: job.remainingUsd, budgetUsd: job.budgetUsd,
+          spendUsd: job.spendUsd, reservedUsd: job.reservedUsd,
           stopReason: job.stopReason, resumable: job.resumable,
           slices: job.streams.map((stream, index) => ({
             index, key: stream.key, from: job.windowStart, to: job.windowEnd, status: stream.status, reads: stream.resultCount,

@@ -56,8 +56,6 @@ export interface ColdStartJob {
   streams: readonly ColdStartStream[];
   spendUsd: number;
   reservedUsd: number;
-  budgetUsd: number;
-  remainingUsd: number;
   config: ColdStartSettings;
   batchActive: boolean;
   batchLeaseExpiresAt: string | null;
@@ -94,7 +92,7 @@ export function coldStartWindow(windowDays: number, nowMs = Date.now()) {
 }
 
 async function readJob(client: Pick<SqlClient, "query">, settings: LiveSettings, id?: string): Promise<ColdStartJob | null> {
-  const job = (await client.query<Omit<ColdStartJob, "streams" | "spendUsd" | "reservedUsd" | "budgetUsd" | "remainingUsd" |
+  const job = (await client.query<Omit<ColdStartJob, "streams" | "spendUsd" | "reservedUsd" |
     "batchActive" | "batchLeaseExpiresAt" | "resumable" | "storedPosts" | "ledger">>(
     `SELECT id,watch_target_id AS "targetId",window_days AS "windowDays",window_start AS "windowStart",
      window_end AS "windowEnd",status,stop_reason AS "stopReason",created_at AS "createdAt",
@@ -120,7 +118,6 @@ async function readJob(client: Pick<SqlClient, "query">, settings: LiveSettings,
     "SELECT spent_microusd::text AS spent,reserved_microusd::text AS reserved FROM cold_start_budget WHERE singleton",
   )).rows[0];
   const spendUsd = Number(budget.spent) / 1_000_000, reservedUsd = Number(budget.reserved) / 1_000_000;
-  const budgetUsd = coldStartSettings(settings.coldStart).budgetUsd;
   const batch = await activeBatch(client);
   const storedPosts = (await client.query<{ count: number }>(
     "SELECT count(DISTINCT external_id)::int AS count FROM cold_start_stream_posts WHERE job_id=$1", [job.id],
@@ -144,7 +141,8 @@ async function readJob(client: Pick<SqlClient, "query">, settings: LiveSettings,
     ...job, windowStart: new Date(job.windowStart).toISOString(), windowEnd: new Date(job.windowEnd).toISOString(),
     createdAt: new Date(job.createdAt).toISOString(), updatedAt: new Date(job.updatedAt).toISOString(),
     completedAt: job.completedAt ? new Date(job.completedAt).toISOString() : null,
-    streams: streamsWithAuthorErrors, spendUsd, reservedUsd, budgetUsd, remainingUsd: Math.max(0, budgetUsd - spendUsd - reservedUsd),
+    config: coldStartSettings(job.config),
+    streams: streamsWithAuthorErrors, spendUsd, reservedUsd,
     batchActive: job.status === "running" && Boolean(batch),
     batchLeaseExpiresAt: batch?.expiresAt.toISOString() ?? null,
     resumable: ["running", "paused"].includes(job.status) && !batch,
@@ -432,7 +430,7 @@ export async function runColdStartBatch(
           },
         });
         if (!decision.allowed) throw new Error("stopped_http_authorization");
-        activeRequest = await reserveColdStartSpend(tx, id, limits.budgetUsd,
+        activeRequest = await reserveColdStartSpend(tx, id,
           request.path.startsWith("/2/users/by/username/") ? AUTHOR_MICROUSD :
             request.path === "/2/users" ? 100 * AUTHOR_MICROUSD : undefined);
         if (context.signal.aborted || Date.now() >= Date.parse(context.deadline)) throw new Error("request_timeout");
@@ -622,7 +620,7 @@ export async function runColdStartBatch(
   } catch (error) {
     const code = error instanceof Error ? error.message : "unexpected_internal";
     if (!["deadline_exceeded", "lease_lost", "request_timeout", "request_cancelled", "transaction_timeout"].includes(code)) {
-      const safe = ["stopped_budget_cap", "stopped_x_credits_exhausted", "stopped_http_authorization",
+      const safe = ["stopped_x_credits_exhausted", "stopped_http_authorization",
         "permission_denied", "rate_limited", "page_token_invalid", "invalid_payload", "missing_conversation_id",
         "outside_7d_window", "live_unavailable", "transient_upstream", "transport_error", "invalid_input",
         "author_lookup_unavailable", "identity_conflict"].includes(code) ? code : "unexpected_internal";

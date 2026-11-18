@@ -12,7 +12,6 @@
   "operator": "replace-with-the-authorizing-operator",
   "credits": { "id": "replace-with-a-stable-credit-grant-id", "totalUnits": 1600, "dailyUnits": 200 },
   "coldStart": {
-    "budgetUsd": 9.44,
     "maxPagesPerStream": 20,
     "maxRequestsPerBatch": 60,
     "maxBatchRuntimeMs": 25000

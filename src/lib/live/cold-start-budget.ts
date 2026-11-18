@@ -7,14 +7,14 @@ export const AUTHOR_MICROUSD = 10_000;
 export const PAGE_RESERVATION_MICROUSD = 100 * (POST_MICROUSD + AUTHOR_MICROUSD);
 
 export async function reserveColdStartSpend(
-  client: Pick<SqlClient, "query">, jobId: string, budgetUsd: number, worstCase = PAGE_RESERVATION_MICROUSD,
+  client: Pick<SqlClient, "query">, jobId: string, worstCase = PAGE_RESERVATION_MICROUSD,
 ): Promise<string> {
   const rows = (await client.query(
     `UPDATE cold_start_budget SET reserved_microusd=reserved_microusd+$1
-     WHERE singleton AND spent_microusd+reserved_microusd+$1<=$2 RETURNING singleton`,
-    [worstCase, Math.round(budgetUsd * 1_000_000)],
+     WHERE singleton RETURNING singleton`,
+    [worstCase],
   )).rows;
-  if (!rows.length) throw new Error("stopped_budget_cap");
+  if (!rows.length) throw new Error("missing_spend_ledger");
   const id = randomUUID();
   await client.query(
     `INSERT INTO cold_start_requests(id,job_id,usage_day,reserved_microusd)
