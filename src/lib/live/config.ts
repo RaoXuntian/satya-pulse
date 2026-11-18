@@ -33,24 +33,22 @@ export interface LiveSettings {
 }
 
 export interface ColdStartSettings {
-  readonly budgetUsd: number;
   readonly maxPagesPerStream: number;
   readonly maxRequestsPerBatch: number;
   readonly maxBatchRuntimeMs: number;
 }
 export const DEFAULT_COLD_START_SETTINGS: ColdStartSettings = Object.freeze({
-  budgetUsd: 9.44, maxPagesPerStream: 20, maxRequestsPerBatch: 60, maxBatchRuntimeMs: 25_000,
+  maxPagesPerStream: 20, maxRequestsPerBatch: 60, maxBatchRuntimeMs: 25_000,
 });
 export function coldStartSettings(value: unknown): ColdStartSettings {
   if (value === undefined) return DEFAULT_COLD_START_SETTINGS;
-  if (!record(value) || Object.keys(value).some(key => !Object.hasOwn(DEFAULT_COLD_START_SETTINGS, key))) {
+  if (!record(value) || Object.keys(value).some(key => key !== "budgetUsd" && !Object.hasOwn(DEFAULT_COLD_START_SETTINGS, key))) {
     throw new LiveConfigurationError("invalid_config");
   }
-  const result = { ...DEFAULT_COLD_START_SETTINGS, ...value };
-  if (typeof result.budgetUsd !== "number" || !Number.isFinite(result.budgetUsd) ||
-      result.budgetUsd < 0.01 || result.budgetUsd > 1000 ||
-      Math.abs(result.budgetUsd * 100 - Math.round(result.budgetUsd * 100)) > 1e-8 ||
-      !positive(result.maxPagesPerStream) || result.maxPagesPerStream > 100 ||
+  // Ignore the retired monetary cap without modifying historical configuration snapshots.
+  const { budgetUsd: _legacyBudget, ...limits } = value;
+  const result = { ...DEFAULT_COLD_START_SETTINGS, ...limits };
+  if (!positive(result.maxPagesPerStream) || result.maxPagesPerStream > 100 ||
       !positive(result.maxRequestsPerBatch) || result.maxRequestsPerBatch > 60 ||
       !positive(result.maxBatchRuntimeMs) || result.maxBatchRuntimeMs < 3000 || result.maxBatchRuntimeMs > 25_000) {
     throw new LiveConfigurationError("invalid_config");

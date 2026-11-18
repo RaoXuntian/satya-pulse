@@ -67,9 +67,9 @@ Fill:
 - A stable `credits.id` for the shared grant. Do not rotate this ID to bypass the budget.
   Legacy `credits.totalUnits` / `credits.dailyUnits` apply only to incremental sync, not
   cold start. Cold start settles actual returned resources in a durable dollar ledger:
-  $0.005 per post and $0.010 per author, deduplicated by resource and UTC day. Its default
-  cap is $9.44. These are owner-provided estimates, not verified invoices or a promise
-  about current X pricing. Set X's own billing controls too.
+  $0.005 per post and $0.010 per author, deduplicated by resource and UTC day.
+  There is no application-local monetary cap. These are owner-provided estimates,
+  not actual X billing, account balances or verified current X pricing.
 
 ### Evidence records
 
@@ -116,7 +116,7 @@ credentials or query.
 
 Open `/admin/login`, sign in with the single administrator password, then open `/admin`.
 Choose **同步最近 24 小时**, or **冷启动采集** with **3 天 / 5 天 / 最近 7 天（接口上限）**.
-Review the fixed UTC range, estimated cost and cap before confirming. Do not repeatedly
+Review the fixed UTC range, resource-cost estimates and page limits before confirming. Do not repeatedly
 retry a timeout without checking persisted progress first.
 
 - Anonymous visitors get database-only pages/API responses and a small **管理员登录** link.
@@ -157,7 +157,7 @@ Read-only product GET APIs stay public; admin job/ledger APIs require the sessio
 
 ### Cold-start progress, costs and recovery
 
-The optional `coldStart` settings default to `budgetUsd: 9.44`, `maxPagesPerStream: 20`,
+The optional `coldStart` settings default to `maxPagesPerStream: 20`,
 `maxRequestsPerBatch: 60`, and `maxBatchRuntimeMs: 25000`. Each page requests 100 items.
 `http.maxRequests: 150` is the example per-version authorization; its matching evidence
 must authorize the same limit. These remain independent safety limits, not guarantees of
@@ -179,30 +179,38 @@ and `outside_7d_window` are terminal stream states; the latter means
 **已超出 7 天窗口，无法补齐**. A job is `completed` only when every stream is `exhausted`.
 When all streams have stopped but any is truncated or outside the supported window, the job is
 `incomplete` with `incomplete_coverage`; inspect each stream's status for the specific gap.
-For HTTP 200 responses with provider partial errors, usable data and its billing are committed,
+For HTTP 200 responses with provider partial errors, usable data and its cost estimates are committed,
 the affected page cursor is held for retry, and the job pauses as `provider_partial_errors`.
 Resume retries that same page; only a clean retry clears its persisted warning. Author lookups
 mark only returned profiles with a usable handle as resolved. Missing profiles and sanitized
 per-ID errors remain queued for bounded retry; unresolved IDs at the configured page limit leave
 the job `incomplete` and are shown in admin progress.
 
-Before each page the server requires headroom for 100 posts and 100 authors ($1.50).
-Actual returned resources settle at $0.005/post and $0.010/author with UTC-day deduplication.
+Before each page the server records an estimate reservation for 100 posts and 100 authors
+($1.50); author-only lookup reserves $1.00 and target resolution $0.01. These are accounting
+records, not admission limits. Actual returned resources settle the **estimate** at
+$0.005/post and $0.010/author with UTC-day deduplication.
 An estimate for 1000 distinct posts and A distinct authors is **$5.00 + $0.01 × A**:
-100 authors cost $6.00 total; 444 cost $9.44; 1000 cost $15.00, above the default cap.
-Conservative headroom can stop a job with money remaining, even when a smaller actual next
-page would fit. The default cap therefore does **not** promise 1000 posts.
+100 authors give a $6.00 estimate; 444 give $9.44; 1000 give $15.00.
+Neither estimates nor reservations represent actual X billing or an account balance.
+No resource-count or completion guarantee follows from these estimates.
 
-Budget exhaustion saves cursors as `stopped_budget_cap`. Increase the operator-controlled
-`coldStart.budgetUsd`, restart with the reviewed configuration, and choose **继续采集**;
-do not create a replacement job to discard its spend history. X credit exhaustion similarly
-saves `stopped_x_credits_exhausted`; replenish the provider balance before resuming.
+Legacy `coldStart.budgetUsd` is accepted and ignored, regardless of its old value.
+Existing jobs paused as `stopped_budget_cap` remain paused until an authorized administrator
+explicitly chooses **继续采集**. Resume retains the same ID, fixed window, saved cursor and
+historical configuration; no top-up or ledger reset is needed. All other authorization,
+request/page/runtime, lease and provider gates still apply.
+X credit exhaustion still saves `stopped_x_credits_exhausted`; resolve the provider-side
+restriction before explicitly resuming.
 An interrupted process leaves saved progress for resume. Concurrent jobs return 409.
 No browser disconnect should cancel the server's bounded continuation.
 If the process loses an in-flight response before its resource IDs can be committed,
 the request's reservation remains visible separately from settled spend. It is not
 silently refunded or reported as an actual charge; reconciling that uncertain provider
-charge requires operator review. Such holds can require additional approved headroom.
+charge requires operator review. Open/uncertain records stay visible in the daily estimate
+ledger and never block new requests because of their monetary amount. No historical records
+or migrations are rewritten for this change. See [the restriction inventory](application-restrictions.md)
+for base/final code evidence; all production settings remain unverified.
 
 The old CLI/service sync path is retired. On an existing installation, use the reviewed
 upgrade procedure to remove its old service and configure the password hash; never

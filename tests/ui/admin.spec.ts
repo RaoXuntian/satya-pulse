@@ -22,7 +22,7 @@ test("admin login is password-only, protected server page redirects and logout c
   await expect(page).toHaveURL(/\/admin\/login$/);
 });
 
-test("cold-start requires cost/cap confirmation, polls progress and resumes the same run", async ({ page }) => {
+test("cold-start confirms estimates without a monetary cap, preserves unsettled visibility and resumes only on click", async ({ page }) => {
   const origin = "http://127.0.0.1:3177";
   const [name, value] = syntheticAdminCookie().split("=");
   await page.context().addCookies([{ name, value, url: origin }]);
@@ -33,12 +33,12 @@ test("cold-start requires cost/cap confirmation, polls progress and resumes the 
   await page.route("**/api/admin/cold-start**", async route => {
     if (route.request().method() === "GET") {
       reads++;
-      return route.fulfill({ json: { options: [3, 5, 7].map(days => ({ days, maxPagesPerStream: 20, budgetUsd: 2.5, estimatedCostUsd: 2.5,
+      return route.fulfill({ json: { options: [3, 5, 7].map(days => ({ days, maxPagesPerStream: 20,
         windowStart: `2026-11-${String(12 - days).padStart(2, "0")}T00:00:00.000Z`, windowEnd: "2026-11-12T00:00:00.000Z" })), run } });
     }
     mutations.push(route.request().postDataJSON());
     run = { id, days: 5, status: "paused", from: "2026-11-07T00:00:00.000Z", to: "2026-11-12T00:00:00.000Z",
-      finishedSlices: 1, totalSlices: 5, reads: 100, spendUsd: 1, reservedUsd: 0.1, remainingUsd: 1.4, budgetUsd: 2.5, stopReason: "rate_limited", resumable: true,
+      finishedSlices: 1, totalSlices: 5, reads: 100, spendUsd: 1, reservedUsd: 0.1, stopReason: "rate_limited", resumable: true,
       storedPosts: 90, ledger: [{ day: "2026-11-12", posts: 100, authors: 50, chargedUsd: 1, reservedUsd: 0.1 }],
       slices: [{ index: 0, key: "authored_timeline", from: "2026-11-07", to: "2026-11-08", status: "outside_7d_window", reads: 100, resultCount: 100, storedCount: 90, pages: 2,
         partialErrors: [{ httpStatus: 200, errorTitle: "Partial provider warning" }], authorErrors: [] },
@@ -53,7 +53,8 @@ test("cold-start requires cost/cap confirmation, polls progress and resumes the 
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("5 天");
   await expect(dialog).toContainText("20 页");
-  await expect(dialog).toContainText("$2.50 USD");
+  await expect(dialog).toContainText("估算不是 X 实际账单或账户余额");
+  await expect(page.getByRole("main")).not.toContainText(/费用硬上限|最高成本|剩余.*USD|达到预算上限/);
   await expect(dialog).toContainText("2026-11-07T00:00:00.000Z → 2026-11-12T00:00:00.000Z");
   await expect(dialog).toContainText("搜索接口最多支持最近 7 天");
   expect(mutations).toEqual([]);
@@ -65,7 +66,8 @@ test("cold-start requires cost/cap confirmation, polls progress and resumes the 
   expect(mutations).toEqual([{ days: 5, confirmed: true }]);
   await expect(page.getByRole("progressbar", { name: "已结束数据流" })).toHaveAttribute("value", "1");
   await expect(page.getByText("已保存去重帖子：90")).toBeVisible();
-  await expect(page.getByRole("table", { name: "共享每日计费台账（UTC）" })).toContainText("2026-11-12");
+  await expect(page.getByRole("table", { name: "共享每日费用估算台账（UTC）" })).toContainText("2026-11-12");
+  await expect(page.getByRole("region", { name: "冷启动进度" })).toContainText("未结算预留（费用不确定）$0.10 USD");
   const slices = page.getByRole("table", { name: "冷启动分片详情" });
   await expect(slices.getByRole("columnheader", { name: "页数", exact: true })).toBeVisible();
   await expect(slices.getByRole("columnheader", { name: "已保存条数", exact: true })).toBeVisible();
@@ -76,6 +78,10 @@ test("cold-start requires cost/cap confirmation, polls progress and resumes the 
   await expect(slices.getByRole("row").nth(1).getByRole("cell").nth(3)).toHaveText("2");
   await expect(slices.getByRole("row").nth(1).getByRole("cell").nth(4)).toHaveText("100");
   await expect(slices.getByRole("row").nth(1).getByRole("cell").nth(5)).toHaveText("90");
+  run = Object.assign({}, run, { stopReason: "stopped_budget_cap" });
+  await page.getByRole("button", { name: "刷新进度" }).click();
+  await expect(page.getByRole("region", { name: "冷启动进度" })).toContainText("旧版任务暂停，可手动继续");
+  expect(mutations.length).toBe(1);
   await page.getByRole("button", { name: "继续采集", exact: true }).click();
   await expect.poll(() => mutations.length).toBe(2);
   expect(mutations[1]).toEqual({ runId: id });

@@ -113,8 +113,11 @@ test("fixed 3/5/7-day windows and conservative validated defaults", () => {
   assert.equal(coldStartWindow(3, now).windowStart, "2026-11-09T12:00:00.000Z");
   assert.equal(coldStartWindow(5, now).windowEnd, "2026-11-12T12:00:00.000Z");
   assert.throws(() => coldStartWindow(8));
-  assert.deepEqual(coldStartSettings(undefined), { budgetUsd: 9.44, maxPagesPerStream: 20, maxRequestsPerBatch: 60, maxBatchRuntimeMs: 25000 });
-  for (const bad of [{ budgetUsd: 0 }, { budgetUsd: 9.441 }, { maxRequestsPerBatch: 61 },
+  assert.deepEqual(coldStartSettings(undefined), { maxPagesPerStream: 20, maxRequestsPerBatch: 60, maxBatchRuntimeMs: 25000 });
+  for (const budgetUsd of [9.44, 0, -1, 9.441, 1001, null, "retired", {}, NaN, Infinity]) {
+    assert.deepEqual(coldStartSettings({ budgetUsd }), coldStartSettings(undefined));
+  }
+  for (const bad of [{ maxRequestsPerBatch: 61 },
     { maxPagesPerStream: 0 }, { maxBatchRuntimeMs: 25001 }, { unknown: true }]) assert.throws(() => coldStartSettings(bad));
 });
 
@@ -275,32 +278,90 @@ test("completion-contract migration reclassifies legacy completed jobs with stre
   assert.equal(job.streams.find(row => row.key === "authored_timeline").status, "truncated_by_limit");
 });
 
-test("budget preflight sends no request and top-up resumes the same saved cursor", async () => {
-  const f = await fixture({ budgetUsd: 1.50, maxRequestsPerBatch: 1 });
+test("legacy $9.44 configuration and high spent plus open reservations never block new requests or rewrite history", async () => {
+  const f = await fixture({ budgetUsd: 9.44, maxRequestsPerBatch: 1 });
   const started = await startColdStart(f.pool, f.settings, f.env, 3);
+  await inTransaction(f.pool, async tx => {
+    for (let batch = 0; batch < 7; batch++) {
+      const settled = await reserveColdStartSpend(tx, started.job.id);
+      const ids = Array.from({ length: 100 }, (_, index) => String(10000 + batch * 100 + index));
+      await settleColdStartSpend(tx, settled, ids, ids);
+      await reserveColdStartSpend(tx, started.job.id);
+    }
+  });
+  const historical = (await f.pool.query("SELECT * FROM cold_start_requests ORDER BY id")).rows;
+  const resources = (await f.pool.query("SELECT * FROM cold_start_resources ORDER BY usage_day,resource_kind,external_id")).rows;
+  const before = await readColdStartJob(f.pool, f.settings, started.job.id);
+  assert.equal(before.spendUsd, 10.5);
+  assert.equal(before.reservedUsd, 10.5);
+  await mocked(() => page([post("101")], "more"), async () => {
+    const first = await runColdStartBatch(f.pool, f.settings, f.env, started.job.id);
+    assert.equal(first.job.status, "running");
+    assert.equal(first.job.streams[0].nextToken, "more");
+    const second = await runColdStartBatch(f.pool, f.settings, f.env, started.job.id);
+    assert.equal(second.job.httpAttempts, before.httpAttempts + 2);
+    assert.equal(second.job.spendUsd, 10.515);
+    assert.equal(second.job.reservedUsd, 10.5);
+    assert.equal(second.job.streams[0].storedCount, 1);
+    assert.equal(second.job.stopReason, null);
+    assert.deepEqual(second.job.ledger, [{
+      day: new Date().toISOString().slice(0, 10), posts: 701, authors: 701, chargedUsd: 10.515, reservedUsd: 10.5,
+    }]);
+  });
+  assert.deepEqual((await f.pool.query(
+    "SELECT * FROM cold_start_requests WHERE id=ANY($1::uuid[]) ORDER BY id", [historical.map(row => row.id)],
+  )).rows, historical);
+  assert.deepEqual((await f.pool.query(
+    "SELECT * FROM cold_start_resources WHERE request_id=ANY($1::uuid[]) ORDER BY usage_day,resource_kind,external_id",
+    [historical.map(row => row.id)],
+  )).rows, resources);
+});
+
+test("legacy stopped_budget_cap job resumes only explicitly with the same snapshot, window and saved cursor", async () => {
+  const f = await fixture({ budgetUsd: 9.44, maxRequestsPerBatch: 1 });
+  const started = await startColdStart(f.pool, f.settings, f.env, 3);
+  const legacyConfig = { ...started.job.config, budgetUsd: 9.44 };
+  await f.pool.query(
+    "UPDATE cold_start_jobs SET status='paused',stop_reason='stopped_budget_cap',config_snapshot=$2 WHERE id=$1",
+    [started.job.id, legacyConfig],
+  );
+  await f.pool.query(`UPDATE cold_start_streams SET status='stopped',stop_reason='stopped_budget_cap',
+    pages=1,next_token='saved-page' WHERE job_id=$1 AND stream_key='authored_timeline'`, [started.job.id]);
   let calls = 0;
   await mocked(url => {
     calls++;
-    return url.pathname.endsWith("/tweets") ? page([post("101")], "more") : page();
+    assert.equal(url.searchParams.get("pagination_token"), "saved-page");
+    assert.equal(url.searchParams.get("start_time"), started.job.windowStart);
+    assert.equal(url.searchParams.get("end_time"), started.job.windowEnd);
+    return page([post("101")], "next-page");
   }, async () => {
-    const first = await runColdStartBatch(f.pool, f.settings, f.env, started.job.id);
-    assert.equal(first.job.streams[0].nextToken, "more");
-    const stopped = await runColdStartBatch(f.pool, f.settings, f.env, started.job.id);
-    assert.equal(stopped.job.stopReason, "stopped_budget_cap");
-    assert.equal(stopped.job.status, "paused");
-    assert.equal(calls, 1);
-    const topup = { ...f, settings: { ...f.settings, coldStart: { ...f.settings.coldStart, budgetUsd: 9.44 } } };
-    const resumed = await resumeColdStart(topup.pool, topup.settings, topup.env, started.job.id);
-    assert.equal(resumed.job.streams[0].nextToken, "more");
+    const status = await createLiveApplication(f.pool, f.settings, f.env).coldStart.status();
+    assert.equal(status.run.stopReason, "stopped_budget_cap");
+    assert.equal(status.run.resumable, true);
+    assert.equal((await runColdStartBatch(f.pool, f.settings, f.env, started.job.id)).job.status, "paused");
+    const denied = await resumeColdStart(f.pool, f.settings, { ...f.env, SATYA_PULSE_X_SEND_ENABLED: "false" }, started.job.id);
+    assert.equal(denied.kind, "rejected");
+    assert.equal((await readColdStartJob(f.pool, f.settings, started.job.id)).status, "paused");
+    assert.equal(calls, 0);
+    const resumed = await resumeColdStart(f.pool, f.settings, f.env, started.job.id);
+    assert.equal(resumed.job.streams[0].nextToken, "saved-page");
     assert.equal(resumed.job.id, started.job.id);
-    await runColdStartBatch(topup.pool, topup.settings, topup.env, started.job.id);
-    const saved = await readColdStartJob(topup.pool, topup.settings, started.job.id);
+    assert.equal(resumed.job.stopReason, null);
+    assert.equal(calls, 0, "admission does not send HTTP");
+    await runColdStartBatch(f.pool, f.settings, f.env, started.job.id);
+    const saved = await readColdStartJob(f.pool, f.settings, started.job.id);
+    assert.equal(calls, 1);
     assert.equal(saved.spendUsd, 0.015);
     assert.equal(saved.streams[0].storedCount, 1);
+    assert.equal(saved.streams[0].pages, 2);
+    assert.equal(saved.streams[0].nextToken, "next-page");
+    assert.equal(saved.windowStart, started.job.windowStart);
+    assert.equal(saved.windowEnd, started.job.windowEnd);
+    assert.deepEqual((await f.pool.query("SELECT config_snapshot FROM cold_start_jobs WHERE id=$1", [started.job.id])).rows[0].config_snapshot, legacyConfig);
   });
 });
 
-test("raw returned resources are billed even when quote time filtering discards them", async () => {
+test("raw returned resources are estimated even when quote time filtering discards them", async () => {
   const f = await fixture();
   const started = await startColdStart(f.pool, f.settings, f.env, 3);
   let quoteCalls = 0;
@@ -479,7 +540,7 @@ test("missing author profile stays unresolved and makes the configured stream li
   });
 });
 
-test("partial page without a next token commits and bills usable data, pauses, and resumes the same page", async () => {
+test("partial page without a next token commits usable data and estimates, pauses, and resumes the same page", async () => {
   const f = await fixture();
   let timelineCalls = 0;
   await mocked(url => {
@@ -609,15 +670,37 @@ test("a new seven-day search retains its exact persisted start inside the safety
   });
 });
 
-test("X credit exhaustion is durable and never reported complete", async () => {
-  const f = await fixture();
+test("X credit exhaustion via 402 or credit-specific 429 is durable and never reported complete", async () => {
+  for (const status of [402, 429]) {
+    const f = await fixture({ budgetUsd: 0 });
+    const started = await startColdStart(f.pool, f.settings, f.env, 3);
+    await mocked(() => Response.json({ title: "CreditsDepleted", type: "https://api.x.com/2/problems/credits-depleted" }, { status }), async () => {
+      const job = await finish(f, started.job.id);
+      assert.equal(job.status, "paused");
+      assert.equal(job.stopReason, "stopped_x_credits_exhausted");
+      assert.equal(job.streams[0].pages, 0);
+      assert.equal(job.reservedUsd, 0);
+      assert.equal(job.resumable, true);
+    });
+  }
+});
+
+test("provider 429 still pauses with its cursor intact and cannot become a monetary cap stop", async () => {
+  const f = await fixture({ budgetUsd: 0 });
   const started = await startColdStart(f.pool, f.settings, f.env, 3);
-  await mocked(() => Response.json({ title: "CreditsDepleted", type: "https://api.x.com/2/problems/credits-depleted" }, { status: 402 }), async () => {
+  await f.pool.query("UPDATE cold_start_streams SET next_token='retry-page' WHERE job_id=$1 AND stream_key='authored_timeline'", [started.job.id]);
+  let calls = 0;
+  await mocked(() => {
+    calls++;
+    return Response.json({ title: "Too Many Requests" }, { status: 429, headers: { "Retry-After": "3600" } });
+  }, async () => {
     const job = await finish(f, started.job.id);
     assert.equal(job.status, "paused");
-    assert.equal(job.stopReason, "stopped_x_credits_exhausted");
+    assert.equal(job.stopReason, "rate_limited");
+    assert.equal(job.streams[0].nextToken, "retry-page");
     assert.equal(job.streams[0].pages, 0);
     assert.equal(job.reservedUsd, 0);
+    assert.equal(calls, 1);
   });
 });
 
@@ -743,7 +826,9 @@ test("admin service facade admits durably, exposes its view and chains bounded b
   const pending = await service.status();
   assert.equal(pending.run.id, admitted.runId);
   assert.equal(pending.run.days, 3);
-  assert.equal(pending.run.budgetUsd, 9.44);
+  assert.equal("budgetUsd" in pending.run, false);
+  assert.equal("remainingUsd" in pending.run, false);
+  assert.ok(options.every(option => !("budgetUsd" in option) && !("estimatedCostUsd" in option)));
   await mocked(() => page(), async () => { await service.run(admitted.runId); });
   const final = await service.status();
   assert.equal(final.run.status, "completed");
@@ -790,13 +875,16 @@ test("a zero-progress batch pauses durably instead of spinning the server chain"
 test("daily unique resource settlement is atomic, idempotent and charges again on another UTC day", async () => {
   const f = await fixture();
   const started = await startColdStart(f.pool, f.settings, f.env, 3);
-  const reserve = () => inTransaction(f.pool, tx => reserveColdStartSpend(tx, started.job.id, 9.44));
+  const reserve = () => inTransaction(f.pool, tx => reserveColdStartSpend(tx, started.job.id));
   const first = await reserve();
   await assert.rejects(inTransaction(f.pool, async tx => {
     await settleColdStartSpend(tx, first, ["101", "101"], ["500", "500"]);
     throw new Error("simulated crash");
   }));
   assert.equal((await readColdStartJob(f.pool, f.settings, started.job.id)).spendUsd, 0);
+  assert.equal((await f.pool.query(
+    "SELECT usage_day::text=(clock_timestamp() AT TIME ZONE 'UTC')::date::text AS utc FROM cold_start_requests WHERE id=$1", [first],
+  )).rows[0].utc, true);
   await inTransaction(f.pool, tx => settleColdStartSpend(tx, first, ["101", "101"], ["500", "500"]));
   await inTransaction(f.pool, tx => settleColdStartSpend(tx, first, ["101"], ["500"]));
   const second = await reserve();
@@ -853,6 +941,8 @@ test("page rows, unique spend, counters and cursor roll back atomically on commi
       assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM cold_start_resources")).rows[0].count, 0);
     });
   } finally { await f.pool.query("DROP TRIGGER st21_reject_page ON cold_start_streams; DROP FUNCTION st21_reject_page()"); }
+  const uncertain = (await f.pool.query("SELECT * FROM cold_start_requests WHERE NOT settled ORDER BY id")).rows;
+  assert.equal(uncertain.length, 1);
   await resumeColdStart(f.pool, f.settings, f.env, started.job.id);
   await mocked(url => url.pathname.endsWith("/tweets") ? page([post("97001")]) : page(), async () => {
     const resumed = await finish(f, started.job.id);
@@ -861,6 +951,8 @@ test("page rows, unique spend, counters and cursor roll back atomically on commi
     assert.equal(resumed.spendUsd, 0.015);
     // Unknown interrupted responses stay conservatively reserved, not silently refunded.
     assert.equal(resumed.reservedUsd, 1.5);
+    assert.equal(resumed.ledger[0].reservedUsd, 1.5);
+    assert.deepEqual((await f.pool.query("SELECT * FROM cold_start_requests WHERE NOT settled ORDER BY id")).rows, uncertain);
   });
 });
 
