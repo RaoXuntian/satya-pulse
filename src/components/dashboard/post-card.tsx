@@ -112,6 +112,7 @@ export function PostCard({
 
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {post.isTargetAuthored && <Badge tone="teal">{t("Authored")}</Badge>}
+            {post.isRepost && <Badge>{t("Repost")}</Badge>}
             {post.isReply && <Badge>{t("Reply")}</Badge>}
             {post.isQuote && <Badge>{t("Quote")}</Badge>}
             {post.isMention && !post.isReply && !post.isTargetAuthored && (

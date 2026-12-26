@@ -67,6 +67,7 @@ export interface XPageResponse {
 
 export interface XClientStats {
   httpRequests: number;
+  oembedRequests: number;
   postResourcesRead: Set<string>;
   userResourcesRead: Set<string>;
 }
@@ -181,6 +182,7 @@ export class XApiClient {
 
   readonly stats: XClientStats = {
     httpRequests: 0,
+    oembedRequests: 0,
     postResourcesRead: new Set<string>(),
     userResourcesRead: new Set<string>(),
   };
@@ -219,15 +221,24 @@ export class XApiClient {
 
   async fetchUserTweets(
     userId: string,
-    options: { sinceId?: string | null; startTime?: string; paginationToken?: string | null; maxResults?: number } = {},
+    options: {
+      sinceId?: string | null;
+      startTime?: string;
+      paginationToken?: string | null;
+      maxResults?: number;
+      includeAuthors?: boolean;
+      includeReposts?: boolean;
+    } = {},
   ): Promise<XPageResponse> {
     const query: Record<string, string> = {
       max_results: String(Math.max(5, Math.min(100, options.maxResults ?? 100))),
-      exclude: "retweets",
       "tweet.fields": TWEET_FIELDS,
-      expansions: "author_id",
-      "user.fields": USER_FIELDS,
     };
+    if (options.includeReposts === false) query.exclude = "retweets";
+    if (options.includeAuthors === true) {
+      query.expansions = "author_id";
+      query["user.fields"] = USER_FIELDS;
+    }
     if (options.sinceId) query.since_id = options.sinceId;
     else if (options.startTime) query.start_time = options.startTime;
     if (options.paginationToken) query.pagination_token = options.paginationToken;
@@ -237,14 +248,22 @@ export class XApiClient {
 
   async fetchUserMentions(
     userId: string,
-    options: { sinceId?: string | null; startTime?: string; paginationToken?: string | null; maxResults?: number } = {},
+    options: {
+      sinceId?: string | null;
+      startTime?: string;
+      paginationToken?: string | null;
+      maxResults?: number;
+      includeAuthors?: boolean;
+    } = {},
   ): Promise<XPageResponse> {
     const query: Record<string, string> = {
       max_results: String(Math.max(5, Math.min(100, options.maxResults ?? 100))),
       "tweet.fields": TWEET_FIELDS,
-      expansions: "author_id",
-      "user.fields": USER_FIELDS,
     };
+    if (options.includeAuthors === true) {
+      query.expansions = "author_id";
+      query["user.fields"] = USER_FIELDS;
+    }
     if (options.sinceId) query.since_id = options.sinceId;
     else if (options.startTime) query.start_time = options.startTime;
     if (options.paginationToken) query.pagination_token = options.paginationToken;
@@ -256,7 +275,13 @@ export class XApiClient {
 
   async searchRecentReplies(
     conversationIds: readonly string[],
-    options: { sinceId?: string | null; startTime?: string; nextToken?: string | null; maxResults?: number } = {},
+    options: {
+      sinceId?: string | null;
+      startTime?: string;
+      nextToken?: string | null;
+      maxResults?: number;
+      includeAuthors?: boolean;
+    } = {},
   ): Promise<XPageResponse> {
     if (conversationIds.length === 0) {
       return { posts: [], users: [], nextToken: null, newestId: null, oldestId: null, resultCount: 0 };
@@ -270,9 +295,11 @@ export class XApiClient {
       query: searchExpr,
       max_results: String(Math.max(10, Math.min(100, options.maxResults ?? 100))),
       "tweet.fields": TWEET_FIELDS,
-      expansions: "author_id",
-      "user.fields": USER_FIELDS,
     };
+    if (options.includeAuthors === true) {
+      query.expansions = "author_id";
+      query["user.fields"] = USER_FIELDS;
+    }
     // X API v2 Recent Search forbids passing since_id and start_time together!
     if (options.sinceId) {
       query.since_id = options.sinceId;
@@ -290,15 +317,21 @@ export class XApiClient {
 
   async fetchQuoteTweets(
     tweetId: string,
-    options: { paginationToken?: string | null; maxResults?: number } = {},
+    options: {
+      paginationToken?: string | null;
+      maxResults?: number;
+      includeAuthors?: boolean;
+    } = {},
   ): Promise<XPageResponse> {
     // Official X API rule: quote_tweets rejects since_id, until_id, start_time, and end_time.
     const query: Record<string, string> = {
       max_results: String(Math.max(10, Math.min(100, options.maxResults ?? 100))),
       "tweet.fields": TWEET_FIELDS,
-      expansions: "author_id",
-      "user.fields": USER_FIELDS,
     };
+    if (options.includeAuthors === true) {
+      query.expansions = "author_id";
+      query["user.fields"] = USER_FIELDS;
+    }
     if (options.paginationToken) query.pagination_token = options.paginationToken;
 
     return this.fetchTweetPage(`/2/tweets/${encodeURIComponent(tweetId)}/quote_tweets`, query, "quotes", {
@@ -309,19 +342,24 @@ export class XApiClient {
   async lookupTweetsByIds(
     ids: readonly string[],
     discoveredVia = "parent_lookup",
+    options: { includeAuthors?: boolean } = {},
   ): Promise<{ readonly posts: readonly UpsertPostInput[]; readonly users: readonly UserProfile[] }> {
     const unique = [...new Set(ids.filter((id) => /^\d+$/.test(id)))].slice(0, 100);
     if (unique.length === 0) return { posts: [], users: [] };
 
+    const query: Record<string, string> = {
+      ids: unique.join(","),
+      "tweet.fields": TWEET_FIELDS,
+    };
+    if (options.includeAuthors === true) {
+      query.expansions = "author_id";
+      query["user.fields"] = USER_FIELDS;
+    }
+
     const body = await this.getJson<{
       data?: RawXTweet[];
       includes?: { users?: RawXUser[] };
-    }>("/2/tweets", {
-      ids: unique.join(","),
-      "tweet.fields": TWEET_FIELDS,
-      expansions: "author_id",
-      "user.fields": USER_FIELDS,
-    });
+    }>("/2/tweets", query);
 
     const posts = (body.data ?? [])
       .map((item) => mapRawTweet(item, discoveredVia))
@@ -334,6 +372,41 @@ export class XApiClient {
     for (const u of users) this.stats.userResourcesRead.add(u.id);
 
     return { posts, users };
+  }
+
+  /**
+   * Free official public oEmbed endpoint ($0.00). Does not require Bearer token and
+   * does not count toward X API v2 paid requests or user read billing.
+   */
+  async fetchOEmbedAuthor(
+    tweetId: string,
+  ): Promise<{ readonly name: string | null; readonly username: string | null } | null> {
+    if (!/^\d+$/.test(tweetId)) return null;
+    this.stats.oembedRequests++;
+    const oembedUrl = `https://publish.twitter.com/oembed?url=${encodeURIComponent(`https://x.com/i/status/${tweetId}`)}`;
+    try {
+      const res = await this.fetchImpl(oembedUrl, {
+        method: "GET",
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(Math.min(this.timeoutMs, 10_000)),
+      });
+      if (!res.ok) return null;
+      const payload = (await res.json()) as { author_name?: unknown; author_url?: unknown };
+      const name = typeof payload.author_name === "string" && payload.author_name.trim()
+        ? payload.author_name.trim()
+        : null;
+      let username: string | null = null;
+      if (typeof payload.author_url === "string") {
+        const match = /^https?:\/\/(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15})\/?$/i.exec(
+          payload.author_url.trim(),
+        );
+        if (match) username = match[1];
+      }
+      if (!name && !username) return null;
+      return { name, username };
+    } catch {
+      return null;
+    }
   }
 
   private async fetchTweetPage(

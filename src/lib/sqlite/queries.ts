@@ -223,7 +223,7 @@ function buildWhereClause(filters: DashboardFilters, includeRole = true): {
   readonly whereSql: string;
   readonly params: SqlScalar[];
 } {
-  const conditions: string[] = ["p.is_repost = 0"];
+  const conditions: string[] = ["(p.is_repost = 0 OR p.is_target_authored = 1)"];
   const params: SqlScalar[] = [];
 
   if (includeRole && filters.role && filters.role !== "all") {
@@ -635,7 +635,7 @@ export function getDatabaseSummary(db: SqlExecutor): DatabaseSummary {
   }>(
     `SELECT
        COUNT(*) AS total_posts,
-       SUM(CASE WHEN is_target_authored = 1 AND is_repost = 0 THEN 1 ELSE 0 END) AS authored_posts,
+       SUM(CASE WHEN is_target_authored = 1 THEN 1 ELSE 0 END) AS authored_posts,
        SUM(CASE WHEN is_target_authored = 0 AND is_repost = 0 THEN 1 ELSE 0 END) AS feedback_posts,
        SUM(CASE WHEN is_mention = 1 AND is_target_authored = 0 AND is_repost = 0 THEN 1 ELSE 0 END) AS mention_posts,
        SUM(CASE WHEN is_reply = 1 AND is_target_authored = 0 AND is_repost = 0 THEN 1 ELSE 0 END) AS reply_posts,
