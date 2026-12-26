@@ -3,9 +3,9 @@
 /out/
 /.test-build/
 /vm-artifacts/
-/public/data/*.sqlite*
 /public/wasm/
 *.sqlite
+!public/data/satya.sqlite
 *.sqlite-wal
 *.sqlite-shm
 *.sqlite-journal
