@@ -1,14 +1,12 @@
 /** @type {import("next").NextConfig} */
 const nextConfig = {
-  async headers() {
-    return [{
-      source: "/:path*",
-      headers: [
-        { key: "X-Frame-Options", value: "DENY" },
-        { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
-        { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-      ],
-    }];
+  output: "export",
+  trailingSlash: true,
+  images: {
+    unoptimized: true,
+  },
+  experimental: {
+    cpus: 1,
   },
 };
 

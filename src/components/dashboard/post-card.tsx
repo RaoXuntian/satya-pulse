@@ -1,59 +1,185 @@
 "use client";
 
-import { useLanguage } from "./language";
-
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { ArrowUpRight, CircleHelp, FileQuestion, LockKeyhole, MessageSquare, PenLine } from "lucide-react";
-import type { TargetPostDto } from "@/lib/contracts/read-models";
+import {
+  ArrowUpRight,
+  BadgeCheck,
+  Eye,
+  Heart,
+  MessageCircle,
+  Quote,
+  Repeat2,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { timestamp } from "./coverage";
-import { scopeLink } from "./filters";
-import { useDashboard } from "./shell";
+import type { PostItem } from "@/lib/sqlite/schema";
+import { useLanguage } from "./language";
+import { formatCompactNumber, formatUtcTimestamp } from "./messages";
 
-export function PostCard({ post, targetId, root = false }: { post: TargetPostDto; targetId: string; root?: boolean }) {
-  const { t, label: localizeLabel } = useLanguage();
-  const { mode } = useDashboard();
-  const params = useSearchParams();
-  const scope = new URLSearchParams(params);
-  scope.set("targetId", targetId);
-  const analysis = post.availability === "available" && post.text !== null ? post.effectiveAnalysis : null;
-  const invalidAnalysis = analysis?.validity === "ok" && analysis.sentiment === "uncertain";
-  const author = post.authorIdentity === "target" ? t("Target account") : post.authorIdentity === "other" ? t("Other author") : t("Unknown author identity");
+export function PostCard({
+  post,
+  focal = false,
+  indentDepth = 0,
+}: {
+  post: PostItem;
+  focal?: boolean;
+  indentDepth?: number;
+}) {
+  const { t, tTheme, tSentiment, language } = useLanguage();
+
+  const handle = post.authorUsername ?? (post.isTargetAuthored ? "satyanadella" : null);
+  const displayName =
+    post.authorName ??
+    (post.isTargetAuthored
+      ? "Satya Nadella"
+      : handle
+        ? `@${handle}`
+        : `User ${post.authorId ?? "unknown"}`);
+  const initials = displayName
+    .replace(/^@/, "")
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("") || "X";
+
+  const xUrl = handle
+    ? `https://x.com/${handle}/status/${post.id}`
+    : `https://x.com/i/status/${post.id}`;
+
+  const sentimentTone =
+    post.sentiment === "positive"
+      ? "teal"
+      : post.sentiment === "negative"
+        ? "rose"
+        : post.sentiment === "uncertain"
+          ? "amber"
+          : "slate";
+
+  const paddingLeft = indentDepth > 0 ? Math.min(indentDepth, 4) * 20 : 0;
+
   return (
-    <article aria-label={t("Observation {id}", { id: post.externalId })} className={root ? "post-card post-root" : "post-card"}>
-      <div className="flex items-start gap-3">
-        <span className={`post-avatar identity-${post.authorIdentity}`} aria-hidden="true">{post.authorIdentity === "target" ? <PenLine className="size-4" /> : post.authorIdentity === "unknown" ? <CircleHelp className="size-5" /> : <MessageSquare className="size-4" />}</span>
+    <article
+      className={focal ? "post-card post-root bg-teal-50/25" : "post-card"}
+      style={paddingLeft ? { marginLeft: `${paddingLeft}px`, borderLeft: "2px solid #cbd5e1" } : undefined}
+    >
+      <div className="flex items-start gap-3.5">
+        {post.authorAvatarUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={post.authorAvatarUrl}
+            alt={displayName}
+            className="size-9 shrink-0 rounded-lg border border-slate-200 object-cover"
+            loading="lazy"
+          />
+        ) : (
+          <span className={`post-avatar ${post.isTargetAuthored ? "identity-target" : ""}`}>
+            <span className="font-mono text-xs font-semibold">{initials}</span>
+          </span>
+        )}
+
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <h3 className="text-sm font-semibold">{mode === "live" && post.source?.authorName ? post.source.authorName : author}</h3>
-            {mode === "live" && post.source?.authorHandle && <span className="text-xs text-muted-foreground">@{post.source.authorHandle}</span>}
-            <span className="font-mono text-[11px] text-muted-foreground">{post.postedAt ? t(timestamp(post.postedAt)) : t("Source date unknown")}</span>
-            {!root && <Link href={scopeLink(`/posts/${encodeURIComponent(post.externalId)}`, scope)} className="ml-auto inline-flex items-center gap-1 rounded px-1 text-xs text-teal-800" aria-label={t("Open observation {id}", { id: post.externalId })}>{t("Details")}<ArrowUpRight className="size-3.5" /></Link>}
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="truncate text-sm font-semibold text-foreground">{displayName}</span>
+            {post.authorVerifiedType && post.authorVerifiedType !== "none" && (
+              <BadgeCheck className="size-4 shrink-0 text-teal-700" aria-label="Verified" />
+            )}
+            {handle && (
+              <span className="truncate font-mono text-xs text-muted-foreground">@{handle}</span>
+            )}
+            <span className="font-mono text-[11px] text-muted-foreground">
+              · {formatUtcTimestamp(post.createdAt)}
+            </span>
+
+            <div className="ml-auto flex items-center gap-2">
+              {!focal && (
+                <Link
+                  href={`/post/?id=${encodeURIComponent(post.id)}`}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-teal-800 hover:bg-teal-50"
+                >
+                  {t("View Thread")}
+                </Link>
+              )}
+              <a
+                href={xUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-slate-100 hover:text-foreground"
+              >
+                {t("Open on X")}
+                <ArrowUpRight className="size-3" />
+              </a>
+            </div>
           </div>
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {post.relations.map((relation) => <Badge key={relation}>{localizeLabel(relation)}</Badge>)}
-            {post.authorIdentity === "unknown" && <Badge tone="amber">{t("Identity unresolved · not confirmed feedback")}</Badge>}
-            {post.attribution === "pending_ancestor" && <Badge tone="amber">{t("Pending ancestry")}</Badge>}
-            {post.attribution === "beyond_depth" && <Badge tone="amber">{t("Depth cap reached")}</Badge>}
+
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            {post.isTargetAuthored && <Badge tone="teal">{t("Authored")}</Badge>}
+            {post.isReply && <Badge>{t("Reply")}</Badge>}
+            {post.isQuote && <Badge>{t("Quote")}</Badge>}
+            {post.isMention && !post.isReply && !post.isTargetAuthored && (
+              <Badge>{t("Mention")}</Badge>
+            )}
+            {post.replyDepth !== null && post.replyDepth > 0 && (
+              <span className="font-mono text-[10px] text-muted-foreground">
+                L{post.replyDepth}
+              </span>
+            )}
+
+            <Badge tone={sentimentTone}>
+              {tSentiment(post.sentiment)}
+              {post.sentimentScore !== null && post.sentimentScore !== 0
+                ? ` ${post.sentimentScore > 0 ? "+" : ""}${post.sentimentScore.toFixed(2)}`
+                : ""}
+            </Badge>
+
+            {post.themes.map((theme) => (
+              <Link
+                key={theme}
+                href={`/feed/?theme=${encodeURIComponent(theme)}`}
+                className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600 hover:bg-teal-50 hover:text-teal-800"
+              >
+                #{tTheme(theme)}
+              </Link>
+            ))}
           </div>
-          {post.availability !== "available" || post.text === null ? (
-            <div className="mt-4 flex items-start gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 p-4 text-sm text-muted-foreground"><LockKeyhole className="mt-0.5 size-4 shrink-0" /><div><p className="font-medium">{t("Content unavailable")}</p><p className="mt-1 text-xs">{post.availability === "deleted" ? t("Marked deleted. The body is withheld.") : post.availability === "unknown" ? t("Availability is unknown; no body is displayed.") : t("No available body is displayed. Structural references are retained.")}</p></div></div>
-          ) : post.text.trim() === "" ? (
-            <p className="mt-4 flex items-center gap-2 text-sm text-muted-foreground"><FileQuestion className="size-4" />{t("Empty text · no emotion inferred")}</p>
-          ) : <p className="post-body">{post.text}</p>}
-          {post.availability === "available" && <div className="mt-4 flex flex-wrap items-center gap-2">
-            {invalidAnalysis ? (
-              <div role="alert" className="w-full rounded-md border border-rose-200 bg-rose-50 p-3 text-xs leading-5 text-rose-900">
-                <p className="font-medium">{t("Analysis integrity issue · invalid_analysis")}</p>
-                <p>{t("Validity ok with uncertain sentiment; this observation is unscored.")}</p>
-              </div>
-            ) : analysis ? <Badge tone={analysis.validity !== "ok" ? "amber" : analysis.sentiment === "positive" ? "teal" : analysis.sentiment === "negative" ? "rose" : "slate"}>{t("Heuristic")} · {analysis.validity === "ok" ? localizeLabel(analysis.sentiment) : t("unscored: {validity}", { validity: localizeLabel(analysis.validity) })}</Badge> : <span className="text-xs text-muted-foreground">{t("Analysis not available")}</span>}
-            {analysis && !invalidAnalysis && (analysis.validity === "ok" || analysis.validity === "low_confidence") && analysis.themes.map((theme) => <span key={theme} className="text-xs text-muted-foreground">#{t(theme).replaceAll(" ", "_")}</span>)}
-          </div>}
-          <p className="mt-3 break-all font-mono text-[10px] text-muted-foreground">POST {post.externalId}{analysis ? ` · ${analysis.analyzerVersion}` : ""}</p>
-          {mode === "live" && /^[0-9]+$/.test(post.externalId) && <a className="mt-2 inline-flex items-center gap-1 text-xs text-teal-800"
-            href={`https://x.com/i/status/${post.externalId}`} target="_blank" rel="noopener noreferrer">{t("View original on X")}<ArrowUpRight className="size-3" /></a>}
+
+          {post.text ? (
+            <p className="post-body">{post.text}</p>
+          ) : (
+            <p className="mt-3 rounded-md border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs text-muted-foreground">
+              [{post.availability}]
+            </p>
+          )}
+
+          <div className="mt-3.5 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5" title={t("Likes")}>
+              <Heart className="size-3.5" />
+              <span className="font-mono">{formatCompactNumber(post.metrics.likeCount, language)}</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5" title={t("Reposts")}>
+              <Repeat2 className="size-3.5" />
+              <span className="font-mono">{formatCompactNumber(post.metrics.repostCount, language)}</span>
+            </span>
+            <Link
+              href={`/post/?id=${encodeURIComponent(post.id)}`}
+              className="inline-flex items-center gap-1.5 hover:text-teal-800"
+              title={t("Replies")}
+            >
+              <MessageCircle className="size-3.5" />
+              <span className="font-mono">{formatCompactNumber(post.metrics.replyCount, language)}</span>
+            </Link>
+            <span className="inline-flex items-center gap-1.5" title={t("Quotes")}>
+              <Quote className="size-3.5" />
+              <span className="font-mono">{formatCompactNumber(post.metrics.quoteCount, language)}</span>
+            </span>
+            {post.metrics.impressionCount !== null && (
+              <span className="inline-flex items-center gap-1.5" title={t("Views")}>
+                <Eye className="size-3.5" />
+                <span className="font-mono">
+                  {formatCompactNumber(post.metrics.impressionCount, language)}
+                </span>
+              </span>
+            )}
+            <span className="ml-auto font-mono text-[10px] text-slate-400">ID {post.id}</span>
+          </div>
         </div>
       </div>
     </article>
