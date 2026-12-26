@@ -3,6 +3,12 @@
 /out/
 /.test-build/
 /vm-artifacts/
+/public/data/*.sqlite*
+/public/wasm/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
 *.tsbuildinfo
 next-env.d.ts
 .env*
