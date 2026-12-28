@@ -29,7 +29,7 @@ export function PostDetailPage() {
     <div className="space-y-5">
       <Link
         href="/feed/"
-        className="inline-flex items-center gap-2 rounded text-xs font-medium text-teal-800 hover:underline"
+        className="inline-flex items-center gap-2 rounded-full border border-white/[0.1] bg-white/[0.04] px-3.5 py-1.5 text-xs font-medium text-cyan-300 backdrop-blur-md transition hover:border-cyan-400/40 hover:bg-cyan-400/10 hover:text-cyan-200"
       >
         <ArrowLeft className="size-3.5" />
         {t("Back to Feed")}
@@ -37,13 +37,16 @@ export function PostDetailPage() {
 
       <div className="page-heading">
         <div>
-          <p className="eyebrow">CONVERSATION · THREAD</p>
+          <p className="eyebrow">
+            <span className="signal-dot" aria-hidden="true" />
+            CONVERSATION · THREAD
+          </p>
           <h1>{t("Conversation Thread")}</h1>
         </div>
       </div>
 
       {!postId || !detail ? (
-        <Card className="p-8 text-center text-sm text-muted-foreground">
+        <Card className="p-10 text-center text-sm text-slate-400">
           {language === "zh"
             ? `未找到推文 ID: ${postId || "（未指定）"}`
             : `Tweet ID ${postId || "(empty)"} was not found.`}
@@ -52,19 +55,26 @@ export function PostDetailPage() {
         <>
           {/* Parent Ancestor Chain */}
           {detail.parentChain.length > 0 && (
-            <Card>
-              <CardHeader>
-                <div>
-                  <h2 className="section-title">{t("Ancestor Context")}</h2>
-                  <p className="section-caption">
-                    {language === "zh"
-                      ? `向上回溯 ${detail.parentChain.length} 层父帖`
-                      : `${detail.parentChain.length} parent post(s) leading to this post`}
-                  </p>
+            <Card className="overflow-hidden">
+              <CardHeader className="items-center">
+                <div className="flex items-start gap-3">
+                  <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-indigo-400/25 bg-indigo-400/10 text-indigo-300">
+                    <GitBranch className="size-4" />
+                  </span>
+                  <div>
+                    <h2 className="section-title">{t("Ancestor Context")}</h2>
+                    <p className="section-caption">
+                      {language === "zh"
+                        ? `向上回溯 ${detail.parentChain.length} 层父帖`
+                        : `${detail.parentChain.length} parent post(s) leading to this post`}
+                    </p>
+                  </div>
                 </div>
-                <GitBranch className="size-4 text-teal-700" />
+                <Badge tone="indigo" className="font-mono tabular-nums">
+                  {detail.parentChain.length}
+                </Badge>
               </CardHeader>
-              <div className="divide-y divide-border">
+              <div className="divide-y divide-white/[0.06]">
                 {detail.parentChain.map((parent) => (
                   <PostCard key={parent.id} post={parent} />
                 ))}
@@ -73,25 +83,29 @@ export function PostDetailPage() {
           )}
 
           {/* Focal Post */}
-          <Card className="border-teal-300">
+          <Card className="overflow-hidden border-cyan-400/35 shadow-[0_0_40px_-14px_rgba(34,211,238,0.32)]">
             <PostCard post={detail.post} focal />
           </Card>
 
           {/* Collected Replies */}
-          <Card>
-            <CardHeader>
-              <div className="flex items-center gap-2">
-                <GitBranch className="size-4 text-teal-700" />
+          <Card className="overflow-hidden">
+            <CardHeader className="items-center">
+              <div className="flex items-center gap-3">
+                <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-cyan-400/25 bg-cyan-400/10 text-cyan-300">
+                  <GitBranch className="size-4" />
+                </span>
                 <h2 className="section-title">{t("Collected Replies")}</h2>
               </div>
-              <Badge tone="teal">{detail.replies.length}</Badge>
+              <Badge tone="teal" className="font-mono tabular-nums">
+                {detail.replies.length}
+              </Badge>
             </CardHeader>
             {detail.replies.length === 0 ? (
-              <p className="p-6 text-sm text-muted-foreground">
+              <p className="p-6 text-sm text-slate-400">
                 {t("No replies collected for this post yet.")}
               </p>
             ) : (
-              <div className="divide-y divide-border">
+              <div className="divide-y divide-white/[0.06]">
                 {detail.replies.map((reply) => (
                   <PostCard
                     key={reply.id}
@@ -104,20 +118,24 @@ export function PostDetailPage() {
           </Card>
 
           {/* Collected Quote Posts */}
-          <Card>
-            <CardHeader>
-              <div className="flex items-center gap-2">
-                <Quote className="size-4 text-teal-700" />
+          <Card className="overflow-hidden">
+            <CardHeader className="items-center">
+              <div className="flex items-center gap-3">
+                <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-amber-400/25 bg-amber-400/10 text-amber-300">
+                  <Quote className="size-4" />
+                </span>
                 <h2 className="section-title">{t("Collected Quotes")}</h2>
               </div>
-              <Badge>{detail.quotes.length}</Badge>
+              <Badge tone="amber" className="font-mono tabular-nums">
+                {detail.quotes.length}
+              </Badge>
             </CardHeader>
             {detail.quotes.length === 0 ? (
-              <p className="p-6 text-sm text-muted-foreground">
+              <p className="p-6 text-sm text-slate-400">
                 {t("No quote posts collected for this post yet.")}
               </p>
             ) : (
-              <div className="divide-y divide-border">
+              <div className="divide-y divide-white/[0.06]">
                 {detail.quotes.map((quote) => (
                   <PostCard key={quote.id} post={quote} />
                 ))}

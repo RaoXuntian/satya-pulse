@@ -3,6 +3,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, ArrowRight, Search, X } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { THEME_DEFINITIONS, type Sentiment, type ThemeKey } from "@/lib/analyze/analyzer";
@@ -107,9 +108,12 @@ export function FeedPage() {
     <div className="space-y-5">
       <div className="page-heading">
         <div>
-          <p className="eyebrow">CONVERSATION · FEED</p>
+          <p className="eyebrow">
+            <span className="signal-dot" aria-hidden="true" />
+            CONVERSATION · FEED
+          </p>
           <h1>{language === "zh" ? "推文检索与筛选流" : "Tweet Feed & Explorer"}</h1>
-          <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">
+          <p className="mt-2.5 max-w-2xl text-sm leading-6 text-slate-400">
             {language === "zh"
               ? "按角色、情感倾向、主题、日期与关键词筛选和检索推文。"
               : "Filter and search tweets by role, sentiment, topic, date range, and keywords."}
@@ -121,7 +125,7 @@ export function FeedPage() {
         <label className="filter-field">
           <span>{t("Role")}</span>
           <select
-            className="input"
+            className="input w-full"
             value={role}
             onChange={(e) => {
               setRole(e.target.value as PostRoleFilter);
@@ -140,7 +144,7 @@ export function FeedPage() {
         <label className="filter-field">
           <span>{t("Sentiment")}</span>
           <select
-            className="input"
+            className="input w-full"
             value={sentiment}
             onChange={(e) => {
               setSentiment(e.target.value as Sentiment | "");
@@ -158,7 +162,7 @@ export function FeedPage() {
         <label className="filter-field">
           <span>{t("Theme")}</span>
           <select
-            className="input"
+            className="input w-full"
             value={theme}
             onChange={(e) => {
               setTheme(e.target.value as ThemeKey | "");
@@ -178,7 +182,7 @@ export function FeedPage() {
         <label className="filter-field">
           <span>{t("Sort By")}</span>
           <select
-            className="input"
+            className="input w-full"
             value={sort}
             onChange={(e) => {
               setSort(e.target.value as PostSortOrder);
@@ -220,13 +224,13 @@ export function FeedPage() {
           }}
         />
 
-        <label className="filter-field min-w-52 flex-1">
+        <label className="filter-field min-w-[280px] max-w-full flex-1 basis-[280px]">
           <span>{t("Search")}</span>
           <span className="relative block">
-            <Search className="pointer-events-none absolute top-3 left-3 size-4 text-slate-400" />
+            <Search className="pointer-events-none absolute top-3 left-3.5 size-4 text-slate-500" />
             <input
               type="search"
-              className="input w-full pl-9"
+              className="input w-full pl-10"
               placeholder={t("Search tweet text, @handle, or author…")}
               value={search}
               onChange={(e) => {
@@ -245,8 +249,8 @@ export function FeedPage() {
         )}
       </div>
 
-      <Card>
-        <CardHeader>
+      <Card className="overflow-hidden">
+        <CardHeader className="items-center">
           <div>
             <h2 className="section-title">
               {language === "zh"
@@ -259,14 +263,17 @@ export function FeedPage() {
                 : `Page ${result.page} of ${result.totalPages} · up to ${result.pageSize} per page`}
             </p>
           </div>
+          <Badge tone="teal" className="font-mono tabular-nums">
+            {result.totalCount}
+          </Badge>
         </CardHeader>
 
         {result.posts.length === 0 ? (
-          <div className="p-10 text-center text-sm text-muted-foreground">
+          <div className="p-12 text-center text-sm text-slate-400">
             {t("No posts match the current filters.")}
           </div>
         ) : (
-          <div className="divide-y divide-border">
+          <div className="divide-y divide-white/[0.06]">
             {result.posts.map((post) => (
               <PostCard key={post.id} post={post} />
             ))}
@@ -275,9 +282,9 @@ export function FeedPage() {
 
         <nav
           aria-label="Pagination"
-          className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-4"
+          className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] bg-white/[0.015] px-6 py-4"
         >
-          <span className="font-mono text-xs text-muted-foreground">
+          <span className="font-mono text-xs text-slate-400 tabular-nums">
             {result.page} / {result.totalPages}
           </span>
           <div className="flex items-center gap-2">

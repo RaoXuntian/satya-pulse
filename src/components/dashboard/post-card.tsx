@@ -11,6 +11,7 @@ import {
   Repeat2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { cn } from "@/components/ui/utils";
 import type { PostItem } from "@/lib/sqlite/schema";
 import { useLanguage } from "./language";
 import { formatCompactNumber, formatUtcTimestamp } from "./messages";
@@ -34,12 +35,13 @@ export function PostCard({
       : handle
         ? `@${handle}`
         : `User ${post.authorId ?? "unknown"}`);
-  const initials = displayName
-    .replace(/^@/, "")
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() ?? "")
-    .join("") || "X";
+  const initials =
+    displayName
+      .replace(/^@/, "")
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase() ?? "")
+      .join("") || "X";
 
   const xUrl = handle
     ? `https://x.com/${handle}/status/${post.id}`
@@ -47,19 +49,23 @@ export function PostCard({
 
   const sentimentTone =
     post.sentiment === "positive"
-      ? "teal"
+      ? "emerald"
       : post.sentiment === "negative"
         ? "rose"
         : post.sentiment === "uncertain"
           ? "amber"
           : "slate";
 
-  const paddingLeft = indentDepth > 0 ? Math.min(indentDepth, 4) * 20 : 0;
+  const marginLeft = indentDepth > 0 ? Math.min(indentDepth, 4) * 20 : 0;
 
   return (
     <article
-      className={focal ? "post-card post-root bg-teal-50/25" : "post-card"}
-      style={paddingLeft ? { marginLeft: `${paddingLeft}px`, borderLeft: "2px solid #cbd5e1" } : undefined}
+      className={cn("post-card", focal && "post-root")}
+      style={
+        marginLeft
+          ? { marginLeft: `${marginLeft}px`, borderLeft: "2px solid rgba(34, 211, 238, 0.28)" }
+          : undefined
+      }
     >
       <div className="flex items-start gap-3.5">
         {post.authorAvatarUrl ? (
@@ -67,33 +73,38 @@ export function PostCard({
           <img
             src={post.authorAvatarUrl}
             alt={displayName}
-            className="size-9 shrink-0 rounded-lg border border-slate-200 object-cover"
+            className={cn(
+              "size-9.5 shrink-0 rounded-xl border object-cover",
+              post.isTargetAuthored
+                ? "border-cyan-400/50 ring-1 ring-cyan-400/35 shadow-[0_0_16px_-4px_rgba(34,211,238,0.5)]"
+                : "border-white/[0.12]",
+            )}
             loading="lazy"
           />
         ) : (
-          <span className={`post-avatar ${post.isTargetAuthored ? "identity-target" : ""}`}>
+          <span className={cn("post-avatar", post.isTargetAuthored && "identity-target")}>
             <span className="font-mono text-xs font-semibold">{initials}</span>
           </span>
         )}
 
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="truncate text-sm font-semibold text-foreground">{displayName}</span>
+            <span className="truncate text-sm font-semibold text-white">{displayName}</span>
             {post.authorVerifiedType && post.authorVerifiedType !== "none" && (
-              <BadgeCheck className="size-4 shrink-0 text-teal-700" aria-label="Verified" />
+              <BadgeCheck className="size-4 shrink-0 text-cyan-400" aria-label="Verified" />
             )}
             {handle && (
-              <span className="truncate font-mono text-xs text-muted-foreground">@{handle}</span>
+              <span className="truncate font-mono text-xs text-slate-400">@{handle}</span>
             )}
-            <span className="font-mono text-[11px] text-muted-foreground">
+            <span className="font-mono text-[11px] text-slate-500 tabular-nums">
               · {formatUtcTimestamp(post.createdAt)}
             </span>
 
-            <div className="ml-auto flex items-center gap-2">
+            <div className="ml-auto flex items-center gap-1.5">
               {!focal && (
                 <Link
                   href={`/post/?id=${encodeURIComponent(post.id)}`}
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-teal-800 hover:bg-teal-50"
+                  className="inline-flex items-center gap-1 rounded-full border border-cyan-400/20 bg-cyan-400/[0.06] px-2.5 py-0.5 text-[11px] font-medium text-cyan-300 transition hover:border-cyan-400/45 hover:bg-cyan-400/15"
                 >
                   {t("View Thread")}
                 </Link>
@@ -102,7 +113,7 @@ export function PostCard({
                 href={xUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-slate-100 hover:text-foreground"
+                className="inline-flex items-center gap-0.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[11px] text-slate-400 transition hover:border-white/20 hover:bg-white/[0.08] hover:text-slate-100"
               >
                 {t("Open on X")}
                 <ArrowUpRight className="size-3" />
@@ -110,16 +121,16 @@ export function PostCard({
             </div>
           </div>
 
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
             {post.isTargetAuthored && <Badge tone="teal">{t("Authored")}</Badge>}
-            {post.isRepost && <Badge>{t("Repost")}</Badge>}
+            {post.isRepost && <Badge tone="indigo">{t("Repost")}</Badge>}
             {post.isReply && <Badge>{t("Reply")}</Badge>}
             {post.isQuote && <Badge>{t("Quote")}</Badge>}
             {post.isMention && !post.isReply && !post.isTargetAuthored && (
               <Badge>{t("Mention")}</Badge>
             )}
             {post.replyDepth !== null && post.replyDepth > 0 && (
-              <span className="font-mono text-[10px] text-muted-foreground">
+              <span className="rounded bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
                 L{post.replyDepth}
               </span>
             )}
@@ -135,7 +146,7 @@ export function PostCard({
               <Link
                 key={theme}
                 href={`/feed/?theme=${encodeURIComponent(theme)}`}
-                className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600 hover:bg-teal-50 hover:text-teal-800"
+                className="rounded-md border border-white/[0.07] bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10.5px] text-slate-400 transition hover:border-cyan-400/35 hover:bg-cyan-400/10 hover:text-cyan-200"
               >
                 #{tTheme(theme)}
               </Link>
@@ -145,41 +156,63 @@ export function PostCard({
           {post.text ? (
             <p className="post-body">{post.text}</p>
           ) : (
-            <p className="mt-3 rounded-md border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs text-muted-foreground">
+            <p className="mt-3 rounded-xl border border-dashed border-white/[0.12] bg-white/[0.02] px-3.5 py-2.5 font-mono text-xs text-slate-400">
               [{post.availability}]
             </p>
           )}
 
-          <div className="mt-3.5 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5" title={t("Likes")}>
+          <div className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-slate-400">
+            <span
+              className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.03] px-2.5 py-1 transition hover:bg-rose-500/10 hover:text-rose-300"
+              title={t("Likes")}
+            >
               <Heart className="size-3.5" />
-              <span className="font-mono">{formatCompactNumber(post.metrics.likeCount, language)}</span>
+              <span className="font-mono text-[11px] tabular-nums">
+                {formatCompactNumber(post.metrics.likeCount, language)}
+              </span>
             </span>
-            <span className="inline-flex items-center gap-1.5" title={t("Reposts")}>
+            <span
+              className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.03] px-2.5 py-1 transition hover:bg-emerald-500/10 hover:text-emerald-300"
+              title={t("Reposts")}
+            >
               <Repeat2 className="size-3.5" />
-              <span className="font-mono">{formatCompactNumber(post.metrics.repostCount, language)}</span>
+              <span className="font-mono text-[11px] tabular-nums">
+                {formatCompactNumber(post.metrics.repostCount, language)}
+              </span>
             </span>
             <Link
               href={`/post/?id=${encodeURIComponent(post.id)}`}
-              className="inline-flex items-center gap-1.5 hover:text-teal-800"
+              className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.03] px-2.5 py-1 transition hover:bg-cyan-400/10 hover:text-cyan-300"
               title={t("Replies")}
             >
               <MessageCircle className="size-3.5" />
-              <span className="font-mono">{formatCompactNumber(post.metrics.replyCount, language)}</span>
+              <span className="font-mono text-[11px] tabular-nums">
+                {formatCompactNumber(post.metrics.replyCount, language)}
+              </span>
             </Link>
-            <span className="inline-flex items-center gap-1.5" title={t("Quotes")}>
+            <span
+              className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.03] px-2.5 py-1 transition hover:bg-indigo-500/10 hover:text-indigo-300"
+              title={t("Quotes")}
+            >
               <Quote className="size-3.5" />
-              <span className="font-mono">{formatCompactNumber(post.metrics.quoteCount, language)}</span>
+              <span className="font-mono text-[11px] tabular-nums">
+                {formatCompactNumber(post.metrics.quoteCount, language)}
+              </span>
             </span>
             {post.metrics.impressionCount !== null && (
-              <span className="inline-flex items-center gap-1.5" title={t("Views")}>
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.03] px-2.5 py-1"
+                title={t("Views")}
+              >
                 <Eye className="size-3.5" />
-                <span className="font-mono">
+                <span className="font-mono text-[11px] tabular-nums">
                   {formatCompactNumber(post.metrics.impressionCount, language)}
                 </span>
               </span>
             )}
-            <span className="ml-auto font-mono text-[10px] text-slate-400">ID {post.id}</span>
+            <span className="ml-auto font-mono text-[10px] text-slate-600 tabular-nums">
+              ID {post.id}
+            </span>
           </div>
         </div>
       </div>
