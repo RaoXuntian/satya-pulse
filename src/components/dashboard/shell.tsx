@@ -10,11 +10,8 @@ import {
   LayoutDashboard,
   ListFilter,
   Loader2,
-  RefreshCw,
-  Terminal,
   Waves,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/components/ui/utils";
 import { LanguageToggle, useLanguage } from "./language";
@@ -24,7 +21,7 @@ import { useSqlite } from "./sqlite-context";
 export function DashboardShell({ children }: { children: ReactNode }) {
   const { t, language } = useLanguage();
   const pathname = usePathname() ?? "/";
-  const { state, reloading, reload } = useSqlite();
+  const { state } = useSqlite();
 
   const target = state.status === "ready" ? state.target : null;
 
@@ -138,17 +135,6 @@ export function DashboardShell({ children }: { children: ReactNode }) {
             </div>
 
             <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={reload}
-                disabled={reloading || state.status === "loading"}
-                title={t("Refresh Data")}
-              >
-                <RefreshCw className={cn("size-3.5", reloading && "animate-spin")} />
-                <span className="hidden sm:inline">{t("Refresh Data")}</span>
-              </Button>
               <LanguageToggle />
             </div>
           </header>
@@ -160,18 +146,15 @@ export function DashboardShell({ children }: { children: ReactNode }) {
                 <p>{t("Loading data…")}</p>
               </div>
             ) : state.status === "missing" ? (
-              <MissingDatabaseGuide onRetry={reload} />
+              <MissingDataState />
             ) : state.status === "error" ? (
               <Card className="mx-auto max-w-xl border-rose-200 bg-rose-50/40">
                 <CardContent className="pt-6">
                   <div className="flex items-start gap-3">
                     <AlertTriangle className="mt-0.5 size-5 shrink-0 text-rose-700" />
-                    <div className="space-y-3">
-                      <h2 className="font-semibold text-rose-950">{t("Database load failed")}</h2>
-                      <p className="font-mono text-xs text-rose-800">{state.message}</p>
-                      <Button variant="outline" size="sm" onClick={reload}>
-                        {t("Retry")}
-                      </Button>
+                    <div className="space-y-2">
+                      <h2 className="font-semibold text-rose-950">{t("Unable to load data")}</h2>
+                      <p className="text-sm text-rose-800">{t("Conversation data could not be loaded. Please try again later.")}</p>
                     </div>
                   </div>
                 </CardContent>
@@ -193,27 +176,15 @@ export function DashboardShell({ children }: { children: ReactNode }) {
   );
 }
 
-function MissingDatabaseGuide({ onRetry }: { onRetry: () => void }) {
-  const { t, language } = useLanguage();
+function MissingDataState() {
+  const { t } = useLanguage();
   return (
-    <Card className="mx-auto max-w-2xl border-teal-200">
-      <CardContent className="space-y-4 pt-6">
-        <div className="flex items-center gap-2.5 text-teal-800">
-          <Terminal className="size-5" />
-          <h2 className="text-lg font-semibold">{t("Local SQLite database not found")}</h2>
-        </div>
+    <Card className="mx-auto max-w-xl border-border">
+      <CardContent className="space-y-2 pt-6">
+        <h2 className="text-lg font-semibold text-foreground">{t("No data available")}</h2>
         <p className="text-sm leading-6 text-muted-foreground">
-          {language === "zh"
-            ? "当前静态网页直接从 public/data/satya.sqlite 读取推文数据。请在项目根目录执行以下命令之一生成数据库，然后点击“重试”："
-            : "This static site reads tweets directly from public/data/satya.sqlite. Run one of the commands below in your terminal, then click Retry:"}
+          {t("No synced conversation data is available yet.")}
         </p>
-        <pre className="overflow-x-auto rounded-lg bg-slate-900 p-4 font-mono text-xs leading-6 text-slate-100">
-          {`# 1. Sync real @satyanadella tweets via X API v2 (uses .env.local X_BEARER_TOKEN)\nnpm run sync\n\n# 2. Or generate offline sample data with zero API calls\nnpm run db:seed`}
-        </pre>
-        <Button onClick={onRetry} size="sm">
-          <RefreshCw className="size-3.5" />
-          {t("Retry")}
-        </Button>
       </CardContent>
     </Card>
   );
