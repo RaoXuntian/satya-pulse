@@ -88,7 +88,7 @@ export function PostDetailPage() {
             </CardHeader>
             {detail.replies.length === 0 ? (
               <p className="p-6 text-sm text-muted-foreground">
-                {t("No replies collected in local SQLite for this post yet.")}
+                {t("No replies collected for this post yet.")}
               </p>
             ) : (
               <div className="divide-y divide-border">
@@ -114,7 +114,7 @@ export function PostDetailPage() {
             </CardHeader>
             {detail.quotes.length === 0 ? (
               <p className="p-6 text-sm text-muted-foreground">
-                {t("No quote posts collected in local SQLite for this post yet.")}
+                {t("No quote posts collected for this post yet.")}
               </p>
             ) : (
               <div className="divide-y divide-border">
