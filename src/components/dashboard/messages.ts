@@ -67,6 +67,7 @@ const zhDictionary: Readonly<Record<string, string>> = {
   "View Thread": "查看会话",
   "Open on X": "原帖",
   "Authored": "本人发帖",
+  "Repost": "转发",
   "Mention": "提及",
   "Reply": "回复",
   "Quote": "引用",

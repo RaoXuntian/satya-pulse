@@ -373,10 +373,43 @@ export class LocalSqliteStore implements SqlExecutor {
     return rows.map((r) => r.parent_id);
   }
 
-  getRecentAuthoredRoots(withinDays = 7, nowMs = Date.now()): {
+  getProfileUpdatedAt(userId: string): string | null {
+    const row = this.queryOne<{ updated_at: string }>(
+      "SELECT updated_at FROM users WHERE id = ?",
+      [userId],
+    );
+    return row?.updated_at ?? null;
+  }
+
+  findPostsWithMissingAuthorInfo(limit = 40): {
+    readonly postId: string;
+    readonly authorId: string;
+  }[] {
+    const rows = this.queryAll<{ post_id: string; author_id: string }>(
+      `SELECT p.id AS post_id, p.author_id AS author_id
+       FROM posts p
+       LEFT JOIN users u ON u.id = p.author_id
+       WHERE p.author_id IS NOT NULL
+         AND (u.username IS NULL OR u.username = '')
+       GROUP BY p.author_id
+       HAVING MAX(COALESCE(p.like_count, 0) + COALESCE(p.repost_count, 0) * 2) >= 0
+       ORDER BY MAX(COALESCE(p.like_count, 0) + COALESCE(p.repost_count, 0) * 2) DESC,
+                MAX(p.id_num) DESC
+       LIMIT ?`,
+      [limit],
+    );
+    return rows.map((row) => ({
+      postId: String(row.post_id),
+      authorId: String(row.author_id),
+    }));
+  }
+
+  getRecentAuthoredRoots(withinDays = 15, nowMs = Date.now()): {
     readonly id: string;
     readonly conversationId: string;
     readonly createdAt: string;
+    readonly likeCount: number;
+    readonly repostCount: number;
     readonly replyCount: number;
     readonly quoteCount: number;
   }[] {
@@ -385,10 +418,12 @@ export class LocalSqliteStore implements SqlExecutor {
       id: string;
       conversation_id: string | null;
       created_at: string;
+      like_count: number | null;
+      repost_count: number | null;
       reply_count: number | null;
       quote_count: number | null;
     }>(
-      `SELECT id, conversation_id, created_at, reply_count, quote_count
+      `SELECT id, conversation_id, created_at, like_count, repost_count, reply_count, quote_count
        FROM posts
        WHERE is_target_authored = 1
          AND is_repost = 0
@@ -401,6 +436,8 @@ export class LocalSqliteStore implements SqlExecutor {
       id: row.id,
       conversationId: row.conversation_id ?? row.id,
       createdAt: row.created_at,
+      likeCount: Number(row.like_count ?? 0),
+      repostCount: Number(row.repost_count ?? 0),
       replyCount: Number(row.reply_count ?? 0),
       quoteCount: Number(row.quote_count ?? 0),
     }));

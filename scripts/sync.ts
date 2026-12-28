@@ -3,7 +3,7 @@ import path from "node:path";
 import { LocalSqliteStore, resolveDefaultDbPath } from "../src/lib/sqlite/node-db.ts";
 import { getDatabaseSummary } from "../src/lib/sqlite/queries.ts";
 import { XApiClient } from "../src/lib/x/client.ts";
-import { syncSatyaToSqlite } from "../src/lib/x/sync.ts";
+import { syncSatyaToSqlite, type SyncOptions, type SyncPreset } from "../src/lib/x/sync.ts";
 
 function loadDotEnvIfPresent(filePath: string): void {
   if (!existsSync(filePath)) return;
@@ -27,22 +27,36 @@ function loadDotEnvIfPresent(filePath: string): void {
   }
 }
 
-function parseCliArgs(argv: readonly string[]) {
+function parseCliArgs(argv: readonly string[]): SyncOptions & { dbPath?: string } {
   const options: {
+    preset?: SyncPreset;
     days?: number;
+    refreshWindowDays?: number;
     maxTimelinePages?: number;
     maxMentionPages?: number;
     maxReplyPages?: number;
     maxActiveRoots?: number;
     maxRequests?: number;
+    maxUsd?: number;
+    maxOembedAuthors?: number;
+    maxParentLookups?: number;
+    includeAuthors?: boolean;
+    includeReposts?: boolean;
+    refreshProfile?: boolean;
     dbPath?: string;
   } = {};
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
-    if (arg === "--days" && next) {
+    if (arg === "--preset" && (next === "daily" || next === "standard")) {
+      options.preset = next;
+      i++;
+    } else if (arg === "--days" && next) {
       options.days = Number(next);
+      i++;
+    } else if (arg === "--refresh-days" && next) {
+      options.refreshWindowDays = Number(next);
       i++;
     } else if (arg === "--timeline-pages" && next) {
       options.maxTimelinePages = Number(next);
@@ -59,18 +73,40 @@ function parseCliArgs(argv: readonly string[]) {
     } else if (arg === "--max-requests" && next) {
       options.maxRequests = Number(next);
       i++;
+    } else if (arg === "--max-usd" && next) {
+      options.maxUsd = Number(next);
+      i++;
+    } else if (arg === "--max-oembed" && next) {
+      options.maxOembedAuthors = Number(next);
+      i++;
+    } else if (arg === "--include-authors") {
+      options.includeAuthors = true;
+    } else if (arg === "--no-reposts") {
+      options.includeReposts = false;
+    } else if (arg === "--resolve-parents") {
+      options.maxParentLookups = 50;
+    } else if (arg === "--refresh-profile") {
+      options.refreshProfile = true;
     } else if (arg === "--db" && next) {
       options.dbPath = next;
       i++;
     } else if (arg === "--help" || arg === "-h") {
       console.log(`Usage: npm run sync -- [options]
-  --days <N>            Initial lookback days for timeline (default: 30; search/mentions capped to 7d)
-  --timeline-pages <N>  Max timeline pages of 100 tweets (default: 2)
-  --mention-pages <N>   Max mention pages of 100 tweets (default: 2)
-  --reply-pages <N>     Max reply pages per active root conversation (default: 2)
-  --active-roots <N>    Max recent 7d Satya posts to inspect for replies/quotes (default: 8)
-  --max-requests <N>    Hard cap on X API HTTP requests for this run (default: 25)
-  --db <path>           Custom SQLite output path (default: public/data/satya.sqlite)`);
+  --preset <daily|standard>  Cost preset (default: daily)
+  --days <N>                 Initial lookback days when no cursor exists (default: 30)
+  --refresh-days <N>         Window to refresh Satya post metrics & quotes (default: 15)
+  --timeline-pages <N>       Max timeline pages (daily default: 1)
+  --mention-pages <N>        Max mention pages (daily default: 1)
+  --reply-pages <N>          Max reply pages per active root (daily default: 1)
+  --active-roots <N>         Max roots checked for replies/quotes (daily default: 6)
+  --max-requests <N>         Hard cap on paid X API HTTP requests (daily default: 12)
+  --max-usd <N>              Hard cap on estimated USD spend (daily default: 0.50)
+  --max-oembed <N>           Max authors enriched via free oEmbed (daily default: 30)
+  --include-authors          Enable paid expansions=author_id ($0.01/user; off by default)
+  --no-reposts               Exclude @satyanadella reposts from timeline
+  --resolve-parents          Also fetch missing parent tweets (costs extra reads)
+  --refresh-profile          Force refreshing @satyanadella profile
+  --db <path>                Custom SQLite output path (default: public/data/satya.sqlite)`);
       process.exit(0);
     }
   }
@@ -106,13 +142,22 @@ async function main() {
     const summary = getDatabaseSummary(store);
 
     console.log("\n=== Satya Pulse SQLite Sync Summary ===");
-    console.log(`Status          : ${outcome.status}`);
-    console.log(`HTTP Requests   : ${outcome.httpRequests}`);
+    console.log(`Preset / Status : ${outcome.preset} / ${outcome.status}`);
+    console.log(`Paid X Requests : ${outcome.httpRequests}`);
+    console.log(`Free oEmbed     : ${outcome.oembedResolved} author(s) resolved (${outcome.oembedRequests} free calls, $0.00)`);
     console.log(`Fetched / Saved : ${outcome.postsFetched} fetched -> ${outcome.postsSaved} posts upserted, ${outcome.usersSaved} users upserted`);
     console.log(`Estimated Spend : ~$${outcome.estimatedUsd.toFixed(3)} USD (UTC-day deduplicated estimate)`);
     console.log(
       `SQLite Totals   : ${summary.counts.totalPosts} total posts (${summary.counts.authoredPosts} Satya-authored, ${summary.counts.mentionPosts} mentions, ${summary.counts.replyPosts} replies, ${summary.counts.quotePosts} quotes) across ${summary.counts.totalUsers} users`,
     );
+    if (outcome.trendingRoots.length > 0) {
+      console.log(`Trending Roots  :`);
+      for (const root of outcome.trendingRoots.slice(0, 5)) {
+        console.log(
+          `  - ${root.id}: +${root.likeDelta} likes, +${root.repostDelta} reposts, +${root.replyDelta} replies, +${root.quoteDelta} quotes`,
+        );
+      }
+    }
     if (outcome.warnings.length > 0) {
       console.log(`Warnings (${outcome.warnings.length}):`);
       for (const warning of outcome.warnings) {

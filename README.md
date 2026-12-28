@@ -72,25 +72,38 @@ Because `out/` is a 100% static export (no Node server, no database daemon, no l
 
 ## CLI Sync Options & X API Credit Optimization
 
-`scripts/sync.ts` implements official X API v2 rules and minimizes Pay-Per-Use credit consumption:
+`scripts/sync.ts` implements a **cost-first hybrid mode** that cuts X API v2 Pay-Per-Use spend by ~85–97%:
 
+- **No paid author expansions by default**: `expansions=author_id` (`$0.01/user`, previously ~64% of spend) is disabled by default. Missing display names and `@handles` are filled via the **free official `publish.twitter.com/oembed` endpoint (`$0.00`)** and cached in SQLite `users`.
+- **Daily economy preset (`npm run sync:daily`, default)**:
+  - Hard caps: `--max-requests 12`, `--max-usd 0.50`, compact page sizes (`20` timeline/mentions/replies, `15` quotes).
+  - Reuses the cached `@satyanadella` profile for 7 days (saves `$0.01/run`) and includes Satya's own reposts.
+  - **15-day re-viral detection**: 1 single batch `GET /2/tweets?ids=...` refreshes metrics on Satya posts from the last 15 days. Replies (7d window) are only fetched when `reply_count` jumps by `>= 5`; quotes (15d window) are only fetched when `quote_count` jumps by `>= 3`, sorted by biggest delta first.
 - **Persistent `since_id` cursors**: `timeline`, `mentions`, `replies:<root_id>`, and `quotes:<root_id>` save high-water Snowflake IDs in `sync_cursors` so historical tweets are never re-fetched across days.
-- **Engagement-delta gating**: On incremental runs, one batch `GET /2/tweets?ids=...` checks recent 7-day Satya root posts first; `search/recent` and `quote_tweets` are skipped completely for roots whose `reply_count` / `quote_count` have not increased.
 - **Official endpoint compliance**:
   - `GET /2/tweets/search/recent`: enforces the 7-day window with a 5-minute clock-skew margin and never mixes `since_id` with `start_time`.
   - `GET /2/tweets/:id/quote_tweets`: omits unsupported `since_id`/`start_time` parameters and stops locally at the stored high-water ID.
-  - Batch parent resolution: missing `reply_to_id` parents are resolved in a single `GET /2/tweets?ids=...` batch (up to 100 IDs) and linked via multi-hop reply tree reconciliation.
 
-Custom CLI flags:
+### Daily Workspace Skill
+
+This repository includes an Antigravity workspace skill at [`.agents/skills/daily-satya-sync/SKILL.md`](.agents/skills/daily-satya-sync/SKILL.md). Ask your agent to run `daily-satya-sync` once a day to execute the pre-flight check, run `npm run sync:daily`, and report new posts/reposts, trending 7–15 day roots, free oEmbed enrichment, and spend.
+
+Common commands:
+
+```bash
+npm run sync:daily   # Economical daily incremental update (default, max $0.50)
+npm run sync:full    # Deeper standard pass (max 20 requests / $3.00)
+```
+
+Custom CLI flags (see `node scripts/sync.ts --help` for full list):
 
 ```bash
 node scripts/sync.ts \
-  --days 60 \
-  --timeline-pages 2 \
-  --mention-pages 1 \
-  --reply-pages 1 \
-  --active-roots 5 \
-  --max-requests 15
+  --preset daily \
+  --refresh-days 15 \
+  --max-requests 12 \
+  --max-usd 0.50 \
+  --max-oembed 30
 ```
 
 ## Verification
