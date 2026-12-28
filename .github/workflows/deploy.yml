@@ -1,0 +1,129 @@
+name: Deploy to Tencent Lighthouse
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: satya-pulse-production
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TENCENT_REGION: ap-singapore
+  TENCENT_INSTANCE_ID: lhins-a3zatwtl
+  NODE_VERSION: "26"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build static export
+        run: npm run build
+
+      - name: Package release archive
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          echo "SHORT_SHA=${SHORT_SHA}" >> "${GITHUB_ENV}"
+          ARCHIVE="satya-pulse-${SHORT_SHA}.tar.gz"
+          tar -czf "${ARCHIVE}" out deploy/lighthouse
+          echo "RELEASE_ARCHIVE=${ARCHIVE}" >> "${GITHUB_ENV}"
+          ls -lh "${ARCHIVE}"
+
+      - name: Install Tencent deploy tooling
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install 'tccli' 'cos-python-sdk-v5'
+
+      - name: Upload archive to COS and get download URL
+        id: cos
+        env:
+          TENCENTCLOUD_SECRET_ID: ${{ secrets.TENCENTCLOUD_SECRET_ID }}
+          TENCENTCLOUD_SECRET_KEY: ${{ secrets.TENCENTCLOUD_SECRET_KEY }}
+          COS_BUCKET: ${{ vars.TENCENT_COS_DEPLOY_BUCKET }}
+          COS_KEY: satya-pulse/github-actions/${{ github.run_id }}-${{ env.SHORT_SHA }}.tar.gz
+          LOCAL_PATH: ${{ env.RELEASE_ARCHIVE }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${COS_BUCKET}" ]]; then
+            echo "::error::Set repository variable TENCENT_COS_DEPLOY_BUCKET (ap-singapore COS bucket for deploy artifacts)."
+            exit 1
+          fi
+          url="$(python3 deploy/ci/upload_release_to_cos.py)"
+          {
+            echo "download_url<<EOF"
+            echo "${url}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Deploy on Lighthouse via TAT
+        env:
+          TENCENTCLOUD_SECRET_ID: ${{ secrets.TENCENTCLOUD_SECRET_ID }}
+          TENCENTCLOUD_SECRET_KEY: ${{ secrets.TENCENTCLOUD_SECRET_KEY }}
+          ARCHIVE_URL: ${{ steps.cos.outputs.download_url }}
+        run: |
+          set -euo pipefail
+          chmod +x deploy/ci/wait_tat_invocation.sh
+
+          DEPLOY_SCRIPT=$(mktemp)
+          cat > "${DEPLOY_SCRIPT}" <<SCRIPT
+          #!/usr/bin/env bash
+          set -euo pipefail
+          SHORT_SHA="${SHORT_SHA}"
+          ARCHIVE_URL='${ARCHIVE_URL}'
+          ROOT="/opt/satya-pulse"
+          RELEASE="\${ROOT}/releases/\${SHORT_SHA}"
+          TMP="/tmp/satya-pulse-\${SHORT_SHA}.tar.gz"
+
+          mkdir -p "\${RELEASE}"
+          curl -fsSL "\${ARCHIVE_URL}" -o "\${TMP}"
+          tar -xzf "\${TMP}" -C "\${RELEASE}"
+          chmod +x "\${RELEASE}/deploy/lighthouse/activate-release.sh"
+          "\${RELEASE}/deploy/lighthouse/activate-release.sh"
+          rm -f "\${TMP}"
+          SCRIPT
+
+          CONTENT_B64="$(base64 -w0 < "${DEPLOY_SCRIPT}")"
+          rm -f "${DEPLOY_SCRIPT}"
+
+          invocation_payload="$(tccli tat RunCommand \
+            --region "${TENCENT_REGION}" \
+            --InstanceIds "[\"${TENCENT_INSTANCE_ID}\"]" \
+            --CommandName "satya-pulse-deploy-${GITHUB_RUN_ID}" \
+            --Description "Satya Pulse static release ${SHORT_SHA}" \
+            --CommandType SHELL \
+            --WorkingDirectory /root \
+            --Timeout 600 \
+            --Content "${CONTENT_B64}" \
+            --output json)"
+
+          invocation_id="$(printf '%s' "${invocation_payload}" | jq -r '.InvocationId')"
+          if [[ -z "${invocation_id}" || "${invocation_id}" == "null" ]]; then
+            echo "::error::RunCommand did not return InvocationId: ${invocation_payload}"
+            exit 1
+          fi
+          echo "TAT InvocationId: ${invocation_id}"
+          deploy/ci/wait_tat_invocation.sh "${TENCENT_REGION}" "${invocation_id}" 900
