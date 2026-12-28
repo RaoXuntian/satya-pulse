@@ -68,11 +68,11 @@ export function LanguageToggle() {
       type="button"
       variant="outline"
       size="sm"
-      className="shrink-0"
+      className="h-8 shrink-0 rounded-full border-white/[0.12] bg-white/[0.04] px-3 text-xs text-slate-200 hover:border-cyan-400/40 hover:bg-white/[0.08]"
       aria-label={language === "zh" ? "Switch to English" : "切换到中文"}
       onClick={() => setLanguage(next)}
     >
-      <Languages className="size-3.5" aria-hidden="true" />
+      <Languages className="size-3.5 text-cyan-300" aria-hidden="true" />
       <span>{language === "zh" ? "English" : "中文"}</span>
     </Button>
   );

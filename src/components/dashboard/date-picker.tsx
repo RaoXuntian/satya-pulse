@@ -165,24 +165,22 @@ export function DatePicker({
   const displayText = value || placeholder || (language === "zh" ? "选择日期" : "Select date");
 
   return (
-    <div ref={containerRef} className="filter-field relative min-w-[152px]">
-      <span className="mb-1.5 block text-[10px] font-medium text-muted-foreground">
-        {label}
-      </span>
+    <div ref={containerRef} className="filter-field relative min-w-[156px]">
+      <span>{label}</span>
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-haspopup="dialog"
         aria-expanded={open}
         className={cn(
-          "input flex w-full items-center justify-between gap-2 text-left transition",
-          open && "border-teal-600 ring-2 ring-teal-600/15",
-          !value && "text-muted-foreground",
+          "input flex w-full items-center justify-between gap-2 text-left",
+          open && "border-cyan-400/70 ring-3 ring-cyan-400/15",
+          !value && "text-slate-500",
         )}
       >
-        <span className="flex items-center gap-2 font-mono text-xs">
-          <Calendar className="size-3.5 shrink-0 text-slate-400" />
-          <span className="truncate">{displayText}</span>
+        <span className="flex items-center gap-2 font-mono text-xs tabular-nums">
+          <Calendar className={cn("size-3.5 shrink-0", open || value ? "text-cyan-400" : "text-slate-500")} />
+          <span className={cn("truncate", value ? "text-slate-100" : "text-slate-500")}>{displayText}</span>
         </span>
         {value ? (
           <span
@@ -200,7 +198,7 @@ export function DatePicker({
                 onChange("");
               }
             }}
-            className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-white"
           >
             <X className="size-3" />
           </span>
@@ -211,23 +209,23 @@ export function DatePicker({
         <div
           role="dialog"
           aria-label={label}
-          className="absolute top-[calc(100%+6px)] left-0 z-50 w-[264px] rounded-xl border border-border bg-white p-3 shadow-lg"
+          className="absolute top-[calc(100%+8px)] left-0 z-50 w-[272px] rounded-2xl border border-white/[0.12] bg-[#0c1324]/95 p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_24px_60px_-12px_rgba(0,0,0,0.9)] backdrop-blur-2xl"
         >
-          <div className="mb-2 flex items-center justify-between">
+          <div className="mb-2.5 flex items-center justify-between">
             <button
               type="button"
               onClick={prevMonth}
               aria-label={language === "zh" ? "上个月" : "Previous month"}
-              className="flex size-7 items-center justify-center rounded-md text-slate-600 hover:bg-slate-100"
+              className="flex size-7 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/[0.08] hover:text-white"
             >
               <ChevronLeft className="size-4" />
             </button>
-            <span className="text-xs font-semibold text-foreground">{monthLabel}</span>
+            <span className="text-xs font-semibold tracking-tight text-slate-100">{monthLabel}</span>
             <button
               type="button"
               onClick={nextMonth}
               aria-label={language === "zh" ? "下个月" : "Next month"}
-              className="flex size-7 items-center justify-center rounded-md text-slate-600 hover:bg-slate-100"
+              className="flex size-7 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/[0.08] hover:text-white"
             >
               <ChevronRight className="size-4" />
             </button>
@@ -237,7 +235,7 @@ export function DatePicker({
             {weekdays.map((wd) => (
               <span
                 key={wd}
-                className="py-1 text-[10px] font-medium text-muted-foreground"
+                className="py-1 font-mono text-[10px] font-medium text-slate-500"
               >
                 {wd}
               </span>
@@ -262,12 +260,12 @@ export function DatePicker({
                     setOpen(false);
                   }}
                   className={cn(
-                    "flex h-8 w-full items-center justify-center rounded-md font-mono text-xs transition",
-                    !cell.inCurrentMonth && "text-slate-300",
-                    cell.inCurrentMonth && !selected && "text-foreground hover:bg-teal-50 hover:text-teal-900",
-                    isToday && !selected && "font-semibold ring-1 ring-inset ring-teal-500/60",
-                    selected && "bg-teal-700 font-semibold text-white hover:bg-teal-800",
-                    disabled && "pointer-events-none opacity-30",
+                    "flex h-8 w-full items-center justify-center rounded-lg font-mono text-xs tabular-nums transition",
+                    !cell.inCurrentMonth && "text-slate-600",
+                    cell.inCurrentMonth && !selected && "text-slate-200 hover:bg-cyan-400/12 hover:text-cyan-200",
+                    isToday && !selected && "font-semibold text-cyan-300 ring-1 ring-inset ring-cyan-400/60",
+                    selected && "bg-gradient-to-br from-cyan-400 to-blue-500 font-semibold text-slate-950 shadow-[0_0_14px_rgba(34,211,238,0.45)]",
+                    disabled && "pointer-events-none opacity-25",
                   )}
                 >
                   {cell.day}
@@ -276,7 +274,7 @@ export function DatePicker({
             })}
           </div>
 
-          <div className="mt-2.5 flex items-center justify-between border-t border-border pt-2">
+          <div className="mt-3 flex items-center justify-between border-t border-white/[0.08] pt-2.5">
             <button
               type="button"
               disabled={
@@ -287,7 +285,7 @@ export function DatePicker({
                 onChange(today);
                 setOpen(false);
               }}
-              className="rounded px-2 py-1 text-xs font-medium text-teal-800 hover:bg-teal-50 disabled:opacity-40"
+              className="rounded-lg px-2.5 py-1 text-xs font-medium text-cyan-300 transition hover:bg-cyan-400/10 disabled:opacity-35"
             >
               {language === "zh" ? "今天" : "Today"}
             </button>
@@ -297,7 +295,7 @@ export function DatePicker({
                 onChange("");
                 setOpen(false);
               }}
-              className="rounded px-2 py-1 text-xs text-muted-foreground hover:bg-slate-100 hover:text-foreground"
+              className="rounded-lg px-2.5 py-1 text-xs text-slate-400 transition hover:bg-white/[0.06] hover:text-slate-200"
             >
               {language === "zh" ? "清除" : "Clear"}
             </button>
@@ -323,10 +321,10 @@ export function QuickDateRanges({
 
   return (
     <div className="flex flex-col">
-      <span className="mb-1.5 block text-[10px] font-medium text-muted-foreground">
+      <span className="mb-1.5 block font-mono text-[10px] font-medium tracking-[0.06em] text-slate-400 uppercase">
         {language === "zh" ? "快捷范围" : "Quick range"}
       </span>
-      <div className="flex h-10 items-center gap-1 rounded-md border border-border bg-white p-1">
+      <div className="flex h-10 items-center gap-1 rounded-[10px] border border-white/[0.12] bg-slate-950/60 p-1">
         {PRESETS.map((days) => {
           const preset = computeUtcRange(days);
           const active = from === preset.from && through === preset.through;
@@ -336,10 +334,10 @@ export function QuickDateRanges({
               type="button"
               onClick={() => onSelectRange(preset.from, preset.through)}
               className={cn(
-                "h-full whitespace-nowrap rounded px-2.5 text-xs font-medium transition",
+                "h-full whitespace-nowrap rounded-md px-2.5 font-mono text-xs font-medium transition",
                 active
-                  ? "bg-teal-700 text-white shadow-xs"
-                  : "text-slate-600 hover:bg-slate-100 hover:text-foreground",
+                  ? "bg-gradient-to-r from-cyan-400/25 to-blue-500/25 text-cyan-200 ring-1 ring-inset ring-cyan-400/45 shadow-[0_0_12px_-4px_rgba(34,211,238,0.5)]"
+                  : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100",
               )}
             >
               {language === "zh" ? `近 ${days} 天` : `${days}d`}

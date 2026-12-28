@@ -4,13 +4,13 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import {
+  Activity,
   AlertTriangle,
   Database,
-  HardDrive,
   LayoutDashboard,
   ListFilter,
   Loader2,
-  Waves,
+  Radio,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/components/ui/utils";
@@ -43,23 +43,81 @@ export function DashboardShell({ children }: { children: ReactNode }) {
 
   return (
     <>
+      <div className="app-backdrop" aria-hidden="true" />
       <a className="skip-link" href="#main-content">
         Skip to content
       </a>
-      <div className="dashboard-shell">
-        <aside className="sidebar">
-          <Link href="/" className="brand" aria-label="Satya Pulse home">
-            <span className="flex size-9 items-center justify-center rounded-lg border border-teal-300/30 bg-teal-300/10 text-teal-200">
-              <Waves className="size-5" />
-            </span>
-            <span>
-              satya<span className="font-light text-slate-400">pulse</span>
-              <span className="ml-0.5 text-teal-300">.</span>
-            </span>
-          </Link>
 
-          <div className="sidebar-section-label">{t("Workspace")}</div>
-          <nav aria-label="Main navigation" className="space-y-1">
+      <div className="app-shell">
+        <header className="topbar">
+          <div className="topbar-inner">
+            {/* Brand */}
+            <Link href="/" className="brand" aria-label="Satya Pulse home">
+              <span className="brand-mark">
+                <Activity className="size-[18px]" strokeWidth={2.2} />
+              </span>
+              <span className="flex items-baseline">
+                <span className="tracking-tight text-white">satya</span>
+                <span className="font-normal text-slate-400">pulse</span>
+                <span className="ml-0.5 text-cyan-400">.</span>
+              </span>
+            </Link>
+
+            {/* Desktop Center Segmented Navigation */}
+            <nav aria-label="Main navigation" className="nav-pill-group hidden md:inline-flex">
+              {navItems.map(({ href, label, icon: Icon, match }) => {
+                const active = match(pathname);
+                return (
+                  <Link
+                    key={href}
+                    href={href}
+                    aria-current={active ? "page" : undefined}
+                    className={cn("nav-pill", active && "active")}
+                  >
+                    <Icon className={cn("size-[15px] shrink-0", active ? "text-cyan-300" : "text-slate-400")} />
+                    <span>{label}</span>
+                    {active && <span className="ml-0.5 size-1.5 rounded-full bg-cyan-300 shadow-[0_0_8px_#22d3ee]" />}
+                  </Link>
+                );
+              })}
+            </nav>
+
+            {/* Right Telemetry Profile Pill & Language Toggle */}
+            <div className="flex items-center gap-2.5">
+              <div className="hidden items-center gap-2.5 rounded-full border border-white/[0.1] bg-white/[0.03] py-1 pr-3 pl-1.5 sm:flex">
+                {target?.avatarUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={target.avatarUrl}
+                    alt={target.name ?? "Satya Nadella"}
+                    className="size-6 rounded-full object-cover ring-1 ring-cyan-400/50"
+                  />
+                ) : (
+                  <span className="flex size-6 items-center justify-center rounded-full bg-cyan-400/15 font-mono text-[10px] font-semibold text-cyan-200 ring-1 ring-cyan-400/40">
+                    SN
+                  </span>
+                )}
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="font-mono font-medium text-slate-200">
+                    @{target?.username ?? "satyanadella"}
+                  </span>
+                  {target?.followersCount ? (
+                    <span className="hidden font-mono text-[11px] text-slate-400 lg:inline">
+                      · {formatCompactNumber(target.followersCount, language)}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+
+              <LanguageToggle />
+            </div>
+          </div>
+
+          {/* Mobile Compact Navigation Strip */}
+          <nav
+            aria-label="Mobile navigation"
+            className="flex items-center gap-1 overflow-x-auto border-t border-white/[0.06] px-3 py-2 md:hidden"
+          >
             {navItems.map(({ href, label, icon: Icon, match }) => {
               const active = match(pathname);
               return (
@@ -67,110 +125,66 @@ export function DashboardShell({ children }: { children: ReactNode }) {
                   key={href}
                   href={href}
                   aria-current={active ? "page" : undefined}
-                  className={cn("nav-item", active && "active")}
+                  className={cn("nav-pill flex-1 justify-center", active && "active")}
                 >
-                  <Icon className="size-[18px] shrink-0" />
+                  <Icon className={cn("size-3.5 shrink-0", active ? "text-cyan-300" : "text-slate-400")} />
                   <span>{label}</span>
-                  {active && <span className="ml-auto size-1.5 rounded-full bg-teal-300" />}
                 </Link>
               );
             })}
           </nav>
+        </header>
 
-          <div className="sidebar-target">
-            <div className="sidebar-section-label !px-0 !pt-0">{t("Observing")}</div>
-            <div className="flex items-center gap-3">
-              {target?.avatarUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={target.avatarUrl}
-                  alt={target.name ?? "Satya Nadella"}
-                  className="size-9 rounded-lg border border-slate-600 object-cover"
-                />
-              ) : (
-                <span className="avatar">SN</span>
-              )}
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-slate-100">
-                  {target?.name ?? "Satya Nadella"}
-                </p>
-                <p className="truncate text-xs text-slate-400">
-                  @{target?.username ?? "satyanadella"}
-                </p>
+        <main id="main-content" tabIndex={-1} className="main-content">
+          {state.status === "loading" ? (
+            <div className="flex min-h-[50vh] flex-col items-center justify-center gap-4 text-sm text-slate-400">
+              <div className="relative flex size-12 items-center justify-center rounded-2xl border border-cyan-400/30 bg-cyan-400/10 shadow-[0_0_32px_-8px_rgba(34,211,238,0.65)]">
+                <Loader2 className="size-5 animate-spin text-cyan-300" />
               </div>
+              <p className="font-mono text-xs tracking-wide text-slate-300">{t("Loading data…")}</p>
             </div>
-            {target?.followersCount ? (
-              <p className="mt-3 font-mono text-[11px] text-slate-400">
-                {formatCompactNumber(target.followersCount, language)} {t("Followers")}
-              </p>
-            ) : null}
-          </div>
-
-          <div className="sidebar-footer">
-            <div className="mb-2 flex items-center gap-2 text-xs font-medium text-slate-300">
-              <HardDrive className="size-3.5 text-teal-300" />
-              {t("Public Observatory")}
-            </div>
-            <p className="text-xs leading-5 text-slate-400">
-              {t("Tracking @satyanadella conversations")}
-            </p>
-            <div className="mt-4 border-t border-slate-700/70 pt-3 font-mono text-[10px] tracking-wide text-slate-500">
-              SATYA PULSE · V0.2
-            </div>
-          </div>
-        </aside>
-
-        <div className="workspace">
-          <header className="workspace-header flex-wrap py-2">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-              <Waves className="size-4 text-teal-700" />
-              <span className="font-medium text-foreground">
-                @satyanadella
-              </span>
-              {state.status === "ready" && state.lastUpdatedAt && (
-                <span className="hidden text-xs text-muted-foreground md:inline">
-                  · {t("Last synced")}: {formatUtcTimestamp(state.lastUpdatedAt)}
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2">
-              <LanguageToggle />
-            </div>
-          </header>
-
-          <main id="main-content" tabIndex={-1} className="main-content">
-            {state.status === "loading" ? (
-              <div className="flex min-h-[45vh] flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
-                <Loader2 className="size-6 animate-spin text-teal-700" />
-                <p>{t("Loading data…")}</p>
-              </div>
-            ) : state.status === "missing" ? (
-              <MissingDataState />
-            ) : state.status === "error" ? (
-              <Card className="mx-auto max-w-xl border-rose-200 bg-rose-50/40">
-                <CardContent className="pt-6">
-                  <div className="flex items-start gap-3">
-                    <AlertTriangle className="mt-0.5 size-5 shrink-0 text-rose-700" />
-                    <div className="space-y-2">
-                      <h2 className="font-semibold text-rose-950">{t("Unable to load data")}</h2>
-                      <p className="text-sm text-rose-800">{t("Conversation data could not be loaded. Please try again later.")}</p>
-                    </div>
+          ) : state.status === "missing" ? (
+            <MissingDataState />
+          ) : state.status === "error" ? (
+            <Card className="mx-auto max-w-xl border-rose-500/30 bg-rose-950/25">
+              <CardContent className="py-6">
+                <div className="flex items-start gap-3.5">
+                  <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-rose-400/30 bg-rose-500/15 text-rose-300">
+                    <AlertTriangle className="size-4" />
                   </div>
-                </CardContent>
-              </Card>
-            ) : (
-              children
-            )}
-          </main>
+                  <div className="space-y-1.5">
+                    <h2 className="text-base font-semibold text-rose-100">{t("Unable to load data")}</h2>
+                    <p className="text-sm leading-6 text-rose-200/80">
+                      {t("Conversation data could not be loaded. Please try again later.")}
+                    </p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          ) : (
+            children
+          )}
+        </main>
 
-          <footer className="workspace-footer">
-            <span>{t("Satya Pulse · @satyanadella")}</span>
-            <Link href="/database/" className="text-teal-800 hover:underline">
-              {t("Data & Sync")} →
-            </Link>
-          </footer>
-        </div>
+        <footer className="workspace-footer">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-2 font-mono text-[11px] text-slate-400">
+              <Radio className="size-3.5 text-cyan-400" />
+              {t("Satya Pulse · @satyanadella")}
+            </span>
+            {state.status === "ready" && state.lastUpdatedAt && (
+              <span className="font-mono text-[11px] text-slate-500">
+                · {t("Last synced")}: {formatUtcTimestamp(state.lastUpdatedAt)}
+              </span>
+            )}
+          </div>
+          <Link
+            href="/database/"
+            className="inline-flex items-center gap-1 font-mono text-[11px] font-medium text-cyan-300 transition hover:text-cyan-200"
+          >
+            {t("Data & Sync")} →
+          </Link>
+        </footer>
       </div>
     </>
   );
@@ -179,10 +193,10 @@ export function DashboardShell({ children }: { children: ReactNode }) {
 function MissingDataState() {
   const { t } = useLanguage();
   return (
-    <Card className="mx-auto max-w-xl border-border">
-      <CardContent className="space-y-2 pt-6">
-        <h2 className="text-lg font-semibold text-foreground">{t("No data available")}</h2>
-        <p className="text-sm leading-6 text-muted-foreground">
+    <Card className="mx-auto max-w-xl">
+      <CardContent className="space-y-2 py-8 text-center">
+        <h2 className="text-lg font-semibold text-white">{t("No data available")}</h2>
+        <p className="text-sm leading-6 text-slate-400">
           {t("No synced conversation data is available yet.")}
         </p>
       </CardContent>
