@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   TENCENT_REGION: ap-singapore
@@ -53,40 +53,41 @@ jobs:
           echo "RELEASE_ARCHIVE=${ARCHIVE}" >> "${GITHUB_ENV}"
           ls -lh "${ARCHIVE}"
 
-      - name: Install Tencent deploy tooling
-        run: |
-          python3 -m pip install --upgrade pip
-          pip install 'tccli' 'cos-python-sdk-v5'
-
-      - name: Upload archive to COS and get download URL
-        id: cos
+      - name: Publish release asset and resolve download URL
+        id: release
         env:
-          TENCENTCLOUD_SECRET_ID: ${{ secrets.TENCENTCLOUD_SECRET_ID }}
-          TENCENTCLOUD_SECRET_KEY: ${{ secrets.TENCENTCLOUD_SECRET_KEY }}
-          COS_BUCKET: ${{ vars.TENCENT_COS_DEPLOY_BUCKET }}
-          COS_KEY: satya-pulse/github-actions/${{ github.run_id }}-${{ env.SHORT_SHA }}.tar.gz
-          LOCAL_PATH: ${{ env.RELEASE_ARCHIVE }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ -z "${COS_BUCKET}" ]]; then
-            echo "::error::Set repository variable TENCENT_COS_DEPLOY_BUCKET (ap-singapore COS bucket for deploy artifacts)."
-            exit 1
-          fi
-          url="$(python3 deploy/ci/upload_release_to_cos.py)"
+          chmod +x deploy/ci/publish_github_release.sh
+          mapfile -t lines < <(deploy/ci/publish_github_release.sh \
+            "${RELEASE_ARCHIVE}" \
+            "${SHORT_SHA}" \
+            "${GITHUB_RUN_ID}")
+          tag="${lines[0]}"
+          asset_url="${lines[1]}"
+          echo "::add-mask::${asset_url}"
           {
+            echo "tag=${tag}"
             echo "download_url<<EOF"
-            echo "${url}"
+            echo "${asset_url}"
             echo "EOF"
           } >> "${GITHUB_OUTPUT}"
+
+      - name: Install Tencent CLI
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install 'tccli'
 
       - name: Deploy on Lighthouse via TAT
         env:
           TENCENTCLOUD_SECRET_ID: ${{ secrets.TENCENTCLOUD_SECRET_ID }}
           TENCENTCLOUD_SECRET_KEY: ${{ secrets.TENCENTCLOUD_SECRET_KEY }}
-          ARCHIVE_URL: ${{ steps.cos.outputs.download_url }}
+          ARCHIVE_URL: ${{ steps.release.outputs.download_url }}
         run: |
           set -euo pipefail
           chmod +x deploy/ci/wait_tat_invocation.sh
+          echo "::add-mask::${ARCHIVE_URL}"
 
           DEPLOY_SCRIPT=$(mktemp)
           cat > "${DEPLOY_SCRIPT}" <<SCRIPT
