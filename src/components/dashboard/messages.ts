@@ -135,6 +135,7 @@ const zhDictionary: Readonly<Record<string, string>> = {
   "Explore full feed": "查看全部内容流",
   "Average score": "平均情感分",
   "AI Summary": "观点提炼",
+  "Note & Comment Sentiment Summary": "本帖与评论区情绪倾向总结",
   "posts": "条",
   "notes": "篇笔记",
   "comments": "条评论",

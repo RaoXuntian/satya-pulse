@@ -10,6 +10,7 @@ import { getPostDetail } from "@/lib/sqlite/queries";
 import { useLanguage } from "./language";
 import { PostCard } from "./post-card";
 import { useSqlite } from "./sqlite-context";
+import { ThreadSentimentSummary } from "./thread-sentiment-summary";
 
 export function PostDetailPage() {
   const { t, language } = useLanguage();
@@ -86,6 +87,26 @@ export function PostDetailPage() {
           <Card className="overflow-hidden border-cyan-400/35 shadow-[0_0_40px_-14px_rgba(34,211,238,0.32)]">
             <PostCard post={detail.post} focal />
           </Card>
+
+          {/* Xiaohongshu Note + Comments Sentiment Summary */}
+          {detail.post.source === "xhs" && (() => {
+            const anchorNote = detail.post.isReply
+              ? (detail.rootPost ?? detail.parentChain[0] ?? detail.post)
+              : detail.post;
+            const threadComments = detail.post.isReply
+              ? [detail.post, ...detail.replies].filter(
+                  (item, idx, arr) =>
+                    item.id !== anchorNote.id &&
+                    arr.findIndex((other) => other.id === item.id) === idx,
+                )
+              : detail.replies;
+            return (
+              <ThreadSentimentSummary
+                note={anchorNote}
+                comments={threadComments}
+              />
+            );
+          })()}
 
           {/* Collected Replies */}
           <Card className="overflow-hidden">
