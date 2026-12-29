@@ -1,4 +1,4 @@
-export const ANALYZER_VERSION = "heuristic-lexicon-2";
+export const ANALYZER_VERSION = "heuristic-lexicon-3";
 
 export const THEME_DEFINITIONS = [
   {
@@ -32,7 +32,7 @@ export const THEME_DEFINITIONS = [
       "api", "developer", "developers", "coding", "code", "programming", "open-source",
       "opensource", "oss", "repo", "repository", "devops", "playwright",
     ],
-    pattern: /\b(?:vs\s*code|visual\s+studio|\.net|c#|pull\s+request)\b|开发者|程序员|开源|写代码|编程/iu,
+    pattern: /(?:\b(?:vs\s*code|visual\s+studio|c#|pull\s+request)\b|(?<![a-z0-9.-])\.net(?![a-z0-9.-]))|开发者|程序员|开源|写代码|编程/iu,
   },
   {
     key: "windows/surface",
@@ -99,7 +99,145 @@ export const THEME_DEFINITIONS = [
   },
 ] as const;
 
+export const PRODUCT_DEFINITIONS = [
+  {
+    key: "copilot",
+    labelEn: "Copilot",
+    labelZh: "Copilot",
+    pattern: /\b(?:copilot\+?|m365\s*copilot|github\s*copilot|bing\s*chat|microsoft\s*copilot)\b|副驾驶/iu,
+  },
+  {
+    key: "teams",
+    labelEn: "Teams",
+    labelZh: "Teams",
+    pattern: /\b(?:ms\s*teams|microsoft\s*teams|teams)\b|微软\s*teams/iu,
+  },
+  {
+    key: "outlook",
+    labelEn: "Outlook",
+    labelZh: "Outlook",
+    pattern: /\b(?:new\s*outlook|outlook|hotmail)\b|微软邮箱/iu,
+  },
+  {
+    key: "windows",
+    labelEn: "Windows",
+    labelZh: "Windows",
+    pattern: /\b(?:windows(?:\s*1[012])?|win\s*1[012]|wsl)\b|蓝屏|任务栏|资源管理器/iu,
+  },
+  {
+    key: "m365",
+    labelEn: "Office / M365",
+    labelZh: "Office / M365",
+    pattern: /\b(?:microsoft\s*365|office\s*365|m365|office|word|excel|ppt|powerpoint|onedrive|sharepoint|onenote|power\s*bi|powerbi)\b/iu,
+  },
+  {
+    key: "surface",
+    labelEn: "Surface",
+    labelZh: "Surface",
+    pattern: /\bsurface\b/iu,
+  },
+  {
+    key: "azure",
+    labelEn: "Azure",
+    labelZh: "Azure",
+    pattern: /\b(?:azure|foundry|cosmosdb|aks)\b/iu,
+  },
+  {
+    key: "github",
+    labelEn: "GitHub & VS Code",
+    labelZh: "GitHub / VS Code",
+    pattern: /(?:\b(?:github|vs\s*code|vscode|visual\s+studio|typescript|dotnet)\b|(?<![a-z0-9.-])\.net(?![a-z0-9.-]))/iu,
+  },
+  {
+    key: "xbox",
+    labelEn: "Xbox",
+    labelZh: "Xbox",
+    pattern: /\b(?:xbox|xgp|game\s*pass|gamepass)\b/iu,
+  },
+  {
+    key: "microsoft",
+    labelEn: "Microsoft",
+    labelZh: "微软整体/职场",
+    pattern: /\b(?:microsoft|msft|msra|satya)\b|微软|亚研院|纳德拉/iu,
+  },
+] as const;
+
+export const OPINION_TAG_DEFINITIONS = [
+  {
+    key: "ai_efficiency",
+    polarity: "positive",
+    labelEn: "AI Efficiency",
+    labelZh: "AI 提效",
+    pattern: /自动纪要|一键生成|写代码快|提效|省时|生产力拉满|真香|神器|效率拉满|解放双手/iu,
+  },
+  {
+    key: "smooth_ux",
+    polarity: "positive",
+    labelEn: "Smooth & Sleek",
+    labelZh: "流畅与颜值",
+    pattern: /丝滑|流畅|颜值|质感|清爽|ui好看|好用|舒适|美观/iu,
+  },
+  {
+    key: "ecosystem_sync",
+    polarity: "positive",
+    labelEn: "Ecosystem Sync",
+    labelZh: "生态协同",
+    pattern: /多端协同|无缝|全家桶|办公刚需|联动|无缝衔接|生态完整/iu,
+  },
+  {
+    key: "workplace_wlb",
+    polarity: "positive",
+    labelEn: "Culture & WLB",
+    labelZh: "外企口碑/WLB",
+    pattern: /神仙公司|神仙外企|\bwlb\b|不加班|福利好|养老|work[\s-]*life[\s-]*balance/iu,
+  },
+  {
+    key: "lag_perf",
+    polarity: "negative",
+    labelEn: "Lag & Bloat",
+    labelZh: "卡顿高占用",
+    pattern: /卡顿|巨卡|太卡|卡成\s*ppt|占内存|内存占用|发热|续航崩|转圈圈?|好慢|太慢|臃肿|吃内存/iu,
+  },
+  {
+    key: "crash_bug",
+    polarity: "negative",
+    labelEn: "Crashes & Bugs",
+    labelZh: "闪退与Bug",
+    pattern: /闪退|崩溃|蓝屏|死机|报错|\bbugs?\b|抽风|故障|宕机|崩了|挂了|瘫痪|罢工/iu,
+  },
+  {
+    key: "search_ux",
+    polarity: "negative",
+    labelEn: "Poor UX & Search",
+    labelZh: "交互与搜索难用",
+    pattern: /反人类|搜不到|搜索太烂|搜索难用|找不到|难用|逻辑混乱|逆天设计|交互太差/iu,
+  },
+  {
+    key: "sync_login",
+    polarity: "negative",
+    labelEn: "Sync & Login Issues",
+    labelZh: "同步与登录掉线",
+    pattern: /同步失败|掉线|连不上|登录不上|登陆不上|吞文件|收不到通知|延迟高|高延迟|登不上/iu,
+  },
+  {
+    key: "ai_useless",
+    polarity: "negative",
+    labelEn: "Weak AI Quality",
+    labelZh: "AI 鸡肋/幻觉",
+    pattern: /鸡肋|智商税|幻觉|答非所问|胡说八道|智障|不如\s*chatgpt|不如\s*claude/iu,
+  },
+  {
+    key: "pricing_sub",
+    polarity: "negative",
+    labelEn: "Expensive Pricing",
+    labelZh: "订阅昂贵",
+    pattern: /太贵|涨价|割韭菜|续费贵?|性价比低|吃相难看|收费贵/iu,
+  },
+] as const;
+
 export type ThemeKey = (typeof THEME_DEFINITIONS)[number]["key"] | "general";
+export type ProductKey = (typeof PRODUCT_DEFINITIONS)[number]["key"];
+export type OpinionTagKey = (typeof OPINION_TAG_DEFINITIONS)[number]["key"];
 export type Sentiment = "positive" | "neutral" | "negative" | "uncertain";
 export type AnalysisValidity = "ok" | "low_confidence" | "unsupported_lang" | "empty" | "unavailable";
 
@@ -110,6 +248,13 @@ export interface PostAnalysis {
   readonly validity: AnalysisValidity;
   readonly language: string | null;
   readonly themes: readonly ThemeKey[];
+  readonly products: readonly ProductKey[];
+  readonly opinionTags: readonly OpinionTagKey[];
+}
+
+export interface AnalyzeOptions {
+  readonly title?: string | null;
+  readonly searchKeyword?: string | null;
 }
 
 const POSITIVE_WEIGHTS = new Map<string, number>([
@@ -166,14 +311,18 @@ const NEGATIVE_WEIGHTS = new Map<string, number>([
 ]);
 
 const ZH_POSITIVE: readonly [RegExp, number][] = [
-  [/惊艳|遥遥领先|太棒|太强|非常好用|里程碑|革命性|赞爆/gu, 2],
-  [/优秀|伟大|好用|喜欢|强大|感谢|成功|支持|期待|真棒|点赞|牛逼|突破|精彩|给力|靠谱|领先|高效|高兴|满意|看好|丝滑|稳健|利好/gu, 1.3],
+  [/惊艳|遥遥领先|太棒|太强|非常好用|里程碑|革命性|赞爆|封神|yyds|天花板|生产力拉满|强烈安利|吹爆|神仙公司|神仙外企|太香了/giu, 2],
+  [/优秀|伟大|好用|喜欢|强大|感谢|成功|支持|期待|真棒|点赞|牛逼|突破|精彩|给力|靠谱|领先|高效|高兴|满意|看好|丝滑|稳健|利好|真香|神器|狂喜|种草|省心|提效|清爽|流畅|良心|舒服|推荐|实用|救星|省时|颜值高/giu, 1.3],
 ];
 
 const ZH_NEGATIVE: readonly [RegExp, number][] = [
-  [/垃圾|灾难|彻底崩溃|太烂|恶心|流氓软件|没法用|最差/gu, 2],
-  [/失望|崩溃|差劲|糟糕|漏洞|宕机|卡顿|裁员|垄断|失败|难用|敷衍|故障|吐槽|落后|报错|死机|臃肿|鸡肋|割韭菜|忽悠/gu, 1.3],
+  [/垃圾|灾难|彻底崩溃|太烂|恶心|流氓软件|没法用|最差|卡成\s*ppt|千万别升级|快逃|巨难用|吃相难看/giu, 2],
+  [/失望|崩溃|差劲|糟糕|漏洞|宕机|卡顿|裁员|垄断|失败|难用|敷衍|故障|吐槽|落后|报错|死机|臃肿|鸡肋|割韭菜|忽悠|避雷|拔草|劝退|破防|反人类|智障|智商税|蓝屏|闪退|掉线|转圈圈|占内存|续航崩|搜不到|同步失败|吞文件|延迟高|太卡|巨卡|抽风|抓狂|无语|不好用|崩了|挂了|瘫痪|罢工|拉了坨大的|压价|垃圾邮件|陷阱/giu, 1.3],
 ];
+
+const ZH_POSITIVE_EMOTICONS = /\[(?:赞R|派对R|飞吻R|哇R|色色R|大笑R)\]/gu;
+const ZH_NEGATIVE_EMOTICONS = /\[(?:哭惹R|生气R|抓狂R|裂开R|叹气R|吐R|汗颜R|鄙视R|失望R|捂脸R|抠鼻R)\]/gu;
+const ZH_CONTRAST_SPLIT = /(但是|然而|不过|可惜|就是太|结果却|但)/u;
 
 const POSITIVE_EMOJIS = new Set(["👍", "❤️", "❤", "🔥", "🚀", "🎉", "👏", "🙌", "✨", "💯", "😊", "😍", "🥳", "💪"]);
 const NEGATIVE_EMOJIS = new Set(["👎", "😡", "🤬", "💩", "😢", "😭", "💔", "🤦", "🤮", "😤"]);
@@ -212,11 +361,81 @@ export function detectThemes(rawText: string): readonly ThemeKey[] {
   return matched.length > 0 ? matched : ["general"];
 }
 
+export function detectProducts(
+  rawText: string,
+  searchKeyword?: string | null,
+): readonly ProductKey[] {
+  const combined = searchKeyword ? `${rawText}\n${searchKeyword}` : rawText;
+  if (!combined.trim()) return [];
+  const matched: ProductKey[] = [];
+  for (const def of PRODUCT_DEFINITIONS) {
+    if (def.pattern.test(combined)) {
+      matched.push(def.key);
+    }
+  }
+  return matched;
+}
+
+export function detectOpinionTags(rawText: string): readonly OpinionTagKey[] {
+  if (!rawText.trim()) return [];
+  const matched: OpinionTagKey[] = [];
+  for (const def of OPINION_TAG_DEFINITIONS) {
+    if (def.pattern.test(rawText)) {
+      matched.push(def.key);
+    }
+  }
+  return matched;
+}
+
+function scoreChineseSegment(
+  segment: string,
+  contrastMultiplier: number,
+): { pos: number; neg: number } {
+  let pos = 0;
+  let neg = 0;
+
+  // Mask "不好用" so ZH_POSITIVE's "好用" does not get negated on top of ZH_NEGATIVE's "不好用".
+  const maskedForPositive = segment.replace(/不好用/gu, "___");
+
+  for (const [pattern, weight] of ZH_POSITIVE) {
+    for (const hit of maskedForPositive.matchAll(pattern)) {
+      const idx = hit.index ?? 0;
+      const prefix = maskedForPositive.slice(Math.max(0, idx - 3), idx);
+      const isNegated = /不是很好|不太好|不怎么|不推荐|不实用|[不没未别非]/u.test(prefix);
+      if (isNegated) neg += weight * 0.85 * contrastMultiplier;
+      else pos += weight * contrastMultiplier;
+    }
+  }
+  for (const [pattern, weight] of ZH_NEGATIVE) {
+    for (const hit of segment.matchAll(pattern)) {
+      const idx = hit.index ?? 0;
+      const matchedText = hit[0];
+      const prefix = segment.slice(Math.max(0, idx - 2), idx);
+      // Avoid double-negating explicit negative compounds like "不好用" or "不..." phrases.
+      if (matchedText.startsWith("不")) {
+        neg += weight * contrastMultiplier;
+      } else if (/[没未非不]/u.test(prefix)) {
+        pos += weight * 0.5 * contrastMultiplier;
+      } else {
+        neg += weight * contrastMultiplier;
+      }
+    }
+  }
+  return { pos, neg };
+}
+
 export function analyzePostText(
   rawText: string | null | undefined,
   availability: string = "available",
+  options?: AnalyzeOptions,
 ): PostAnalysis {
-  if (availability !== "available" || rawText === null || rawText === undefined) {
+  const titleText = options?.title?.trim() ?? "";
+  const bodyText = rawText?.trim() ?? "";
+  const combinedRaw = titleText && bodyText
+    ? `${titleText}\n${bodyText}`
+    : titleText || bodyText;
+
+  if (availability !== "available" || (rawText === null && !titleText) || (rawText === undefined && !titleText)) {
     return {
       analyzerVersion: ANALYZER_VERSION,
       sentiment: "uncertain",
@@ -224,11 +443,12 @@ export function analyzePostText(
       validity: "unavailable",
       language: null,
       themes: [],
+      products: options?.searchKeyword ? detectProducts("", options.searchKeyword) : [],
+      opinionTags: [],
     };
   }
 
-  const trimmedRaw = rawText.trim();
-  if (!trimmedRaw) {
+  if (!combinedRaw) {
     return {
       analyzerVersion: ANALYZER_VERSION,
       sentiment: "uncertain",
@@ -236,13 +456,17 @@ export function analyzePostText(
       validity: "empty",
       language: null,
       themes: [],
+      products: options?.searchKeyword ? detectProducts("", options.searchKeyword) : [],
+      opinionTags: [],
     };
   }
 
-  const themes = detectThemes(trimmedRaw);
+  const themes = detectThemes(combinedRaw);
+  const products = detectProducts(combinedRaw, options?.searchKeyword);
+  const opinionTags = detectOpinionTags(combinedRaw);
 
   // Strip URLs and @mentions before scoring lexical sentiment so URL slugs/handles do not pollute polarity.
-  const cleaned = trimmedRaw
+  const cleaned = combinedRaw
     .replace(/https?:\/\/\S+/giu, " ")
     .replace(/@[a-zA-Z0-9_]{1,15}/gu, " ")
     .replace(/\u2019/gu, "'")
@@ -256,6 +480,8 @@ export function analyzePostText(
       validity: "empty",
       language: null,
       themes,
+      products,
+      opinionTags,
     };
   }
 
@@ -275,6 +501,17 @@ export function analyzePostText(
   let posTotal = 0;
   let negTotal = 0;
 
+  // Score Xiaohongshu bracket emoticons before stripping brackets/words.
+  const posEmoticons = cleaned.match(ZH_POSITIVE_EMOTICONS);
+  if (posEmoticons) posTotal += posEmoticons.length * 0.9;
+  const negEmoticons = cleaned.match(ZH_NEGATIVE_EMOTICONS);
+  if (negEmoticons) negTotal += negEmoticons.length * 0.9;
+
+  // Remove XHS bracket emoticons so their inner words aren't double-counted.
+  const textWithoutEmoticons = cleaned
+    .replace(ZH_POSITIVE_EMOTICONS, " ")
+    .replace(ZH_NEGATIVE_EMOTICONS, " ");
+
   // Scan English tokens with negation, intensifier, and contrast-clause weighting.
   const tokenRegex = /[a-z0-9]+(?:-[a-z0-9]+)*(?:'[a-z]+)?|[.!?;,]/giu;
   let match: RegExpExecArray | null;
@@ -282,7 +519,7 @@ export function analyzePostText(
   let intensifier = 1;
   let contrastMultiplier = 1;
 
-  while ((match = tokenRegex.exec(cleaned)) !== null) {
+  while ((match = tokenRegex.exec(textWithoutEmoticons)) !== null) {
     const token = match[0].toLowerCase();
     if (/^[.!?;,]$/u.test(token)) {
       negationWindow = 0;
@@ -322,21 +559,19 @@ export function analyzePostText(
     }
   }
 
-  // Scan Chinese multi-character phrases with preceding negation awareness.
+  // Scan Chinese multi-character phrases with preceding negation and contrast-clause weighting.
   if (hasChinese) {
-    for (const [pattern, weight] of ZH_POSITIVE) {
-      for (const hit of cleaned.matchAll(pattern)) {
-        const prefix = cleaned.slice(Math.max(0, (hit.index ?? 0) - 2), hit.index ?? 0);
-        if (/[不没未别非]/u.test(prefix)) negTotal += weight * 0.85;
-        else posTotal += weight;
+    const parts = textWithoutEmoticons.split(ZH_CONTRAST_SPLIT);
+    let zhContrast = 1;
+    for (const part of parts) {
+      if (!part) continue;
+      if (ZH_CONTRAST_SPLIT.test(part)) {
+        zhContrast = 1.35;
+        continue;
       }
-    }
-    for (const [pattern, weight] of ZH_NEGATIVE) {
-      for (const hit of cleaned.matchAll(pattern)) {
-        const prefix = cleaned.slice(Math.max(0, (hit.index ?? 0) - 2), hit.index ?? 0);
-        if (/[不没未非]/u.test(prefix)) posTotal += weight * 0.5;
-        else negTotal += weight;
-      }
+      const { pos, neg } = scoreChineseSegment(part, zhContrast);
+      posTotal += pos;
+      negTotal += neg;
     }
   }
 
@@ -355,6 +590,8 @@ export function analyzePostText(
       validity: "unsupported_lang",
       language: null,
       themes,
+      products,
+      opinionTags,
     };
   }
 
@@ -373,6 +610,8 @@ export function analyzePostText(
       validity: "low_confidence",
       language,
       themes,
+      products,
+      opinionTags,
     };
   }
 
@@ -389,5 +628,7 @@ export function analyzePostText(
     validity: "ok",
     language,
     themes,
+    products,
+    opinionTags,
   };
 }

@@ -5,12 +5,17 @@ import { useMemo, useState, type ReactNode } from "react";
 import {
   Activity,
   ArrowUpRight,
+  BookOpen,
   Database,
   Flame,
+  Layers,
   MessageSquare,
   PenLine,
+  Scale,
   Search,
   Sparkles,
+  ThumbsDown,
+  ThumbsUp,
   TrendingUp,
   X,
 } from "lucide-react";
@@ -23,10 +28,12 @@ import { DatePicker, QuickDateRanges } from "./date-picker";
 import { useLanguage } from "./language";
 import { formatCompactNumber } from "./messages";
 import { PostCard } from "./post-card";
+import { SourceSwitcher, useSource } from "./source-context";
 import { useSqlite } from "./sqlite-context";
 
 export function OverviewPage() {
-  const { t, tTheme, language } = useLanguage();
+  const { t, tTheme, tProduct, tOpinionTag, language } = useLanguage();
+  const { source } = useSource();
   const { state } = useSqlite();
   const [from, setFrom] = useState("");
   const [through, setThrough] = useState("");
@@ -34,13 +41,13 @@ export function OverviewPage() {
 
   const stats = useMemo(() => {
     if (state.status !== "ready") return null;
-    return getOverviewStats(state.db, { from, through, search });
+    return getOverviewStats(state.db, { source, from, through, search });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, from, through, search]);
+  }, [state, source, from, through, search]);
 
   if (state.status !== "ready" || !stats) return null;
 
-  const { feedbackSentiment } = stats;
+  const { feedbackSentiment, xhsStats, productBreakdown, opinionTagCounts } = stats;
   const polarizedTotal = feedbackSentiment.positive + feedbackSentiment.negative;
   const positiveRatio =
     polarizedTotal > 0 ? Math.round((feedbackSentiment.positive / polarizedTotal) * 100) : null;
@@ -52,34 +59,64 @@ export function OverviewPage() {
 
   const sortedThemes = Object.entries(stats.themeCounts).sort((a, b) => b[1] - a[1]);
   const maxThemeCount = Math.max(1, ...sortedThemes.map(([, c]) => c));
+  const praiseTags = opinionTagCounts.filter((item) => item.polarity === "positive");
+  const painTags = opinionTagCounts.filter((item) => item.polarity === "negative");
   const hasFilter = Boolean(from || through || search.trim());
+  const isXhsMode = source === "xhs";
+  const showXhsEmpty = isXhsMode && stats.totalPosts === 0 && !hasFilter;
+
+  const noteVsCommentLabel =
+    xhsStats.noteAvgScore !== null || xhsStats.commentAvgScore !== null
+      ? `${xhsStats.noteAvgScore !== null ? `${xhsStats.noteAvgScore >= 0 ? "+" : ""}${xhsStats.noteAvgScore.toFixed(2)}` : "—"} / ${xhsStats.commentAvgScore !== null ? `${xhsStats.commentAvgScore >= 0 ? "+" : ""}${xhsStats.commentAvgScore.toFixed(2)}` : "—"}`
+      : "—";
 
   return (
     <div className="space-y-6">
       {/* Hero Header */}
       <div className="page-heading">
         <div>
-          <p className="eyebrow">
-            <span className="signal-dot" aria-hidden="true" />
-            SATYA NADELLA · X OBSERVATORY
+          <p
+            className={cn(
+              "eyebrow",
+              isXhsMode && "border-rose-400/30 bg-rose-500/10 text-rose-200",
+            )}
+          >
+            <span
+              className={cn("signal-dot", isXhsMode && "bg-rose-400")}
+              aria-hidden="true"
+            />
+            {isXhsMode
+              ? "REDNOTE · MICROSOFT ECOSYSTEM OPINION"
+              : "SATYA NADELLA · X & MICROSOFT OBSERVATORY"}
           </p>
           <h1>
-            {language === "zh"
-              ? "Satya Nadella 推文与社区舆情总览"
-              : "Satya Nadella Conversation Overview"}
+            {isXhsMode
+              ? (language === "zh"
+                  ? "小红书微软产品舆论倾向总览"
+                  : "RedNote Microsoft Opinion Overview")
+              : (language === "zh"
+                  ? "Satya Nadella 推文与社区舆情总览"
+                  : "Satya Nadella Conversation Overview")}
           </h1>
           <p className="mt-2.5 max-w-2xl text-sm leading-6 text-slate-400">
-            {language === "zh"
-              ? "实时聚合 @satyanadella 的本人发帖、提及、会话回复与引用转发。"
-              : "Unified intelligence stream across @satyanadella's authored posts, mentions, reply threads, and quote posts."}
+            {isXhsMode
+              ? (language === "zh"
+                  ? "围绕 Microsoft、Copilot、Teams、Outlook、Windows、Office 与 Surface 等关键词聚合笔记与评论区反馈，拆解真实好评与痛点。"
+                  : "Tracking public opinion across RedNote notes and comments about Microsoft, Copilot, Teams, Outlook, Windows, Office, and Surface.")
+              : (language === "zh"
+                  ? "统一聚合 @satyanadella 在 X 的对话与小红书微软产品线讨论，对比不同渠道的舆论温度与高频观点。"
+                  : "Unified intelligence stream across @satyanadella's conversations on X and Microsoft product discussions on RedNote.")}
           </p>
         </div>
-        <Button asChild size="sm" className="h-9 rounded-full px-4">
-          <Link href="/feed/">
-            {t("Explore full feed")}
-            <ArrowUpRight className="size-3.5" />
-          </Link>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <SourceSwitcher counts={stats.sourceCounts} />
+          <Button asChild size="sm" className="h-9 rounded-full px-4">
+            <Link href={isXhsMode ? "/feed/?source=xhs" : "/feed/"}>
+              {t("Explore full feed")}
+              <ArrowUpRight className="size-3.5" />
+            </Link>
+          </Button>
+        </div>
       </div>
 
       {/* Filter Dock */}
@@ -134,364 +171,669 @@ export function OverviewPage() {
         )}
       </div>
 
-      {/* Bento KPI Metric Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <KpiCard
-          title={t("Satya's Posts")}
-          value={formatCompactNumber(stats.authoredCount, language)}
-          subtitle={`${formatCompactNumber(stats.authoredLikesTotal, language)} ${t("Likes")} · ${formatCompactNumber(stats.authoredRepostsTotal, language)} ${t("Reposts")}`}
-          icon={<PenLine className="size-4" />}
-          href="/feed/?role=authored"
-          orbClass="border-cyan-400/35 bg-cyan-400/15 text-cyan-300 shadow-[0_0_20px_-6px_rgba(34,211,238,0.65)]"
-          accent
-        />
-        <KpiCard
-          title={t("Community Feedback")}
-          value={formatCompactNumber(stats.feedbackCount, language)}
-          subtitle={`${stats.replyCount} ${t("Replies")} · ${stats.quoteCount} ${t("Quotes")} · ${stats.mentionCount} ${t("Mentions")}`}
-          icon={<MessageSquare className="size-4" />}
-          href="/feed/?role=feedback"
-          orbClass="border-indigo-400/35 bg-indigo-400/15 text-indigo-300 shadow-[0_0_20px_-6px_rgba(99,102,241,0.55)]"
-        />
-        <KpiCard
-          title={t("Sentiment Balance")}
-          value={positiveRatio !== null ? `${positiveRatio}%` : "—"}
-          subtitle={`${t("Positive")} ${feedbackSentiment.positive} / ${t("Negative")} ${feedbackSentiment.negative}${feedbackSentiment.averageScore !== null ? ` (${feedbackSentiment.averageScore >= 0 ? "+" : ""}${feedbackSentiment.averageScore})` : ""}`}
-          icon={<TrendingUp className="size-4" />}
-          href="/feed/?role=feedback&sentiment=positive"
-          orbClass="border-emerald-400/35 bg-emerald-400/15 text-emerald-300 shadow-[0_0_20px_-6px_rgba(52,211,153,0.55)]"
-        />
-        <KpiCard
-          title={t("Total Posts")}
-          value={formatCompactNumber(stats.totalPosts, language)}
-          subtitle={`@${stats.target.username ?? "satyanadella"}`}
-          icon={<Database className="size-4" />}
-          href="/database/"
-          orbClass="border-violet-400/35 bg-violet-400/15 text-violet-300 shadow-[0_0_20px_-6px_rgba(167,139,250,0.5)]"
-        />
-      </div>
-
-      {/* Daily Telemetry Chart */}
-      <Card>
-        <CardHeader className="flex-wrap">
-          <div className="flex items-start gap-3">
-            <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-cyan-400/25 bg-cyan-400/10 text-cyan-300">
-              <Activity className="size-4" />
-            </span>
-            <div>
-              <h2 className="section-title">{t("Daily Conversation & Sentiment")}</h2>
-              <p className="section-caption">
-                {t("UTC daily distribution of Satya's posts and community reactions")}
-              </p>
+      {showXhsEmpty ? (
+        <Card className="border-rose-400/25 bg-rose-950/15">
+          <CardContent className="flex flex-col items-center gap-3 py-12 text-center">
+            <div className="flex size-12 items-center justify-center rounded-2xl border border-rose-400/35 bg-rose-500/15 text-rose-200 shadow-[0_0_24px_-6px_rgba(244,63,94,0.55)]">
+              <BookOpen className="size-5" />
             </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-3.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-3.5 py-1.5 text-[11px] text-slate-300">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="size-2 rounded-sm bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]" />
-              {t("Positive")}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="size-2 rounded-sm bg-slate-400" />
-              {t("Neutral")}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="size-2 rounded-sm bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.65)]" />
-              {t("Negative")}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="size-2 rounded-sm bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.7)]" />
-              {t("Uncertain")}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="size-2 rounded-full bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)]" />
-              {t("Satya's Posts")}
-            </span>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {stats.dailyVolume.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-white/[0.1] bg-white/[0.02] p-8 text-center text-sm text-slate-400">
-              {t("No posts match the current filters.")}
+            <h2 className="text-lg font-semibold text-white">
+              {t("No Xiaohongshu notes synced yet")}
+            </h2>
+            <p className="max-w-xl text-sm leading-6 text-slate-300">
+              {t("Connect your local RedNote collection tool to search Microsoft, Copilot, Teams, Outlook, and Windows notes and comments.")}
             </p>
-          ) : (
-            <DailyStackedChart buckets={stats.dailyVolume} />
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Sentiment & Themes Row */}
-      <div className="grid gap-5 lg:grid-cols-[1fr_1.15fr] lg:items-start">
-        <Card>
-          <CardHeader>
-            <div>
-              <h2 className="section-title">{t("Community Sentiment")}</h2>
-              <p className="section-caption">{t("Lexical & phrase heuristic score (-1 to +1)")}</p>
+            <div className="mt-2 flex flex-wrap justify-center gap-2 text-[11px] font-mono text-rose-200/80">
+              {["Copilot", "Teams", "Outlook", "Windows 11", "Office 365", "Surface"].map((kw) => (
+                <span
+                  key={kw}
+                  className="rounded-full border border-rose-400/25 bg-rose-500/10 px-3 py-1"
+                >
+                  {kw}
+                </span>
+              ))}
             </div>
-            <span className="flex size-8 items-center justify-center rounded-lg border border-cyan-400/25 bg-cyan-400/10 text-cyan-300">
-              <Sparkles className="size-4" />
-            </span>
-          </CardHeader>
-          <CardContent>
-            {totalFeedbackSentiments === 0 ? (
-              <p className="rounded-xl border border-dashed border-white/[0.1] bg-white/[0.02] p-6 text-sm text-slate-400">
-                {t("No posts match the current filters.")}
-              </p>
+          </CardContent>
+        </Card>
+      ) : (
+        <>
+          {/* Bento KPI Metric Cards */}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {isXhsMode ? (
+              <>
+                <KpiCard
+                  title={t("Topic Notes")}
+                  value={formatCompactNumber(xhsStats.noteCount, language)}
+                  subtitle={`${formatCompactNumber(xhsStats.likesTotal, language)} ${t("Likes")} · ${formatCompactNumber(xhsStats.bookmarksTotal, language)} ${t("Saves")}`}
+                  icon={<BookOpen className="size-4" />}
+                  href="/feed/?source=xhs&role=xhs_note"
+                  orbClass="border-rose-400/35 bg-rose-500/15 text-rose-200 shadow-[0_0_20px_-6px_rgba(244,63,94,0.65)]"
+                  accent
+                  accentTone="rose"
+                />
+                <KpiCard
+                  title={t("Note Comments")}
+                  value={formatCompactNumber(xhsStats.commentCount, language)}
+                  subtitle={language === "zh" ? "来自笔记下的真实评论讨论" : "Collected note comment threads"}
+                  icon={<MessageSquare className="size-4" />}
+                  href="/feed/?source=xhs&role=xhs_comment"
+                  orbClass="border-indigo-400/35 bg-indigo-400/15 text-indigo-300 shadow-[0_0_20px_-6px_rgba(99,102,241,0.55)]"
+                />
+                <KpiCard
+                  title={t("Opinion Balance")}
+                  value={positiveRatio !== null ? `${positiveRatio}%` : "—"}
+                  subtitle={`${t("Positive")} ${feedbackSentiment.positive} / ${t("Negative")} ${feedbackSentiment.negative}${feedbackSentiment.averageScore !== null ? ` (${feedbackSentiment.averageScore >= 0 ? "+" : ""}${feedbackSentiment.averageScore})` : ""}`}
+                  icon={<TrendingUp className="size-4" />}
+                  href="/feed/?source=xhs&sentiment=positive"
+                  orbClass="border-emerald-400/35 bg-emerald-400/15 text-emerald-300 shadow-[0_0_20px_-6px_rgba(52,211,153,0.55)]"
+                />
+                <KpiCard
+                  title={t("Note vs Comment")}
+                  value={noteVsCommentLabel}
+                  subtitle={language === "zh" ? "主帖均分 vs 评论区均分" : "Note avg vs comment avg score"}
+                  icon={<Scale className="size-4" />}
+                  href="/feed/?source=xhs&sort=engagement"
+                  orbClass="border-violet-400/35 bg-violet-400/15 text-violet-300 shadow-[0_0_20px_-6px_rgba(167,139,250,0.5)]"
+                />
+              </>
             ) : (
               <>
-                <div className="mb-5 flex h-3.5 gap-1 overflow-hidden rounded-full bg-slate-950/70 p-0.5 ring-1 ring-white/[0.07]">
-                  {(
-                    [
-                      ["positive", "bg-gradient-to-r from-emerald-500 to-teal-400 shadow-[0_0_12px_rgba(52,211,153,0.45)]"],
-                      ["neutral", "bg-slate-400/75"],
-                      ["negative", "bg-gradient-to-r from-rose-500 to-pink-400 shadow-[0_0_12px_rgba(251,113,133,0.4)]"],
-                      ["uncertain", "bg-gradient-to-r from-amber-500 to-yellow-400 shadow-[0_0_12px_rgba(251,191,36,0.4)]"],
-                    ] as const
-                  ).map(([key, colorClass]) => {
-                    const count = feedbackSentiment[key];
-                    if (count === 0) return null;
-                    return (
-                      <div
-                        key={key}
-                        className={cn("h-full rounded-full transition-all duration-300", colorClass)}
-                        style={{ width: `${(count / totalFeedbackSentiments) * 100}%` }}
-                      />
-                    );
-                  })}
-                </div>
-
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  {(
-                    [
-                      ["positive", t("Positive"), "bg-emerald-400", "hover:border-emerald-400/40 hover:bg-emerald-400/[0.06]"],
-                      ["neutral", t("Neutral"), "bg-slate-400", "hover:border-slate-400/40 hover:bg-slate-400/[0.06]"],
-                      ["negative", t("Negative"), "bg-rose-400", "hover:border-rose-400/40 hover:bg-rose-400/[0.06]"],
-                      ["uncertain", t("Uncertain"), "bg-amber-400", "hover:border-amber-400/40 hover:bg-amber-400/[0.06]"],
-                    ] as const
-                  ).map(([key, label, dot, hoverClass]) => {
-                    const count = feedbackSentiment[key];
-                    const pct = ((count / totalFeedbackSentiments) * 100).toFixed(1);
-                    return (
-                      <Link
-                        key={key}
-                        href={`/feed/?role=feedback&sentiment=${key}`}
-                        className={cn(
-                          "group rounded-xl border border-white/[0.08] bg-white/[0.025] p-3.5 transition-all duration-150",
-                          hoverClass,
-                        )}
-                      >
-                        <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400 group-hover:text-slate-200">
-                          <span className={cn("size-2 rounded-full", dot)} />
-                          {label}
-                        </div>
-                        <p className="mt-2.5 font-mono text-2xl font-semibold tracking-tight text-white tabular-nums">
-                          {pct}
-                          <span className="ml-0.5 text-xs font-normal text-slate-500">%</span>
-                        </p>
-                        <p className="mt-1 font-mono text-[11px] text-slate-400 tabular-nums">
-                          {count} {t("posts")}
-                        </p>
-                      </Link>
-                    );
-                  })}
-                </div>
-
-                {/* Score & Balance Telemetry Sub-Panel */}
-                <div className="mt-4 grid gap-3 border-t border-white/[0.06] pt-4 sm:grid-cols-2">
-                  <div className="rounded-xl border border-white/[0.07] bg-slate-950/45 p-3.5">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-400">
-                        {language === "zh" ? "情感均值 (-1 ~ +1)" : "Average Score (-1 to +1)"}
-                      </span>
-                      <span
-                        className={cn(
-                          "font-mono font-semibold tabular-nums",
-                          feedbackSentiment.averageScore === null
-                            ? "text-slate-500"
-                            : feedbackSentiment.averageScore > 0
-                              ? "text-emerald-300"
-                              : feedbackSentiment.averageScore < 0
-                                ? "text-rose-300"
-                                : "text-slate-200",
-                        )}
-                      >
-                        {feedbackSentiment.averageScore !== null
-                          ? `${feedbackSentiment.averageScore >= 0 ? "+" : ""}${feedbackSentiment.averageScore}`
-                          : "—"}
-                      </span>
-                    </div>
-                    <div className="relative mt-3 h-2 rounded-full bg-gradient-to-r from-rose-500/35 via-slate-500/25 to-emerald-500/35">
-                      <span
-                        aria-hidden="true"
-                        className="absolute top-1/2 left-1/2 h-3.5 w-px -translate-x-1/2 -translate-y-1/2 bg-white/30"
-                      />
-                      {feedbackSentiment.averageScore !== null && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border border-slate-950 bg-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.85)]"
-                          style={{
-                            left: `${Math.max(0, Math.min(100, ((feedbackSentiment.averageScore + 1) / 2) * 100))}%`,
-                          }}
-                        />
-                      )}
-                    </div>
-                    <div className="mt-1.5 flex justify-between font-mono text-[9.5px] text-slate-500 tabular-nums">
-                      <span>-1.0</span>
-                      <span>0.0</span>
-                      <span>+1.0</span>
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl border border-white/[0.07] bg-slate-950/45 p-3.5">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-400">
-                        {language === "zh" ? "正负情感占比" : "Positive vs Negative"}
-                      </span>
-                      <span className="font-mono font-semibold text-white tabular-nums">
-                        {positiveRatio !== null ? `${positiveRatio}%` : "—"}
-                      </span>
-                    </div>
-                    <div className="mt-3 flex h-2 gap-0.5 overflow-hidden rounded-full bg-white/[0.06]">
-                      {polarizedTotal > 0 ? (
-                        <>
-                          <div
-                            className="h-full rounded-l-full bg-gradient-to-r from-emerald-500 to-teal-400"
-                            style={{ width: `${(feedbackSentiment.positive / polarizedTotal) * 100}%` }}
-                          />
-                          <div
-                            className="h-full rounded-r-full bg-gradient-to-r from-rose-500 to-pink-400"
-                            style={{ width: `${(feedbackSentiment.negative / polarizedTotal) * 100}%` }}
-                          />
-                        </>
-                      ) : null}
-                    </div>
-                    <div className="mt-1.5 flex justify-between font-mono text-[10px] tabular-nums">
-                      <span className="text-emerald-300">
-                        {t("Positive")} {feedbackSentiment.positive}
-                      </span>
-                      <span className="text-rose-300">
-                        {t("Negative")} {feedbackSentiment.negative}
-                      </span>
-                    </div>
-                  </div>
-                </div>
+                <KpiCard
+                  title={t("Satya's Posts")}
+                  value={formatCompactNumber(stats.authoredCount, language)}
+                  subtitle={`${formatCompactNumber(stats.authoredLikesTotal, language)} ${t("Likes")} · ${formatCompactNumber(stats.authoredRepostsTotal, language)} ${t("Reposts")}`}
+                  icon={<PenLine className="size-4" />}
+                  href="/feed/?role=authored"
+                  orbClass="border-cyan-400/35 bg-cyan-400/15 text-cyan-300 shadow-[0_0_20px_-6px_rgba(34,211,238,0.65)]"
+                  accent
+                />
+                <KpiCard
+                  title={t("Community Feedback")}
+                  value={formatCompactNumber(stats.feedbackCount, language)}
+                  subtitle={
+                    source === "all" && stats.sourceCounts.xhs > 0
+                      ? `X ${stats.replyCount} / ${stats.quoteCount} · ${t("RedNote")} ${xhsStats.noteCount + xhsStats.commentCount}`
+                      : `${stats.replyCount} ${t("Replies")} · ${stats.quoteCount} ${t("Quotes")} · ${stats.mentionCount} ${t("Mentions")}`
+                  }
+                  icon={<MessageSquare className="size-4" />}
+                  href="/feed/?role=feedback"
+                  orbClass="border-indigo-400/35 bg-indigo-400/15 text-indigo-300 shadow-[0_0_20px_-6px_rgba(99,102,241,0.55)]"
+                />
+                <KpiCard
+                  title={t("Sentiment Balance")}
+                  value={positiveRatio !== null ? `${positiveRatio}%` : "—"}
+                  subtitle={`${t("Positive")} ${feedbackSentiment.positive} / ${t("Negative")} ${feedbackSentiment.negative}${feedbackSentiment.averageScore !== null ? ` (${feedbackSentiment.averageScore >= 0 ? "+" : ""}${feedbackSentiment.averageScore})` : ""}`}
+                  icon={<TrendingUp className="size-4" />}
+                  href="/feed/?role=feedback&sentiment=positive"
+                  orbClass="border-emerald-400/35 bg-emerald-400/15 text-emerald-300 shadow-[0_0_20px_-6px_rgba(52,211,153,0.55)]"
+                />
+                <KpiCard
+                  title={t("Total Posts")}
+                  value={formatCompactNumber(stats.totalPosts, language)}
+                  subtitle={`X ${stats.sourceCounts.x} · ${t("RedNote")} ${stats.sourceCounts.xhs}`}
+                  icon={<Database className="size-4" />}
+                  href="/database/"
+                  orbClass="border-violet-400/35 bg-violet-400/15 text-violet-300 shadow-[0_0_20px_-6px_rgba(167,139,250,0.5)]"
+                />
               </>
             )}
-          </CardContent>
-        </Card>
+          </div>
 
-        <Card>
-          <CardHeader>
-            <div>
-              <h2 className="section-title">{t("Conversation Themes")}</h2>
-              <p className="section-caption">
-                {t("Multi-label Microsoft & tech topic tagging")}
-              </p>
+          {/* Microsoft Product Sentiment Breakdown & Opinion Signals */}
+          {(productBreakdown.length > 0 || opinionTagCounts.length > 0) && (
+            <div className="grid gap-5 lg:grid-cols-[1.2fr_0.95fr] lg:items-start">
+              <Card>
+                <CardHeader>
+                  <div className="flex items-start gap-3">
+                    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-indigo-400/25 bg-indigo-400/10 text-indigo-300">
+                      <Layers className="size-4" />
+                    </span>
+                    <div>
+                      <h2 className="section-title">{t("Microsoft Product Sentiment")}</h2>
+                      <p className="section-caption">
+                        {t("Cross-product public opinion across Copilot, Teams, Outlook, Windows & M365")}
+                      </p>
+                    </div>
+                  </div>
+                  <Badge tone="indigo" className="font-mono tabular-nums">
+                    {productBreakdown.length}
+                  </Badge>
+                </CardHeader>
+                <CardContent>
+                  {productBreakdown.length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-white/[0.1] bg-white/[0.02] p-6 text-sm text-slate-400">
+                      {t("No posts match the current filters.")}
+                    </p>
+                  ) : (
+                    <ul className="space-y-3.5">
+                      {productBreakdown.map((row) => {
+                        const posPct = row.total > 0 ? (row.positive / row.total) * 100 : 0;
+                        const neuPct = row.total > 0 ? (row.neutral / row.total) * 100 : 0;
+                        const negPct = row.total > 0 ? (row.negative / row.total) * 100 : 0;
+                        const uncPct = Math.max(0, 100 - posPct - neuPct - negPct);
+                        const scoreTone =
+                          row.averageScore === null
+                            ? "slate"
+                            : row.averageScore >= 0.14
+                              ? "emerald"
+                              : row.averageScore <= -0.14
+                                ? "rose"
+                                : "slate";
+                        return (
+                          <li key={row.product}>
+                            <Link
+                              href={`/feed/?product=${encodeURIComponent(row.product)}&source=${source}`}
+                              className="group block rounded-xl border border-white/[0.06] bg-white/[0.02] p-3 transition hover:border-cyan-400/35 hover:bg-white/[0.04]"
+                            >
+                              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-semibold text-white group-hover:text-cyan-200">
+                                    {tProduct(row.product)}
+                                  </span>
+                                  <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                                    {row.total} {t("posts")}
+                                    {isXhsMode && (row.noteCount > 0 || row.commentCount > 0)
+                                      ? ` (${row.noteCount}/${row.commentCount})`
+                                      : ""}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-[10.5px] tabular-nums">
+                                    <span className="text-emerald-300">+{row.positive}</span>
+                                    <span className="mx-1 text-slate-600">/</span>
+                                    <span className="text-slate-400">={row.neutral}</span>
+                                    <span className="mx-1 text-slate-600">/</span>
+                                    <span className="text-rose-300">-{row.negative}</span>
+                                  </span>
+                                  <Badge tone={scoreTone} className="px-2 py-0 font-mono text-[10px] tabular-nums">
+                                    {row.averageScore !== null
+                                      ? `${row.averageScore >= 0 ? "+" : ""}${row.averageScore.toFixed(2)}`
+                                      : "—"}
+                                  </Badge>
+                                </div>
+                              </div>
+                              <div className="flex h-2 gap-0.5 overflow-hidden rounded-full bg-slate-950/70">
+                                {posPct > 0 && (
+                                  <div
+                                    className="h-full bg-gradient-to-r from-emerald-500 to-teal-400"
+                                    style={{ width: `${posPct}%` }}
+                                  />
+                                )}
+                                {neuPct > 0 && (
+                                  <div
+                                    className="h-full bg-slate-500/75"
+                                    style={{ width: `${neuPct}%` }}
+                                  />
+                                )}
+                                {negPct > 0 && (
+                                  <div
+                                    className="h-full bg-gradient-to-r from-rose-500 to-pink-400"
+                                    style={{ width: `${negPct}%` }}
+                                  />
+                                )}
+                                {uncPct > 0 && (
+                                  <div
+                                    className="h-full bg-amber-400/75"
+                                    style={{ width: `${uncPct}%` }}
+                                  />
+                                )}
+                              </div>
+                            </Link>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <div className="flex items-start gap-3">
+                    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-rose-400/25 bg-rose-500/10 text-rose-200">
+                      <Sparkles className="size-4" />
+                    </span>
+                    <div>
+                      <h2 className="section-title">{t("Opinion Signals")}</h2>
+                      <p className="section-caption">
+                        {t("Key praise drivers and pain points extracted from posts & comments")}
+                      </p>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {opinionTagCounts.length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-white/[0.1] bg-white/[0.02] p-6 text-sm text-slate-400">
+                      {t("No opinion tags detected yet.")}
+                    </p>
+                  ) : (
+                    <>
+                      <div>
+                        <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-emerald-300">
+                          <ThumbsUp className="size-3.5" />
+                          <span>{t("Praise Drivers")}</span>
+                        </div>
+                        {praiseTags.length === 0 ? (
+                          <p className="text-xs text-slate-500">—</p>
+                        ) : (
+                          <div className="flex flex-wrap gap-2">
+                            {praiseTags.map((item) => (
+                              <Link
+                                key={item.tag}
+                                href={`/feed/?opinion=${encodeURIComponent(item.tag)}&source=${source}`}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-200 transition hover:border-emerald-400/55 hover:bg-emerald-500/20"
+                              >
+                                <span>{tOpinionTag(item.tag)}</span>
+                                <span className="rounded-full bg-emerald-400/20 px-1.5 py-0 font-mono text-[10px] tabular-nums">
+                                  {item.count}
+                                </span>
+                              </Link>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="border-t border-white/[0.06] pt-4">
+                        <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-rose-300">
+                          <ThumbsDown className="size-3.5" />
+                          <span>{t("Pain Points")}</span>
+                        </div>
+                        {painTags.length === 0 ? (
+                          <p className="text-xs text-slate-500">—</p>
+                        ) : (
+                          <div className="flex flex-wrap gap-2">
+                            {painTags.map((item) => (
+                              <Link
+                                key={item.tag}
+                                href={`/feed/?opinion=${encodeURIComponent(item.tag)}&source=${source}`}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/30 bg-rose-500/10 px-3 py-1 text-xs font-medium text-rose-200 transition hover:border-rose-400/55 hover:bg-rose-500/20"
+                              >
+                                <span>{tOpinionTag(item.tag)}</span>
+                                <span className="rounded-full bg-rose-400/20 px-1.5 py-0 font-mono text-[10px] tabular-nums">
+                                  {item.count}
+                                </span>
+                              </Link>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </CardContent>
+              </Card>
             </div>
-            <Badge tone="teal" className="font-mono tabular-nums">
-              {sortedThemes.length}
-            </Badge>
-          </CardHeader>
-          <CardContent>
-            {sortedThemes.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-white/[0.1] bg-white/[0.02] p-6 text-sm text-slate-400">
-                {t("No posts match the current filters.")}
-              </p>
-            ) : (
-              <ul className="space-y-3.5">
-                {sortedThemes.slice(0, 9).map(([theme, count], idx) => (
-                  <li key={theme}>
-                    <Link href={`/feed/?theme=${encodeURIComponent(theme)}`} className="group block">
-                      <div className="mb-1.5 flex items-center justify-between text-xs">
-                        <span className="flex items-center gap-2 font-medium text-slate-200 transition group-hover:text-cyan-300">
-                          <span className="font-mono text-[10px] text-slate-500 tabular-nums">
-                            {String(idx + 1).padStart(2, "0")}
+          )}
+
+          {/* Daily Telemetry Chart */}
+          <Card>
+            <CardHeader className="flex-wrap">
+              <div className="flex items-start gap-3">
+                <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-cyan-400/25 bg-cyan-400/10 text-cyan-300">
+                  <Activity className="size-4" />
+                </span>
+                <div>
+                  <h2 className="section-title">{t("Daily Conversation & Sentiment")}</h2>
+                  <p className="section-caption">
+                    {t("UTC daily distribution of Satya's posts and community reactions")}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-3.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-3.5 py-1.5 text-[11px] text-slate-300">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="size-2 rounded-sm bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]" />
+                  {t("Positive")}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="size-2 rounded-sm bg-slate-400" />
+                  {t("Neutral")}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="size-2 rounded-sm bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.65)]" />
+                  {t("Negative")}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="size-2 rounded-sm bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.7)]" />
+                  {t("Uncertain")}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className={cn(
+                      "size-2 rounded-full",
+                      isXhsMode
+                        ? "bg-rose-400 shadow-[0_0_8px_rgba(244,63,94,0.85)]"
+                        : "bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)]",
+                    )}
+                  />
+                  {isXhsMode ? t("Topic Notes") : t("Satya's Posts")}
+                </span>
+              </div>
+            </CardHeader>
+            <CardContent>
+              {stats.dailyVolume.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-white/[0.1] bg-white/[0.02] p-8 text-center text-sm text-slate-400">
+                  {t("No posts match the current filters.")}
+                </p>
+              ) : (
+                <DailyStackedChart buckets={stats.dailyVolume} isXhsMode={isXhsMode} />
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Sentiment & Themes Row */}
+          <div className="grid gap-5 lg:grid-cols-[1fr_1.15fr] lg:items-start">
+            <Card>
+              <CardHeader>
+                <div>
+                  <h2 className="section-title">{t("Community Sentiment")}</h2>
+                  <p className="section-caption">{t("Lexical & phrase heuristic score (-1 to +1)")}</p>
+                </div>
+                <span className="flex size-8 items-center justify-center rounded-lg border border-cyan-400/25 bg-cyan-400/10 text-cyan-300">
+                  <Sparkles className="size-4" />
+                </span>
+              </CardHeader>
+              <CardContent>
+                {totalFeedbackSentiments === 0 ? (
+                  <p className="rounded-xl border border-dashed border-white/[0.1] bg-white/[0.02] p-6 text-sm text-slate-400">
+                    {t("No posts match the current filters.")}
+                  </p>
+                ) : (
+                  <>
+                    <div className="mb-5 flex h-3.5 gap-1 overflow-hidden rounded-full bg-slate-950/70 p-0.5 ring-1 ring-white/[0.07]">
+                      {(
+                        [
+                          ["positive", "bg-gradient-to-r from-emerald-500 to-teal-400 shadow-[0_0_12px_rgba(52,211,153,0.45)]"],
+                          ["neutral", "bg-slate-400/75"],
+                          ["negative", "bg-gradient-to-r from-rose-500 to-pink-400 shadow-[0_0_12px_rgba(251,113,133,0.4)]"],
+                          ["uncertain", "bg-gradient-to-r from-amber-500 to-yellow-400 shadow-[0_0_12px_rgba(251,191,36,0.4)]"],
+                        ] as const
+                      ).map(([key, colorClass]) => {
+                        const count = feedbackSentiment[key];
+                        if (count === 0) return null;
+                        return (
+                          <div
+                            key={key}
+                            className={cn("h-full rounded-full transition-all duration-300", colorClass)}
+                            style={{ width: `${(count / totalFeedbackSentiments) * 100}%` }}
+                          />
+                        );
+                      })}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      {(
+                        [
+                          ["positive", t("Positive"), "bg-emerald-400", "hover:border-emerald-400/40 hover:bg-emerald-400/[0.06]"],
+                          ["neutral", t("Neutral"), "bg-slate-400", "hover:border-slate-400/40 hover:bg-slate-400/[0.06]"],
+                          ["negative", t("Negative"), "bg-rose-400", "hover:border-rose-400/40 hover:bg-rose-400/[0.06]"],
+                          ["uncertain", t("Uncertain"), "bg-amber-400", "hover:border-amber-400/40 hover:bg-amber-400/[0.06]"],
+                        ] as const
+                      ).map(([key, label, dot, hoverClass]) => {
+                        const count = feedbackSentiment[key];
+                        const pct = ((count / totalFeedbackSentiments) * 100).toFixed(1);
+                        return (
+                          <Link
+                            key={key}
+                            href={`/feed/?source=${source}&role=feedback&sentiment=${key}`}
+                            className={cn(
+                              "group rounded-xl border border-white/[0.08] bg-white/[0.025] p-3.5 transition-all duration-150",
+                              hoverClass,
+                            )}
+                          >
+                            <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400 group-hover:text-slate-200">
+                              <span className={cn("size-2 rounded-full", dot)} />
+                              {label}
+                            </div>
+                            <p className="mt-2.5 font-mono text-2xl font-semibold tracking-tight text-white tabular-nums">
+                              {pct}
+                              <span className="ml-0.5 text-xs font-normal text-slate-500">%</span>
+                            </p>
+                            <p className="mt-1 font-mono text-[11px] text-slate-400 tabular-nums">
+                              {count} {t("posts")}
+                            </p>
+                          </Link>
+                        );
+                      })}
+                    </div>
+
+                    {/* Score & Balance Telemetry Sub-Panel */}
+                    <div className="mt-4 grid gap-3 border-t border-white/[0.06] pt-4 sm:grid-cols-2">
+                      <div className="rounded-xl border border-white/[0.07] bg-slate-950/45 p-3.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-slate-400">
+                            {language === "zh" ? "情感均值 (-1 ~ +1)" : "Average Score (-1 to +1)"}
                           </span>
-                          <span>{tTheme(theme)}</span>
-                        </span>
-                        <span className="font-mono text-slate-400 tabular-nums transition group-hover:text-cyan-200">
-                          {count}
-                          <ArrowUpRight className="ml-1 inline size-3 text-slate-500 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-cyan-300" />
-                        </span>
+                          <span
+                            className={cn(
+                              "font-mono font-semibold tabular-nums",
+                              feedbackSentiment.averageScore === null
+                                ? "text-slate-500"
+                                : feedbackSentiment.averageScore > 0
+                                  ? "text-emerald-300"
+                                  : feedbackSentiment.averageScore < 0
+                                    ? "text-rose-300"
+                                    : "text-slate-200",
+                            )}
+                          >
+                            {feedbackSentiment.averageScore !== null
+                              ? `${feedbackSentiment.averageScore >= 0 ? "+" : ""}${feedbackSentiment.averageScore}`
+                              : "—"}
+                          </span>
+                        </div>
+                        <div className="relative mt-3 h-2 rounded-full bg-gradient-to-r from-rose-500/35 via-slate-500/25 to-emerald-500/35">
+                          <span
+                            aria-hidden="true"
+                            className="absolute top-1/2 left-1/2 h-3.5 w-px -translate-x-1/2 -translate-y-1/2 bg-white/30"
+                          />
+                          {feedbackSentiment.averageScore !== null && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border border-slate-950 bg-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.85)]"
+                              style={{
+                                left: `${Math.max(0, Math.min(100, ((feedbackSentiment.averageScore + 1) / 2) * 100))}%`,
+                              }}
+                            />
+                          )}
+                        </div>
+                        <div className="mt-1.5 flex justify-between font-mono text-[9.5px] text-slate-500 tabular-nums">
+                          <span>-1.0</span>
+                          <span>0.0</span>
+                          <span>+1.0</span>
+                        </div>
                       </div>
-                      <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]">
-                        <div
-                          className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-blue-500 to-indigo-500 transition-all duration-300 group-hover:brightness-125 group-hover:shadow-[0_0_12px_rgba(34,211,238,0.55)]"
-                          style={{ width: `${(count / maxThemeCount) * 100}%` }}
-                        />
+
+                      <div className="rounded-xl border border-white/[0.07] bg-slate-950/45 p-3.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-slate-400">
+                            {language === "zh" ? "正负情感占比" : "Positive vs Negative"}
+                          </span>
+                          <span className="font-mono font-semibold text-white tabular-nums">
+                            {positiveRatio !== null ? `${positiveRatio}%` : "—"}
+                          </span>
+                        </div>
+                        <div className="mt-3 flex h-2 gap-0.5 overflow-hidden rounded-full bg-white/[0.06]">
+                          {polarizedTotal > 0 ? (
+                            <>
+                              <div
+                                className="h-full rounded-l-full bg-gradient-to-r from-emerald-500 to-teal-400"
+                                style={{ width: `${(feedbackSentiment.positive / polarizedTotal) * 100}%` }}
+                              />
+                              <div
+                                className="h-full rounded-r-full bg-gradient-to-r from-rose-500 to-pink-400"
+                                style={{ width: `${(feedbackSentiment.negative / polarizedTotal) * 100}%` }}
+                              />
+                            </>
+                          ) : null}
+                        </div>
+                        <div className="mt-1.5 flex justify-between font-mono text-[10px] tabular-nums">
+                          <span className="text-emerald-300">
+                            {t("Positive")} {feedbackSentiment.positive}
+                          </span>
+                          <span className="text-rose-300">
+                            {t("Negative")} {feedbackSentiment.negative}
+                          </span>
+                        </div>
                       </div>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </CardContent>
-        </Card>
-      </div>
+                    </div>
+                  </>
+                )}
+              </CardContent>
+            </Card>
 
-      {/* Top Authored Posts & Top Community Feedback */}
-      <div className="grid gap-5 xl:grid-cols-2">
-        <Card className="overflow-hidden">
-          <CardHeader>
-            <div className="flex items-start gap-3">
-              <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-cyan-400/25 bg-cyan-400/10 text-cyan-300">
-                <Flame className="size-4" />
-              </span>
-              <div>
-                <h2 className="section-title">{t("Top Engaged Satya Posts")}</h2>
-                <p className="section-caption">
-                  {t("Most liked & reposted posts by @satyanadella")}
-                </p>
-              </div>
-            </div>
-            <Link
-              href="/feed/?role=authored&sort=engagement"
-              className="shrink-0 font-mono text-xs font-medium text-cyan-300 transition hover:text-cyan-200"
-            >
-              {t("Authored")} →
-            </Link>
-          </CardHeader>
-          <div className="divide-y divide-white/[0.06]">
-            {stats.topAuthoredPosts.length === 0 ? (
-              <p className="p-6 text-sm text-slate-400">
-                {t("No posts match the current filters.")}
-              </p>
-            ) : (
-              stats.topAuthoredPosts.map((post) => <PostCard key={post.id} post={post} />)
-            )}
+            <Card>
+              <CardHeader>
+                <div>
+                  <h2 className="section-title">{t("Conversation Themes")}</h2>
+                  <p className="section-caption">
+                    {t("Multi-label Microsoft & tech topic tagging")}
+                  </p>
+                </div>
+                <Badge tone="teal" className="font-mono tabular-nums">
+                  {sortedThemes.length}
+                </Badge>
+              </CardHeader>
+              <CardContent>
+                {sortedThemes.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-white/[0.1] bg-white/[0.02] p-6 text-sm text-slate-400">
+                    {t("No posts match the current filters.")}
+                  </p>
+                ) : (
+                  <ul className="space-y-3.5">
+                    {sortedThemes.slice(0, 9).map(([theme, count], idx) => (
+                      <li key={theme}>
+                        <Link
+                          href={`/feed/?source=${source}&theme=${encodeURIComponent(theme)}`}
+                          className="group block"
+                        >
+                          <div className="mb-1.5 flex items-center justify-between text-xs">
+                            <span className="flex items-center gap-2 font-medium text-slate-200 transition group-hover:text-cyan-300">
+                              <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                                {String(idx + 1).padStart(2, "0")}
+                              </span>
+                              <span>{tTheme(theme)}</span>
+                            </span>
+                            <span className="font-mono text-slate-400 tabular-nums transition group-hover:text-cyan-200">
+                              {count}
+                              <ArrowUpRight className="ml-1 inline size-3 text-slate-500 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-cyan-300" />
+                            </span>
+                          </div>
+                          <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-blue-500 to-indigo-500 transition-all duration-300 group-hover:brightness-125 group-hover:shadow-[0_0_12px_rgba(34,211,238,0.55)]"
+                              style={{ width: `${(count / maxThemeCount) * 100}%` }}
+                            />
+                          </div>
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </CardContent>
+            </Card>
           </div>
-        </Card>
 
-        <Card className="overflow-hidden">
-          <CardHeader>
-            <div className="flex items-start gap-3">
-              <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-indigo-400/25 bg-indigo-400/10 text-indigo-300">
-                <MessageSquare className="size-4" />
-              </span>
-              <div>
-                <h2 className="section-title">{t("Notable Community Reactions")}</h2>
-                <p className="section-caption">
-                  {t("Most engaged mentions, replies, and quotes")}
-                </p>
-              </div>
-            </div>
-            <Link
-              href="/feed/?role=feedback&sort=engagement"
-              className="shrink-0 font-mono text-xs font-medium text-cyan-300 transition hover:text-cyan-200"
-            >
-              {t("All Feedback")} →
-            </Link>
-          </CardHeader>
-          <div className="divide-y divide-white/[0.06]">
-            {stats.topFeedbackPosts.length === 0 ? (
-              <p className="p-6 text-sm text-slate-400">
-                {t("No posts match the current filters.")}
-              </p>
+          {/* Top Content & Top Community Feedback */}
+          <div className="grid gap-5 xl:grid-cols-2">
+            {isXhsMode ? (
+              <Card className="overflow-hidden">
+                <CardHeader>
+                  <div className="flex items-start gap-3">
+                    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-rose-400/25 bg-rose-500/10 text-rose-200">
+                      <BookOpen className="size-4" />
+                    </span>
+                    <div>
+                      <h2 className="section-title">{t("Top Microsoft Topic Notes")}</h2>
+                      <p className="section-caption">
+                        {t("Most liked & bookmarked Xiaohongshu notes")}
+                      </p>
+                    </div>
+                  </div>
+                  <Link
+                    href="/feed/?source=xhs&role=xhs_note&sort=engagement"
+                    className="shrink-0 font-mono text-xs font-medium text-rose-300 transition hover:text-rose-200"
+                  >
+                    {t("Note")} →
+                  </Link>
+                </CardHeader>
+                <div className="divide-y divide-white/[0.06]">
+                  {stats.topXhsNotes.length === 0 ? (
+                    <p className="p-6 text-sm text-slate-400">
+                      {t("No posts match the current filters.")}
+                    </p>
+                  ) : (
+                    stats.topXhsNotes.map((post) => <PostCard key={post.id} post={post} />)
+                  )}
+                </div>
+              </Card>
             ) : (
-              stats.topFeedbackPosts.map((post) => <PostCard key={post.id} post={post} />)
+              <Card className="overflow-hidden">
+                <CardHeader>
+                  <div className="flex items-start gap-3">
+                    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-cyan-400/25 bg-cyan-400/10 text-cyan-300">
+                      <Flame className="size-4" />
+                    </span>
+                    <div>
+                      <h2 className="section-title">{t("Top Engaged Satya Posts")}</h2>
+                      <p className="section-caption">
+                        {t("Most liked & reposted posts by @satyanadella")}
+                      </p>
+                    </div>
+                  </div>
+                  <Link
+                    href="/feed/?role=authored&sort=engagement"
+                    className="shrink-0 font-mono text-xs font-medium text-cyan-300 transition hover:text-cyan-200"
+                  >
+                    {t("Authored")} →
+                  </Link>
+                </CardHeader>
+                <div className="divide-y divide-white/[0.06]">
+                  {stats.topAuthoredPosts.length === 0 ? (
+                    <p className="p-6 text-sm text-slate-400">
+                      {t("No posts match the current filters.")}
+                    </p>
+                  ) : (
+                    stats.topAuthoredPosts.map((post) => <PostCard key={post.id} post={post} />)
+                  )}
+                </div>
+              </Card>
             )}
+
+            <Card className="overflow-hidden">
+              <CardHeader>
+                <div className="flex items-start gap-3">
+                  <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-indigo-400/25 bg-indigo-400/10 text-indigo-300">
+                    <MessageSquare className="size-4" />
+                  </span>
+                  <div>
+                    <h2 className="section-title">
+                      {isXhsMode ? t("Notable Comment Feedback") : t("Notable Community Reactions")}
+                    </h2>
+                    <p className="section-caption">
+                      {isXhsMode
+                        ? t("Top engaged comments under Microsoft notes")
+                        : t("Most engaged mentions, replies, and quotes")}
+                    </p>
+                  </div>
+                </div>
+                <Link
+                  href={isXhsMode ? "/feed/?source=xhs&role=xhs_comment&sort=engagement" : "/feed/?role=feedback&sort=engagement"}
+                  className="shrink-0 font-mono text-xs font-medium text-cyan-300 transition hover:text-cyan-200"
+                >
+                  {isXhsMode ? t("Comment") : t("All Feedback")} →
+                </Link>
+              </CardHeader>
+              <div className="divide-y divide-white/[0.06]">
+                {stats.topFeedbackPosts.length === 0 ? (
+                  <p className="p-6 text-sm text-slate-400">
+                    {t("No posts match the current filters.")}
+                  </p>
+                ) : (
+                  stats.topFeedbackPosts.map((post) => <PostCard key={post.id} post={post} />)
+                )}
+              </div>
+            </Card>
           </div>
-        </Card>
-      </div>
+        </>
+      )}
     </div>
   );
 }
@@ -504,6 +846,7 @@ function KpiCard({
   href,
   orbClass,
   accent = false,
+  accentTone = "cyan",
 }: {
   title: string;
   value: string;
@@ -512,18 +855,23 @@ function KpiCard({
   href: string;
   orbClass: string;
   accent?: boolean;
+  accentTone?: "cyan" | "rose";
 }) {
   return (
     <Card
       className={cn(
         "group relative overflow-hidden transition-all duration-200 hover:-translate-y-0.5 hover:border-white/[0.16]",
-        accent && "border-cyan-400/28 bg-[#0c1526]/85",
+        accent && accentTone === "cyan" && "border-cyan-400/28 bg-[#0c1526]/85",
+        accent && accentTone === "rose" && "border-rose-400/30 bg-[#1a0d16]/85",
       )}
     >
       {accent && (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -top-12 -right-12 size-36 rounded-full bg-cyan-400/15 blur-2xl"
+          className={cn(
+            "pointer-events-none absolute -top-12 -right-12 size-36 rounded-full blur-2xl",
+            accentTone === "rose" ? "bg-rose-500/18" : "bg-cyan-400/15",
+          )}
         />
       )}
       <CardContent className="relative py-5">
@@ -556,15 +904,20 @@ function KpiCard({
   );
 }
 
-function DailyStackedChart({ buckets }: { buckets: readonly DailyBucket[] }) {
+function DailyStackedChart({
+  buckets,
+  isXhsMode,
+}: {
+  buckets: readonly DailyBucket[];
+  isXhsMode: boolean;
+}) {
   const { t, language } = useLanguage();
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
 
-  // Show up to the most recent 28 active days so bars stay legible even on 60-day timelines.
   const visible = buckets.slice(-28);
   const maxDayTotal = Math.max(
     1,
-    ...visible.map((b) => b.feedbackCount + b.authoredCount),
+    ...visible.map((b) => b.feedbackCount + (isXhsMode ? b.xhsNoteCount : b.authoredCount)),
   );
   const chartHeight = 186;
   const baselineY = 216;
@@ -604,9 +957,9 @@ function DailyStackedChart({ buckets }: { buckets: readonly DailyBucket[] }) {
               <stop offset="100%" stopColor="#d97706" stopOpacity="0.65" />
             </linearGradient>
             <radialGradient id="sp-satya-orb" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="#a5f3fc" />
-              <stop offset="55%" stopColor="#22d3ee" />
-              <stop offset="100%" stopColor="#22d3ee" stopOpacity="0" />
+              <stop offset="0%" stopColor={isXhsMode ? "#fda4af" : "#a5f3fc"} />
+              <stop offset="55%" stopColor={isXhsMode ? "#fb7185" : "#22d3ee"} />
+              <stop offset="100%" stopColor={isXhsMode ? "#fb7185" : "#22d3ee"} stopOpacity="0" />
             </radialGradient>
           </defs>
 
@@ -653,6 +1006,7 @@ function DailyStackedChart({ buckets }: { buckets: readonly DailyBucket[] }) {
             const neuY = posY - neuH;
             const negY = neuY - negH;
             const uncY = negY - uncH;
+            const markerCount = isXhsMode ? b.xhsNoteCount : b.authoredCount;
             const isHovered = hoveredIndex === i;
             const showLabel =
               i === 0 ||
@@ -668,9 +1022,8 @@ function DailyStackedChart({ buckets }: { buckets: readonly DailyBucket[] }) {
                 onFocus={() => setHoveredIndex(i)}
                 onBlur={() => setHoveredIndex(null)}
               >
-                <title>{`${b.utcDay}: Satya=${b.authoredCount}, Feedback=${b.feedbackCount} (+${b.positiveCount} / =${b.neutralCount} / -${b.negativeCount})`}</title>
+                <title>{`${b.utcDay}: ${isXhsMode ? "Notes" : "Satya"}=${markerCount}, Feedback=${b.feedbackCount} (+${b.positiveCount} / =${b.neutralCount} / -${b.negativeCount})`}</title>
 
-                {/* Invisible hit target & hover highlight column */}
                 <rect
                   x={cx - step / 2}
                   y={14}
@@ -723,20 +1076,20 @@ function DailyStackedChart({ buckets }: { buckets: readonly DailyBucket[] }) {
                   />
                 )}
 
-                {b.authoredCount > 0 && (
+                {markerCount > 0 && (
                   <g>
                     <circle
                       cx={cx}
                       cy={Math.max(18, uncY - 10)}
-                      r={Math.min(13, 8 + b.authoredCount)}
+                      r={Math.min(13, 8 + markerCount)}
                       fill="url(#sp-satya-orb)"
                       opacity={isHovered ? 0.95 : 0.55}
                     />
                     <circle
                       cx={cx}
                       cy={Math.max(18, uncY - 10)}
-                      r={Math.min(6.5, 3.2 + b.authoredCount * 0.7)}
-                      fill="#22d3ee"
+                      r={Math.min(6.5, 3.2 + markerCount * 0.7)}
+                      fill={isXhsMode ? "#fb7185" : "#22d3ee"}
                       stroke="#060911"
                       strokeWidth="1.5"
                     />
@@ -774,11 +1127,16 @@ function DailyStackedChart({ buckets }: { buckets: readonly DailyBucket[] }) {
             <div className="mt-2 space-y-1.5 text-xs">
               <div className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-1.5 text-slate-300">
-                  <span className="size-2 rounded-full bg-cyan-400" />
-                  {t("Satya's Posts")}
+                  <span
+                    className={cn(
+                      "size-2 rounded-full",
+                      isXhsMode ? "bg-rose-400" : "bg-cyan-400",
+                    )}
+                  />
+                  {isXhsMode ? t("Topic Notes") : t("Satya's Posts")}
                 </span>
                 <span className="font-mono font-semibold text-white tabular-nums">
-                  {hovered.authoredCount}
+                  {isXhsMode ? hovered.xhsNoteCount : hovered.authoredCount}
                 </span>
               </div>
               <div className="flex items-center justify-between">

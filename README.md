@@ -113,3 +113,32 @@ npm run typecheck   # Next.js route types + TypeScript strict check
 npm test            # Fast native Node unit & WASM parity tests (<1s)
 npm run build       # Static export build into ./out
 ```
+
+## Xiaohongshu (小红书) Source Setup (`public/data/xhs.sqlite`)
+
+Because Satya Nadella does not have a Xiaohongshu account, the Xiaohongshu source searches notes and comments around Microsoft ecosystem keywords (`Microsoft`, `Copilot`, `Teams`, `Outlook`) and analyzes product-level public sentiment.
+
+Data is stored in a **separate local SQLite database (`public/data/xhs.sqlite`)** alongside `public/data/satya.sqlite` (X), and the browser merges both in memory via WebAssembly (`sql.js`).
+
+### Live Sync via [`xpzouying/xiaohongshu-mcp`](https://github.com/xpzouying/xiaohongshu-mcp)
+
+1. Start the local Xiaohongshu bridge (`npm run xhs:mcp` — built-in Node + Playwright server with zero `leakless.exe` dependency, recommended on Windows — or run upstream `xpzouying/xiaohongshu-mcp` in Docker/Linux on port `18060`) and complete QR login using your own account.
+2. Optionally set `XHS_MCP_URL` (and optional `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL` for deep summaries) in `.env.local`.
+3. Verify connectivity and run the sync:
+
+```bash
+# Start built-in Windows-friendly Playwright REST bridge (keep running in another terminal)
+npm run xhs:mcp
+
+# Probe xiaohongshu-mcp connectivity & login status
+npm run sync:xhs -- --check
+
+# Save login QR code PNG (if not logged in yet)
+node scripts/sync-xhs.ts --qrcode ./xhs-login-qr.png
+
+# Sync last 30 days of Microsoft, Copilot, Teams, Outlook notes & comments into public/data/xhs.sqlite
+npm run sync:xhs
+
+# Customize window, keywords, limits, or polite delay jitter:
+node scripts/sync-xhs.ts --days 30 --keywords "Microsoft,Copilot,Teams,Outlook" --notes-per-keyword 8 --max-details 20 --delay-ms 1500 --jitter-ms 600
+```

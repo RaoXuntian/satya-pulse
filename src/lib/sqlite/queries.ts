@@ -1,7 +1,15 @@
-import type { AnalysisValidity, Sentiment, ThemeKey } from "../analyze/analyzer.ts";
+import {
+  OPINION_TAG_DEFINITIONS,
+  type AnalysisValidity,
+  type OpinionTagKey,
+  type ProductKey,
+  type Sentiment,
+  type ThemeKey,
+} from "../analyze/analyzer.ts";
 import {
   DEFAULT_TARGET_USER_ID,
   TARGET_USERNAME,
+  type DataSource,
   type PostItem,
   type SqlExecutor,
   type SqlScalar,
@@ -10,13 +18,25 @@ import {
   type UserProfile,
 } from "./schema.ts";
 
-export type PostRoleFilter = "all" | "authored" | "feedback" | "mention" | "reply" | "quote";
+export type SourceFilter = "all" | "x" | "xhs";
+export type PostRoleFilter =
+  | "all"
+  | "authored"
+  | "xhs_note"
+  | "xhs_comment"
+  | "feedback"
+  | "mention"
+  | "reply"
+  | "quote";
 export type PostSortOrder = "newest" | "engagement";
 
 export interface DashboardFilters {
+  readonly source?: SourceFilter;
   readonly role?: PostRoleFilter;
   readonly sentiment?: Sentiment | "";
   readonly theme?: ThemeKey | "";
+  readonly product?: ProductKey | "";
+  readonly opinionTag?: OpinionTagKey | "";
   readonly from?: string;
   readonly through?: string;
   readonly search?: string;
@@ -26,15 +46,39 @@ export interface DashboardFilters {
 export interface DailyBucket {
   readonly utcDay: string;
   readonly authoredCount: number;
+  readonly xhsNoteCount: number;
   readonly feedbackCount: number;
   readonly positiveCount: number;
   readonly neutralCount: number;
   readonly negativeCount: number;
 }
 
+export interface ProductSentimentRow {
+  readonly product: ProductKey;
+  readonly total: number;
+  readonly noteCount: number;
+  readonly commentCount: number;
+  readonly positive: number;
+  readonly neutral: number;
+  readonly negative: number;
+  readonly uncertain: number;
+  readonly averageScore: number | null;
+}
+
+export interface OpinionTagCountRow {
+  readonly tag: OpinionTagKey;
+  readonly polarity: "positive" | "negative";
+  readonly count: number;
+}
+
 export interface OverviewStats {
   readonly target: UserProfile;
   readonly lastUpdatedAt: string | null;
+  readonly sourceCounts: {
+    readonly all: number;
+    readonly x: number;
+    readonly xhs: number;
+  };
   readonly totalPosts: number;
   readonly authoredCount: number;
   readonly feedbackCount: number;
@@ -43,6 +87,14 @@ export interface OverviewStats {
   readonly quoteCount: number;
   readonly authoredLikesTotal: number;
   readonly authoredRepostsTotal: number;
+  readonly xhsStats: {
+    readonly noteCount: number;
+    readonly commentCount: number;
+    readonly likesTotal: number;
+    readonly bookmarksTotal: number;
+    readonly noteAvgScore: number | null;
+    readonly commentAvgScore: number | null;
+  };
   readonly feedbackSentiment: {
     readonly positive: number;
     readonly neutral: number;
@@ -57,8 +109,11 @@ export interface OverviewStats {
     readonly uncertain: number;
   };
   readonly themeCounts: Readonly<Record<string, number>>;
+  readonly productBreakdown: readonly ProductSentimentRow[];
+  readonly opinionTagCounts: readonly OpinionTagCountRow[];
   readonly dailyVolume: readonly DailyBucket[];
   readonly topAuthoredPosts: readonly PostItem[];
+  readonly topXhsNotes: readonly PostItem[];
   readonly topFeedbackPosts: readonly PostItem[];
 }
 
@@ -84,6 +139,9 @@ export interface DatabaseSummary {
   readonly lastUpdatedAt: string | null;
   readonly counts: {
     readonly totalPosts: number;
+    readonly xPosts: number;
+    readonly xhsNotes: number;
+    readonly xhsComments: number;
     readonly authoredPosts: number;
     readonly feedbackPosts: number;
     readonly mentionPosts: number;
@@ -99,16 +157,20 @@ export interface DatabaseSummary {
 
 type RawPostRow = {
   id: string;
+  source: string | null;
   author_id: string | null;
   author_username: string | null;
   author_name: string | null;
   author_avatar_url: string | null;
   author_verified_type: string | null;
+  title: string | null;
   text: string | null;
   lang: string | null;
   created_at: string | null;
   created_day: string | null;
   conversation_id: string | null;
+  source_url: string | null;
+  search_keyword: string | null;
   availability: string;
   is_target_authored: number;
   is_mention: number;
@@ -130,21 +192,28 @@ type RawPostRow = {
   sentiment_score: number | null;
   analysis_validity: string;
   themes_json: string;
+  product_tags_json: string | null;
+  opinion_tags_json: string | null;
+  opinion_summary: string | null;
   analyzer_version: string;
 };
 
 const POST_SELECT_COLUMNS = `
   p.id,
+  p.source,
   p.author_id,
   u.username AS author_username,
   u.name AS author_name,
   u.avatar_url AS author_avatar_url,
   u.verified_type AS author_verified_type,
+  p.title,
   p.text,
   p.lang,
   p.created_at,
   p.created_day,
   p.conversation_id,
+  p.source_url,
+  p.search_keyword,
   p.availability,
   p.is_target_authored,
   p.is_mention,
@@ -166,32 +235,47 @@ const POST_SELECT_COLUMNS = `
   p.sentiment_score,
   p.analysis_validity,
   p.themes_json,
+  p.product_tags_json,
+  p.opinion_tags_json,
+  p.opinion_summary,
   p.analyzer_version
 `;
 
-function parseThemes(raw: string | null): readonly ThemeKey[] {
+const ENGAGEMENT_ORDER_SQL =
+  "(COALESCE(p.like_count, 0) + COALESCE(p.repost_count, 0) * 2 + COALESCE(p.bookmark_count, 0) + COALESCE(p.reply_count, 0)) DESC, p.id_num DESC";
+
+const OPINION_POLARITY_MAP = new Map<string, "positive" | "negative">(
+  OPINION_TAG_DEFINITIONS.map((def) => [def.key, def.polarity]),
+);
+
+function parseStringArray<T extends string>(raw: string | null): readonly T[] {
   if (!raw) return [];
   try {
     const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed.filter((item) => typeof item === "string") as ThemeKey[]) : [];
+    return Array.isArray(parsed) ? (parsed.filter((item) => typeof item === "string") as T[]) : [];
   } catch {
     return [];
   }
 }
 
 function mapPostRow(row: RawPostRow): PostItem {
+  const source: DataSource = row.source === "xhs" ? "xhs" : "x";
   return {
     id: String(row.id),
+    source,
     authorId: row.author_id,
     authorUsername: row.author_username,
     authorName: row.author_name,
     authorAvatarUrl: row.author_avatar_url,
     authorVerifiedType: row.author_verified_type,
+    title: row.title,
     text: row.text,
     lang: row.lang,
     createdAt: row.created_at,
     createdDay: row.created_day,
     conversationId: row.conversation_id,
+    sourceUrl: row.source_url,
+    searchKeyword: row.search_keyword,
     availability: row.availability,
     isTargetAuthored: Boolean(row.is_target_authored),
     isMention: Boolean(row.is_mention),
@@ -214,22 +298,41 @@ function mapPostRow(row: RawPostRow): PostItem {
     sentiment: row.sentiment as Sentiment,
     sentimentScore: row.sentiment_score,
     analysisValidity: row.analysis_validity as AnalysisValidity,
-    themes: parseThemes(row.themes_json),
+    themes: parseStringArray<ThemeKey>(row.themes_json),
+    products: parseStringArray<ProductKey>(row.product_tags_json),
+    opinionTags: parseStringArray<OpinionTagKey>(row.opinion_tags_json),
+    opinionSummary: row.opinion_summary,
     analyzerVersion: row.analyzer_version,
   };
 }
 
-function buildWhereClause(filters: DashboardFilters, includeRole = true): {
+function buildWhereClause(
+  filters: DashboardFilters,
+  options: { includeRole?: boolean; includeSource?: boolean } = {},
+): {
   readonly whereSql: string;
   readonly params: SqlScalar[];
 } {
+  const includeRole = options.includeRole ?? true;
+  const includeSource = options.includeSource ?? true;
   const conditions: string[] = ["(p.is_repost = 0 OR p.is_target_authored = 1)"];
   const params: SqlScalar[] = [];
+
+  if (includeSource && filters.source && filters.source !== "all") {
+    conditions.push("p.source = ?");
+    params.push(filters.source);
+  }
 
   if (includeRole && filters.role && filters.role !== "all") {
     switch (filters.role) {
       case "authored":
         conditions.push("p.is_target_authored = 1");
+        break;
+      case "xhs_note":
+        conditions.push("p.source = 'xhs' AND p.is_reply = 0");
+        break;
+      case "xhs_comment":
+        conditions.push("p.source = 'xhs' AND p.is_reply = 1");
         break;
       case "feedback":
         conditions.push("p.is_target_authored = 0");
@@ -256,6 +359,16 @@ function buildWhereClause(filters: DashboardFilters, includeRole = true): {
     params.push(`%"${filters.theme}"%`);
   }
 
+  if (filters.product) {
+    conditions.push("p.product_tags_json LIKE ?");
+    params.push(`%"${filters.product}"%`);
+  }
+
+  if (filters.opinionTag) {
+    conditions.push("p.opinion_tags_json LIKE ?");
+    params.push(`%"${filters.opinionTag}"%`);
+  }
+
   if (filters.from && /^\d{4}-\d{2}-\d{2}$/.test(filters.from)) {
     conditions.push("p.created_day >= ?");
     params.push(filters.from);
@@ -270,9 +383,9 @@ function buildWhereClause(filters: DashboardFilters, includeRole = true): {
   if (trimmedSearch) {
     const pattern = `%${trimmedSearch.toLowerCase()}%`;
     conditions.push(
-      "(LOWER(COALESCE(p.text, '')) LIKE ? OR LOWER(COALESCE(u.username, '')) LIKE ? OR LOWER(COALESCE(u.name, '')) LIKE ?)",
+      `(LOWER(COALESCE(p.text, '')) LIKE ? OR LOWER(COALESCE(p.title, '')) LIKE ? OR LOWER(COALESCE(p.opinion_summary, '')) LIKE ? OR LOWER(COALESCE(u.username, '')) LIKE ? OR LOWER(COALESCE(u.name, '')) LIKE ?)`,
     );
-    params.push(pattern, pattern, pattern);
+    params.push(pattern, pattern, pattern, pattern, pattern);
   }
 
   return {
@@ -290,6 +403,7 @@ export function getTargetProfile(db: SqlExecutor): UserProfile {
   const targetId = getMetaValue(db, "target_user_id") ?? DEFAULT_TARGET_USER_ID;
   const row = db.queryOne<{
     id: string;
+    source: string | null;
     username: string | null;
     name: string | null;
     avatar_url: string | null;
@@ -298,7 +412,7 @@ export function getTargetProfile(db: SqlExecutor): UserProfile {
     following_count: number | null;
     tweet_count: number | null;
   }>(
-    `SELECT id, username, name, avatar_url, verified_type, followers_count, following_count, tweet_count
+    `SELECT id, source, username, name, avatar_url, verified_type, followers_count, following_count, tweet_count
      FROM users
      WHERE id = ? OR LOWER(username) = ?
      ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END
@@ -309,6 +423,7 @@ export function getTargetProfile(db: SqlExecutor): UserProfile {
   if (!row) {
     return {
       id: targetId,
+      source: "x",
       username: TARGET_USERNAME,
       name: "Satya Nadella",
       avatarUrl: null,
@@ -321,6 +436,7 @@ export function getTargetProfile(db: SqlExecutor): UserProfile {
 
   return {
     id: row.id,
+    source: row.source === "xhs" ? "xhs" : "x",
     username: row.username ?? TARGET_USERNAME,
     name: row.name ?? "Satya Nadella",
     avatarUrl: row.avatar_url,
@@ -331,10 +447,33 @@ export function getTargetProfile(db: SqlExecutor): UserProfile {
   };
 }
 
+export function getSourceCounts(
+  db: SqlExecutor,
+  filters: Pick<DashboardFilters, "from" | "through" | "search"> = {},
+): { readonly all: number; readonly x: number; readonly xhs: number } {
+  const { whereSql, params } = buildWhereClause(filters, { includeRole: false, includeSource: false });
+  const row = db.queryOne<{ all_cnt: number; x_cnt: number; xhs_cnt: number }>(
+    `SELECT
+       COUNT(*) AS all_cnt,
+       SUM(CASE WHEN p.source = 'x' THEN 1 ELSE 0 END) AS x_cnt,
+       SUM(CASE WHEN p.source = 'xhs' THEN 1 ELSE 0 END) AS xhs_cnt
+     FROM posts p
+     LEFT JOIN users u ON u.id = p.author_id
+     ${whereSql}`,
+    params,
+  );
+  return {
+    all: Number(row?.all_cnt ?? 0),
+    x: Number(row?.x_cnt ?? 0),
+    xhs: Number(row?.xhs_cnt ?? 0),
+  };
+}
+
 export function getOverviewStats(db: SqlExecutor, filters: DashboardFilters = {}): OverviewStats {
   const target = getTargetProfile(db);
   const lastUpdatedAt = getMetaValue(db, "last_updated_at");
-  const { whereSql, params } = buildWhereClause(filters, true);
+  const sourceCounts = getSourceCounts(db, filters);
+  const { whereSql, params } = buildWhereClause(filters, { includeRole: true, includeSource: true });
 
   const summary = db.queryOne<{
     total_posts: number;
@@ -345,6 +484,12 @@ export function getOverviewStats(db: SqlExecutor, filters: DashboardFilters = {}
     quote_count: number;
     authored_likes: number;
     authored_reposts: number;
+    xhs_notes: number;
+    xhs_comments: number;
+    xhs_likes: number;
+    xhs_bookmarks: number;
+    xhs_note_avg_score: number | null;
+    xhs_comment_avg_score: number | null;
     fb_pos: number;
     fb_neu: number;
     fb_neg: number;
@@ -364,6 +509,12 @@ export function getOverviewStats(db: SqlExecutor, filters: DashboardFilters = {}
        SUM(CASE WHEN p.is_target_authored = 0 AND p.is_quote = 1 THEN 1 ELSE 0 END) AS quote_count,
        SUM(CASE WHEN p.is_target_authored = 1 THEN COALESCE(p.like_count, 0) ELSE 0 END) AS authored_likes,
        SUM(CASE WHEN p.is_target_authored = 1 THEN COALESCE(p.repost_count, 0) ELSE 0 END) AS authored_reposts,
+       SUM(CASE WHEN p.source = 'xhs' AND p.is_reply = 0 THEN 1 ELSE 0 END) AS xhs_notes,
+       SUM(CASE WHEN p.source = 'xhs' AND p.is_reply = 1 THEN 1 ELSE 0 END) AS xhs_comments,
+       SUM(CASE WHEN p.source = 'xhs' AND p.is_reply = 0 THEN COALESCE(p.like_count, 0) ELSE 0 END) AS xhs_likes,
+       SUM(CASE WHEN p.source = 'xhs' AND p.is_reply = 0 THEN COALESCE(p.bookmark_count, 0) ELSE 0 END) AS xhs_bookmarks,
+       AVG(CASE WHEN p.source = 'xhs' AND p.is_reply = 0 AND p.analysis_validity = 'ok' THEN p.sentiment_score ELSE NULL END) AS xhs_note_avg_score,
+       AVG(CASE WHEN p.source = 'xhs' AND p.is_reply = 1 AND p.analysis_validity = 'ok' THEN p.sentiment_score ELSE NULL END) AS xhs_comment_avg_score,
        SUM(CASE WHEN p.is_target_authored = 0 AND p.sentiment = 'positive' THEN 1 ELSE 0 END) AS fb_pos,
        SUM(CASE WHEN p.is_target_authored = 0 AND p.sentiment = 'neutral' THEN 1 ELSE 0 END) AS fb_neu,
        SUM(CASE WHEN p.is_target_authored = 0 AND p.sentiment = 'negative' THEN 1 ELSE 0 END) AS fb_neg,
@@ -382,6 +533,7 @@ export function getOverviewStats(db: SqlExecutor, filters: DashboardFilters = {}
   const dailyRows = db.queryAll<{
     utc_day: string;
     authored_count: number;
+    xhs_note_count: number;
     feedback_count: number;
     positive_count: number;
     neutral_count: number;
@@ -390,6 +542,7 @@ export function getOverviewStats(db: SqlExecutor, filters: DashboardFilters = {}
     `SELECT
        p.created_day AS utc_day,
        SUM(CASE WHEN p.is_target_authored = 1 THEN 1 ELSE 0 END) AS authored_count,
+       SUM(CASE WHEN p.source = 'xhs' AND p.is_reply = 0 THEN 1 ELSE 0 END) AS xhs_note_count,
        SUM(CASE WHEN p.is_target_authored = 0 THEN 1 ELSE 0 END) AS feedback_count,
        SUM(CASE WHEN p.is_target_authored = 0 AND p.sentiment = 'positive' THEN 1 ELSE 0 END) AS positive_count,
        SUM(CASE WHEN p.is_target_authored = 0 AND p.sentiment = 'neutral' THEN 1 ELSE 0 END) AS neutral_count,
@@ -402,8 +555,25 @@ export function getOverviewStats(db: SqlExecutor, filters: DashboardFilters = {}
     params,
   );
 
-  const themeRows = db.queryAll<{ themes_json: string }>(
-    `SELECT p.themes_json
+  const tagRows = db.queryAll<{
+    source: string | null;
+    is_reply: number;
+    sentiment: string;
+    sentiment_score: number | null;
+    analysis_validity: string;
+    themes_json: string;
+    product_tags_json: string | null;
+    opinion_tags_json: string | null;
+  }>(
+    `SELECT
+       p.source,
+       p.is_reply,
+       p.sentiment,
+       p.sentiment_score,
+       p.analysis_validity,
+       p.themes_json,
+       p.product_tags_json,
+       p.opinion_tags_json
      FROM posts p
      LEFT JOIN users u ON u.id = p.author_id
      ${whereSql}`,
@@ -411,37 +581,126 @@ export function getOverviewStats(db: SqlExecutor, filters: DashboardFilters = {}
   );
 
   const themeCounts: Record<string, number> = {};
-  for (const row of themeRows) {
-    for (const theme of parseThemes(row.themes_json)) {
-      if (theme === "general" && themeRows.length > 5) continue;
+  const productAgg = new Map<
+    ProductKey,
+    {
+      total: number;
+      noteCount: number;
+      commentCount: number;
+      positive: number;
+      neutral: number;
+      negative: number;
+      uncertain: number;
+      scoreSum: number;
+      scoreCount: number;
+    }
+  >();
+  const opinionCounts = new Map<OpinionTagKey, number>();
+
+  for (const row of tagRows) {
+    for (const theme of parseStringArray<ThemeKey>(row.themes_json)) {
+      if (theme === "general" && tagRows.length > 5) continue;
       themeCounts[theme] = (themeCounts[theme] ?? 0) + 1;
     }
+
+    const isXhsNote = row.source === "xhs" && !row.is_reply;
+    const isXhsComment = row.source === "xhs" && Boolean(row.is_reply);
+    for (const product of parseStringArray<ProductKey>(row.product_tags_json)) {
+      let bucket = productAgg.get(product);
+      if (!bucket) {
+        bucket = {
+          total: 0,
+          noteCount: 0,
+          commentCount: 0,
+          positive: 0,
+          neutral: 0,
+          negative: 0,
+          uncertain: 0,
+          scoreSum: 0,
+          scoreCount: 0,
+        };
+        productAgg.set(product, bucket);
+      }
+      bucket.total++;
+      if (isXhsNote) bucket.noteCount++;
+      if (isXhsComment) bucket.commentCount++;
+      if (row.sentiment === "positive") bucket.positive++;
+      else if (row.sentiment === "negative") bucket.negative++;
+      else if (row.sentiment === "uncertain") bucket.uncertain++;
+      else bucket.neutral++;
+
+      if (row.analysis_validity === "ok" && row.sentiment_score !== null && row.sentiment_score !== undefined) {
+        bucket.scoreSum += Number(row.sentiment_score);
+        bucket.scoreCount++;
+      }
+    }
+
+    for (const tag of parseStringArray<OpinionTagKey>(row.opinion_tags_json)) {
+      opinionCounts.set(tag, (opinionCounts.get(tag) ?? 0) + 1);
+    }
   }
+
   if (Object.keys(themeCounts).length === 0) {
-    for (const row of themeRows) {
-      for (const theme of parseThemes(row.themes_json)) {
+    for (const row of tagRows) {
+      for (const theme of parseStringArray<ThemeKey>(row.themes_json)) {
         themeCounts[theme] = (themeCounts[theme] ?? 0) + 1;
       }
     }
   }
 
-  const baseFilterNoRole = buildWhereClause(filters, false);
+  const productBreakdown: ProductSentimentRow[] = Array.from(productAgg.entries())
+    .map(([product, agg]) => ({
+      product,
+      total: agg.total,
+      noteCount: agg.noteCount,
+      commentCount: agg.commentCount,
+      positive: agg.positive,
+      neutral: agg.neutral,
+      negative: agg.negative,
+      uncertain: agg.uncertain,
+      averageScore: agg.scoreCount > 0 ? Number((agg.scoreSum / agg.scoreCount).toFixed(3)) : null,
+    }))
+    .sort((a, b) => b.total - a.total);
+
+  const opinionTagCounts: OpinionTagCountRow[] = Array.from(opinionCounts.entries())
+    .map(([tag, count]) => ({
+      tag,
+      polarity: OPINION_POLARITY_MAP.get(tag) ?? "negative",
+      count,
+    }))
+    .sort((a, b) => b.count - a.count);
+
+  const baseFilterNoRole = buildWhereClause(filters, { includeRole: false, includeSource: true });
   const topAuthoredRows = db.queryAll<RawPostRow>(
     `SELECT ${POST_SELECT_COLUMNS}
      FROM posts p
      LEFT JOIN users u ON u.id = p.author_id
      ${baseFilterNoRole.whereSql} AND p.is_target_authored = 1 AND p.availability = 'available'
-     ORDER BY (COALESCE(p.like_count, 0) + COALESCE(p.repost_count, 0) * 2 + COALESCE(p.reply_count, 0)) DESC, p.id_num DESC
+     ORDER BY ${ENGAGEMENT_ORDER_SQL}
      LIMIT 3`,
     baseFilterNoRole.params,
   );
+
+  const topXhsNoteRows = db.queryAll<RawPostRow>(
+    `SELECT ${POST_SELECT_COLUMNS}
+     FROM posts p
+     LEFT JOIN users u ON u.id = p.author_id
+     ${baseFilterNoRole.whereSql} AND p.source = 'xhs' AND p.is_reply = 0 AND p.availability = 'available'
+     ORDER BY ${ENGAGEMENT_ORDER_SQL}
+     LIMIT 3`,
+    baseFilterNoRole.params,
+  );
+
+  const topFeedbackClause = filters.source === "xhs"
+    ? `${baseFilterNoRole.whereSql} AND p.source = 'xhs' AND p.is_reply = 1 AND p.availability = 'available'`
+    : `${baseFilterNoRole.whereSql} AND p.is_target_authored = 0 AND p.availability = 'available'`;
 
   const topFeedbackRows = db.queryAll<RawPostRow>(
     `SELECT ${POST_SELECT_COLUMNS}
      FROM posts p
      LEFT JOIN users u ON u.id = p.author_id
-     ${baseFilterNoRole.whereSql} AND p.is_target_authored = 0 AND p.availability = 'available'
-     ORDER BY (COALESCE(p.like_count, 0) + COALESCE(p.repost_count, 0) * 2 + COALESCE(p.reply_count, 0)) DESC, p.id_num DESC
+     ${topFeedbackClause}
+     ORDER BY ${ENGAGEMENT_ORDER_SQL}
      LIMIT 4`,
     baseFilterNoRole.params,
   );
@@ -449,6 +708,7 @@ export function getOverviewStats(db: SqlExecutor, filters: DashboardFilters = {}
   return {
     target,
     lastUpdatedAt,
+    sourceCounts,
     totalPosts: Number(summary?.total_posts ?? 0),
     authoredCount: Number(summary?.authored_count ?? 0),
     feedbackCount: Number(summary?.feedback_count ?? 0),
@@ -457,6 +717,18 @@ export function getOverviewStats(db: SqlExecutor, filters: DashboardFilters = {}
     quoteCount: Number(summary?.quote_count ?? 0),
     authoredLikesTotal: Number(summary?.authored_likes ?? 0),
     authoredRepostsTotal: Number(summary?.authored_reposts ?? 0),
+    xhsStats: {
+      noteCount: Number(summary?.xhs_notes ?? 0),
+      commentCount: Number(summary?.xhs_comments ?? 0),
+      likesTotal: Number(summary?.xhs_likes ?? 0),
+      bookmarksTotal: Number(summary?.xhs_bookmarks ?? 0),
+      noteAvgScore: summary?.xhs_note_avg_score !== null && summary?.xhs_note_avg_score !== undefined
+        ? Number(Number(summary.xhs_note_avg_score).toFixed(3))
+        : null,
+      commentAvgScore: summary?.xhs_comment_avg_score !== null && summary?.xhs_comment_avg_score !== undefined
+        ? Number(Number(summary.xhs_comment_avg_score).toFixed(3))
+        : null,
+    },
     feedbackSentiment: {
       positive: Number(summary?.fb_pos ?? 0),
       neutral: Number(summary?.fb_neu ?? 0),
@@ -473,15 +745,19 @@ export function getOverviewStats(db: SqlExecutor, filters: DashboardFilters = {}
       uncertain: Number(summary?.au_unc ?? 0),
     },
     themeCounts,
+    productBreakdown,
+    opinionTagCounts,
     dailyVolume: dailyRows.map((row) => ({
       utcDay: row.utc_day,
       authoredCount: Number(row.authored_count),
+      xhsNoteCount: Number(row.xhs_note_count),
       feedbackCount: Number(row.feedback_count),
       positiveCount: Number(row.positive_count),
       neutralCount: Number(row.neutral_count),
       negativeCount: Number(row.negative_count),
     })),
     topAuthoredPosts: topAuthoredRows.map(mapPostRow),
+    topXhsNotes: topXhsNoteRows.map(mapPostRow),
     topFeedbackPosts: topFeedbackRows.map(mapPostRow),
   };
 }
@@ -494,7 +770,7 @@ export function getFeedPage(
 ): FeedPageResult {
   const safePageSize = Math.max(1, Math.min(100, Math.floor(pageSize)));
   const safePage = Math.max(1, Math.floor(page));
-  const { whereSql, params } = buildWhereClause(filters, true);
+  const { whereSql, params } = buildWhereClause(filters, { includeRole: true, includeSource: true });
 
   const countRow = db.queryOne<{ cnt: number }>(
     `SELECT COUNT(*) AS cnt
@@ -509,7 +785,7 @@ export function getFeedPage(
   const offset = (currentPage - 1) * safePageSize;
 
   const orderBy = filters.sort === "engagement"
-    ? "(COALESCE(p.like_count, 0) + COALESCE(p.repost_count, 0) * 2 + COALESCE(p.reply_count, 0)) DESC, p.id_num DESC"
+    ? ENGAGEMENT_ORDER_SQL
     : "COALESCE(p.created_at, '') DESC, p.id_num DESC";
 
   const rows = db.queryAll<RawPostRow>(
@@ -581,7 +857,10 @@ export function getPostDetail(db: SqlExecutor, postId: string): PostDetailResult
     }
   }
 
-  const conversationAnchor = post.isTargetAuthored ? post.id : (post.conversationId ?? post.id);
+  const conversationAnchor = post.isTargetAuthored || (!post.isReply && post.source === "xhs")
+    ? post.id
+    : (post.conversationId ?? post.rootPostId ?? post.id);
+
   const replyRows = db.queryAll<RawPostRow>(
     `SELECT ${POST_SELECT_COLUMNS}
      FROM posts p
@@ -604,7 +883,7 @@ export function getPostDetail(db: SqlExecutor, postId: string): PostDetailResult
      FROM posts p
      LEFT JOIN users u ON u.id = p.author_id
      WHERE p.quoted_id = ? AND p.is_repost = 0
-     ORDER BY (COALESCE(p.like_count, 0) + COALESCE(p.repost_count, 0)) DESC, p.id_num DESC
+     ORDER BY ${ENGAGEMENT_ORDER_SQL}
      LIMIT 100`,
     [post.id],
   );
@@ -625,6 +904,9 @@ export function getDatabaseSummary(db: SqlExecutor): DatabaseSummary {
 
   const stats = db.queryOne<{
     total_posts: number;
+    x_posts: number;
+    xhs_notes: number;
+    xhs_comments: number;
     authored_posts: number;
     feedback_posts: number;
     mention_posts: number;
@@ -635,6 +917,9 @@ export function getDatabaseSummary(db: SqlExecutor): DatabaseSummary {
   }>(
     `SELECT
        COUNT(*) AS total_posts,
+       SUM(CASE WHEN source = 'x' THEN 1 ELSE 0 END) AS x_posts,
+       SUM(CASE WHEN source = 'xhs' AND is_reply = 0 THEN 1 ELSE 0 END) AS xhs_notes,
+       SUM(CASE WHEN source = 'xhs' AND is_reply = 1 THEN 1 ELSE 0 END) AS xhs_comments,
        SUM(CASE WHEN is_target_authored = 1 THEN 1 ELSE 0 END) AS authored_posts,
        SUM(CASE WHEN is_target_authored = 0 AND is_repost = 0 THEN 1 ELSE 0 END) AS feedback_posts,
        SUM(CASE WHEN is_mention = 1 AND is_target_authored = 0 AND is_repost = 0 THEN 1 ELSE 0 END) AS mention_posts,
@@ -669,7 +954,7 @@ export function getDatabaseSummary(db: SqlExecutor): DatabaseSummary {
     estimated_usd: number;
     status: string;
     summary: string | null;
-  }>("SELECT * FROM sync_runs ORDER BY id DESC LIMIT 20");
+  }>("SELECT * FROM sync_runs ORDER BY COALESCE(finished_at, started_at) DESC, id DESC LIMIT 20");
 
   return {
     target,
@@ -677,6 +962,9 @@ export function getDatabaseSummary(db: SqlExecutor): DatabaseSummary {
     lastUpdatedAt,
     counts: {
       totalPosts: Number(stats?.total_posts ?? 0),
+      xPosts: Number(stats?.x_posts ?? 0),
+      xhsNotes: Number(stats?.xhs_notes ?? 0),
+      xhsComments: Number(stats?.xhs_comments ?? 0),
       authoredPosts: Number(stats?.authored_posts ?? 0),
       feedbackPosts: Number(stats?.feedback_posts ?? 0),
       mentionPosts: Number(stats?.mention_posts ?? 0),
