@@ -15,9 +15,11 @@
     "sync": "node scripts/sync.ts",
     "sync:daily": "node scripts/sync.ts --preset daily",
     "sync:full": "node scripts/sync.ts --preset standard --days 30 --max-requests 20 --max-usd 3",
+    "xhs:mcp": "node scripts/xhs-mcp-server.ts",
+    "sync:xhs": "node scripts/sync-xhs.ts",
     "db:seed": "node scripts/seed.ts",
     "typecheck": "next typegen && tsc --noEmit",
-    "test": "node --test tests/sqlite-sync.test.ts tests/analyzer.test.ts",
+    "test": "node --test tests/sqlite-sync.test.ts tests/analyzer.test.ts tests/xhs-sync.test.ts",
     "test:ui": "playwright test"
   },
   "dependencies": {

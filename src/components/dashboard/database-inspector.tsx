@@ -12,18 +12,22 @@ import { useSqlite } from "./sqlite-context";
 
 function formatStreamName(streamKey: string, language: Language): string {
   if (streamKey === "timeline") {
-    return language === "zh" ? "本人发帖" : "Authored Timeline";
+    return language === "zh" ? "X · 本人发帖" : "X · Authored Timeline";
   }
   if (streamKey === "mentions") {
-    return language === "zh" ? "@提及" : "Mentions";
+    return language === "zh" ? "X · @提及" : "X · Mentions";
   }
   if (streamKey.startsWith("replies:")) {
     const id = streamKey.slice("replies:".length);
-    return language === "zh" ? `回复 · ${id}` : `Replies · ${id}`;
+    return language === "zh" ? `X · 回复 · ${id}` : `X · Replies · ${id}`;
   }
   if (streamKey.startsWith("quotes:")) {
     const id = streamKey.slice("quotes:".length);
-    return language === "zh" ? `引用 · ${id}` : `Quotes · ${id}`;
+    return language === "zh" ? `X · 引用 · ${id}` : `X · Quotes · ${id}`;
+  }
+  if (streamKey.startsWith("xhs:search:")) {
+    const kw = streamKey.slice("xhs:search:".length);
+    return language === "zh" ? `小红书 · 关键词「${kw}」` : `RedNote · Keyword "${kw}"`;
   }
   return streamKey;
 }
@@ -65,21 +69,21 @@ export function DatabaseInspectorPage() {
         <StatBox
           label={t("Total Posts")}
           value={summary.counts.totalPosts}
-          detail={`${summary.counts.authoredPosts} ${t("Authored")} · ${summary.counts.feedbackPosts} ${t("All Feedback")}`}
+          detail={`X ${summary.counts.xPosts} · ${t("RedNote")} ${summary.counts.xhsNotes + summary.counts.xhsComments}`}
           icon={<Database className="size-4" />}
           orbClass="border-cyan-400/35 bg-cyan-400/15 text-cyan-300"
         />
         <StatBox
           label={t("Participants")}
           value={summary.counts.totalUsers}
-          detail={`@${summary.target.username ?? "satyanadella"}`}
+          detail={`@${summary.target.username ?? "satyanadella"} · ${t("RedNote")}`}
           icon={<Users className="size-4" />}
           orbClass="border-indigo-400/35 bg-indigo-400/15 text-indigo-300"
         />
         <StatBox
           label={t("Collection Streams")}
           value={summary.cursors.length}
-          detail={`${summary.counts.replyPosts} ${t("Replies")} · ${summary.counts.quotePosts} ${t("Quotes")}`}
+          detail={`${summary.counts.xhsNotes} ${t("notes")} · ${summary.counts.xhsComments} ${t("comments")}`}
           icon={<Layers className="size-4" />}
           orbClass="border-emerald-400/35 bg-emerald-400/15 text-emerald-300"
         />

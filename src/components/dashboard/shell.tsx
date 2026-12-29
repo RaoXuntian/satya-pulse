@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -11,19 +11,28 @@ import {
   ListFilter,
   Loader2,
   Radio,
+  Sparkles,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/components/ui/utils";
+import { getSourceCounts } from "@/lib/sqlite/queries";
 import { LanguageToggle, useLanguage } from "./language";
 import { formatCompactNumber, formatUtcTimestamp } from "./messages";
+import { SourceSwitcher, useSource } from "./source-context";
 import { useSqlite } from "./sqlite-context";
 
 export function DashboardShell({ children }: { children: ReactNode }) {
   const { t, language } = useLanguage();
+  const { source } = useSource();
   const pathname = usePathname() ?? "/";
   const { state } = useSqlite();
 
   const target = state.status === "ready" ? state.target : null;
+  const sourceCounts = useMemo(() => {
+    if (state.status !== "ready") return undefined;
+    return getSourceCounts(state.db);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state]);
 
   const navItems = [
     { href: "/", label: t("Overview"), icon: LayoutDashboard, match: (p: string) => p === "/" },
@@ -59,7 +68,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
               <span className="flex items-baseline">
                 <span className="tracking-tight text-white">satya</span>
                 <span className="font-normal text-slate-400">pulse</span>
-                <span className="ml-0.5 text-cyan-400">.</span>
+                <span className={cn("ml-0.5", source === "xhs" ? "text-rose-400" : "text-cyan-400")}>.</span>
               </span>
             </Link>
 
@@ -82,57 +91,74 @@ export function DashboardShell({ children }: { children: ReactNode }) {
               })}
             </nav>
 
-            {/* Right Telemetry Profile Pill & Language Toggle */}
+            {/* Right Source Switcher, Target Pill & Language Toggle */}
             <div className="flex items-center gap-2.5">
-              <div className="hidden items-center gap-2.5 rounded-full border border-white/[0.1] bg-white/[0.03] py-1 pr-3 pl-1.5 sm:flex">
-                {target?.avatarUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={target.avatarUrl}
-                    alt={target.name ?? "Satya Nadella"}
-                    className="size-6 rounded-full object-cover ring-1 ring-cyan-400/50"
-                  />
-                ) : (
-                  <span className="flex size-6 items-center justify-center rounded-full bg-cyan-400/15 font-mono text-[10px] font-semibold text-cyan-200 ring-1 ring-cyan-400/40">
-                    SN
-                  </span>
-                )}
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="font-mono font-medium text-slate-200">
-                    @{target?.username ?? "satyanadella"}
-                  </span>
-                  {target?.followersCount ? (
-                    <span className="hidden font-mono text-[11px] text-slate-400 lg:inline">
-                      · {formatCompactNumber(target.followersCount, language)}
+              <SourceSwitcher counts={sourceCounts} compact className="hidden lg:inline-flex" />
+
+              <div className="hidden items-center gap-2 rounded-full border border-white/[0.1] bg-white/[0.03] py-1 pr-3 pl-1.5 xl:flex">
+                {source === "xhs" ? (
+                  <>
+                    <span className="flex size-6 items-center justify-center rounded-full bg-rose-500/20 text-rose-200 ring-1 ring-rose-400/45">
+                      <Sparkles className="size-3.5" />
                     </span>
-                  ) : null}
-                </div>
+                    <span className="font-mono text-xs font-medium text-rose-100">
+                      {language === "zh" ? "小红书 · 微软生态" : "RedNote · Microsoft"}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    {target?.avatarUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={target.avatarUrl}
+                        alt={target.name ?? "Satya Nadella"}
+                        className="size-6 rounded-full object-cover ring-1 ring-cyan-400/50"
+                      />
+                    ) : (
+                      <span className="flex size-6 items-center justify-center rounded-full bg-cyan-400/15 font-mono text-[10px] font-semibold text-cyan-200 ring-1 ring-cyan-400/40">
+                        SN
+                      </span>
+                    )}
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="font-mono font-medium text-slate-200">
+                        @{target?.username ?? "satyanadella"}
+                      </span>
+                      {target?.followersCount ? (
+                        <span className="font-mono text-[11px] text-slate-400">
+                          · {formatCompactNumber(target.followersCount, language)}
+                        </span>
+                      ) : null}
+                    </div>
+                  </>
+                )}
               </div>
 
               <LanguageToggle />
             </div>
           </div>
 
-          {/* Mobile Compact Navigation Strip */}
-          <nav
-            aria-label="Mobile navigation"
-            className="flex items-center gap-1 overflow-x-auto border-t border-white/[0.06] px-3 py-2 md:hidden"
-          >
-            {navItems.map(({ href, label, icon: Icon, match }) => {
-              const active = match(pathname);
-              return (
-                <Link
-                  key={href}
-                  href={href}
-                  aria-current={active ? "page" : undefined}
-                  className={cn("nav-pill flex-1 justify-center", active && "active")}
-                >
-                  <Icon className={cn("size-3.5 shrink-0", active ? "text-cyan-300" : "text-slate-400")} />
-                  <span>{label}</span>
-                </Link>
-              );
-            })}
-          </nav>
+          {/* Mobile & Tablet Navigation + Source Switcher Strip */}
+          <div className="flex flex-col gap-2 border-t border-white/[0.06] px-3 py-2 lg:hidden">
+            <nav aria-label="Mobile navigation" className="flex items-center gap-1 overflow-x-auto md:hidden">
+              {navItems.map(({ href, label, icon: Icon, match }) => {
+                const active = match(pathname);
+                return (
+                  <Link
+                    key={href}
+                    href={href}
+                    aria-current={active ? "page" : undefined}
+                    className={cn("nav-pill flex-1 justify-center", active && "active")}
+                  >
+                    <Icon className={cn("size-3.5 shrink-0", active ? "text-cyan-300" : "text-slate-400")} />
+                    <span>{label}</span>
+                  </Link>
+                );
+              })}
+            </nav>
+            <div className="flex justify-center">
+              <SourceSwitcher counts={sourceCounts} compact />
+            </div>
+          </div>
         </header>
 
         <main id="main-content" tabIndex={-1} className="main-content">
@@ -169,8 +195,8 @@ export function DashboardShell({ children }: { children: ReactNode }) {
         <footer className="workspace-footer">
           <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-2 font-mono text-[11px] text-slate-400">
-              <Radio className="size-3.5 text-cyan-400" />
-              {t("Satya Pulse · @satyanadella")}
+              <Radio className={cn("size-3.5", source === "xhs" ? "text-rose-400" : "text-cyan-400")} />
+              {t("Satya Pulse · Multi-Source")}
             </span>
             {state.status === "ready" && state.lastUpdatedAt && (
               <span className="font-mono text-[11px] text-slate-500">

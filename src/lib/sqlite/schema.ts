@@ -1,6 +1,14 @@
-import type { AnalysisValidity, Sentiment, ThemeKey } from "../analyze/analyzer.ts";
+import type {
+  AnalysisValidity,
+  OpinionTagKey,
+  ProductKey,
+  Sentiment,
+  ThemeKey,
+} from "../analyze/analyzer.ts";
 
-export const SCHEMA_VERSION = "1";
+export type DataSource = "x" | "xhs";
+
+export const SCHEMA_VERSION = "2";
 export const TARGET_USERNAME = "satyanadella";
 export const DEFAULT_TARGET_USER_ID = "20571756";
 
@@ -12,6 +20,7 @@ CREATE TABLE IF NOT EXISTS app_meta (
 
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
+  source TEXT NOT NULL DEFAULT 'x',
   username TEXT,
   name TEXT,
   avatar_url TEXT,
@@ -26,12 +35,16 @@ CREATE INDEX IF NOT EXISTS idx_users_username ON users (LOWER(username));
 CREATE TABLE IF NOT EXISTS posts (
   id TEXT PRIMARY KEY,
   id_num INTEGER NOT NULL,
+  source TEXT NOT NULL DEFAULT 'x',
   author_id TEXT REFERENCES users(id),
+  title TEXT,
   text TEXT,
   lang TEXT,
   created_at TEXT,
   created_day TEXT,
   conversation_id TEXT,
+  source_url TEXT,
+  search_keyword TEXT,
   availability TEXT NOT NULL DEFAULT 'available',
   is_target_authored INTEGER NOT NULL DEFAULT 0,
   is_mention INTEGER NOT NULL DEFAULT 0,
@@ -53,6 +66,9 @@ CREATE TABLE IF NOT EXISTS posts (
   sentiment_score REAL,
   analysis_validity TEXT NOT NULL DEFAULT 'ok',
   themes_json TEXT NOT NULL DEFAULT '[]',
+  product_tags_json TEXT NOT NULL DEFAULT '[]',
+  opinion_tags_json TEXT NOT NULL DEFAULT '[]',
+  opinion_summary TEXT,
   analyzer_version TEXT NOT NULL,
   references_json TEXT NOT NULL DEFAULT '[]',
   collected_at TEXT NOT NULL,
@@ -94,6 +110,12 @@ CREATE TABLE IF NOT EXISTS sync_runs (
 );
 `;
 
+// Indexes that reference v2 columns MUST run AFTER ALTER TABLE migrations on v1 databases.
+export const SQLITE_V2_INDEXES_DDL = `
+CREATE INDEX IF NOT EXISTS idx_posts_source_created ON posts (source, created_at DESC, id_num DESC);
+CREATE INDEX IF NOT EXISTS idx_posts_source_sentiment ON posts (source, sentiment, created_at DESC);
+`;
+
 export type SqlScalar = string | number | null;
 
 export interface SqlExecutor {
@@ -103,6 +125,7 @@ export interface SqlExecutor {
 
 export interface UserProfile {
   readonly id: string;
+  readonly source?: DataSource;
   readonly username: string | null;
   readonly name: string | null;
   readonly avatarUrl: string | null;
@@ -114,16 +137,20 @@ export interface UserProfile {
 
 export interface PostItem {
   readonly id: string;
+  readonly source: DataSource;
   readonly authorId: string | null;
   readonly authorUsername: string | null;
   readonly authorName: string | null;
   readonly authorAvatarUrl: string | null;
   readonly authorVerifiedType: string | null;
+  readonly title: string | null;
   readonly text: string | null;
   readonly lang: string | null;
   readonly createdAt: string | null;
   readonly createdDay: string | null;
   readonly conversationId: string | null;
+  readonly sourceUrl: string | null;
+  readonly searchKeyword: string | null;
   readonly availability: string;
   readonly isTargetAuthored: boolean;
   readonly isMention: boolean;
@@ -147,6 +174,9 @@ export interface PostItem {
   readonly sentimentScore: number | null;
   readonly analysisValidity: AnalysisValidity;
   readonly themes: readonly ThemeKey[];
+  readonly products: readonly ProductKey[];
+  readonly opinionTags: readonly OpinionTagKey[];
+  readonly opinionSummary: string | null;
   readonly analyzerVersion: string;
 }
 
