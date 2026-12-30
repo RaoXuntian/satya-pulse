@@ -1,4 +1,4 @@
-name: Deploy to Tencent Lighthouse
+name: Deploy GitHub Pages
 
 on:
   push:
@@ -6,22 +6,20 @@ on:
       - main
   workflow_dispatch:
 
-concurrency:
-  group: satya-pulse-production
-  cancel-in-progress: true
-
 permissions:
-  contents: write
+  contents: read
+  pages: write
+  id-token: write
 
-env:
-  TENCENT_REGION: ap-singapore
-  TENCENT_INSTANCE_ID: lhins-a3zatwtl
-  NODE_VERSION: "26"
+concurrency:
+  group: pages
+  cancel-in-progress: false
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    env:
+      NEXT_PUBLIC_BASE_PATH: /satya-pulse
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -29,7 +27,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version: "26"
           cache: npm
 
       - name: Install dependencies
@@ -44,87 +42,21 @@ jobs:
       - name: Build static export
         run: npm run build
 
-      - name: Package release archive
-        run: |
-          SHORT_SHA="${GITHUB_SHA::7}"
-          echo "SHORT_SHA=${SHORT_SHA}" >> "${GITHUB_ENV}"
-          ARCHIVE="satya-pulse-${SHORT_SHA}.tar.gz"
-          tar -czf "${ARCHIVE}" out deploy/lighthouse
-          echo "RELEASE_ARCHIVE=${ARCHIVE}" >> "${GITHUB_ENV}"
-          ls -lh "${ARCHIVE}"
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
 
-      - name: Publish release asset and resolve download URL
-        id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          chmod +x deploy/ci/publish_github_release.sh
-          mapfile -t lines < <(deploy/ci/publish_github_release.sh \
-            "${RELEASE_ARCHIVE}" \
-            "${SHORT_SHA}" \
-            "${GITHUB_RUN_ID}")
-          tag="${lines[0]}"
-          asset_url="${lines[1]}"
-          echo "::add-mask::${asset_url}"
-          {
-            echo "tag=${tag}"
-            echo "download_url<<EOF"
-            echo "${asset_url}"
-            echo "EOF"
-          } >> "${GITHUB_OUTPUT}"
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./out
 
-      - name: Install Tencent CLI
-        run: |
-          python3 -m pip install --upgrade pip
-          pip install 'tccli'
-
-      - name: Deploy on Lighthouse via TAT
-        env:
-          TENCENTCLOUD_SECRET_ID: ${{ secrets.TENCENTCLOUD_SECRET_ID }}
-          TENCENTCLOUD_SECRET_KEY: ${{ secrets.TENCENTCLOUD_SECRET_KEY }}
-          ARCHIVE_URL: ${{ steps.release.outputs.download_url }}
-        run: |
-          set -euo pipefail
-          chmod +x deploy/ci/wait_tat_invocation.sh
-          echo "::add-mask::${ARCHIVE_URL}"
-
-          DEPLOY_SCRIPT=$(mktemp)
-          cat > "${DEPLOY_SCRIPT}" <<SCRIPT
-          #!/usr/bin/env bash
-          set -euo pipefail
-          SHORT_SHA="${SHORT_SHA}"
-          ARCHIVE_URL='${ARCHIVE_URL}'
-          ROOT="/opt/satya-pulse"
-          RELEASE="\${ROOT}/releases/\${SHORT_SHA}"
-          TMP="/tmp/satya-pulse-\${SHORT_SHA}.tar.gz"
-
-          mkdir -p "\${RELEASE}"
-          curl -fsSL "\${ARCHIVE_URL}" -o "\${TMP}"
-          tar -xzf "\${TMP}" -C "\${RELEASE}"
-          chmod +x "\${RELEASE}/deploy/lighthouse/activate-release.sh"
-          "\${RELEASE}/deploy/lighthouse/activate-release.sh"
-          rm -f "\${TMP}"
-          SCRIPT
-
-          CONTENT_B64="$(base64 -w0 < "${DEPLOY_SCRIPT}")"
-          rm -f "${DEPLOY_SCRIPT}"
-
-          invocation_payload="$(tccli tat RunCommand \
-            --region "${TENCENT_REGION}" \
-            --InstanceIds "[\"${TENCENT_INSTANCE_ID}\"]" \
-            --CommandName "satya-pulse-deploy-${GITHUB_RUN_ID}" \
-            --Description "Satya Pulse static release ${SHORT_SHA}" \
-            --CommandType SHELL \
-            --WorkingDirectory /root \
-            --Timeout 600 \
-            --Content "${CONTENT_B64}" \
-            --output json)"
-
-          invocation_id="$(printf '%s' "${invocation_payload}" | jq -r '.InvocationId')"
-          if [[ -z "${invocation_id}" || "${invocation_id}" == "null" ]]; then
-            echo "::error::RunCommand did not return InvocationId: ${invocation_payload}"
-            exit 1
-          fi
-          echo "TAT InvocationId: ${invocation_id}"
-          deploy/ci/wait_tat_invocation.sh "${TENCENT_REGION}" "${invocation_id}" 900
+  deploy:
+    runs-on: ubuntu-latest
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

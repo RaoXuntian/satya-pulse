@@ -1,6 +1,7 @@
 "use client";
 
 import initSqlJs, { type Database, type SqlJsStatic } from "sql.js/dist/sql-wasm-browser.js";
+import { siteAssetPath } from "../site-path.ts";
 import type { SqlExecutor, SqlScalar } from "./schema.ts";
 
 let sqlJsPromise: Promise<SqlJsStatic> | null = null;
@@ -8,7 +9,7 @@ let sqlJsPromise: Promise<SqlJsStatic> | null = null;
 function loadSqlJsEngine(): Promise<SqlJsStatic> {
   if (!sqlJsPromise) {
     sqlJsPromise = initSqlJs({
-      locateFile: (file: string) => `/wasm/${file}`,
+      locateFile: (file: string) => siteAssetPath(`/wasm/${file}`),
     });
   }
   return sqlJsPromise;
@@ -250,8 +251,8 @@ export async function openBrowserSqliteDatabase(
     return new BrowserSqliteConnection(db, bytes.byteLength);
   }
 
-  const xUrl = options?.xUrl ?? "/data/satya.sqlite";
-  const xhsUrl = options?.xhsUrl ?? "/data/xhs.sqlite";
+  const xUrl = options?.xUrl ?? siteAssetPath("/data/satya.sqlite");
+  const xhsUrl = options?.xhsUrl ?? siteAssetPath("/data/xhs.sqlite");
 
   const [SQL, xBytes, xhsBytes] = await Promise.all([
     loadSqlJsEngine(),
