@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
 import {
   ArrowUpRight,
   BadgeCheck,
@@ -34,7 +35,9 @@ export function PostCard({
 }) {
   const { t, tTheme, tProduct, tOpinionTag, tSentiment, language } = useLanguage();
 
+  const [failedAvatar, setFailedAvatar] = useState<string | null>(null);
   const isXhs = post.source === "xhs";
+  const isMarket = !isXhs && post.searchKeyword === "$MSFT";
   const handle = !isXhs
     ? (post.authorUsername ?? (post.isTargetAuthored ? "satyanadella" : null))
     : null;
@@ -52,7 +55,7 @@ export function PostCard({
       .replace(/^@/, "")
       .split(/\s+/)
       .slice(0, 2)
-      .map((part) => part[0]?.toUpperCase() ?? "")
+      .map((part) => Array.from(part)[0]?.toUpperCase() ?? "")
       .join("") || (isXhs ? "小" : "X");
 
   const externalUrl = isXhs
@@ -74,7 +77,7 @@ export function PostCard({
 
   return (
     <article
-      className={cn("post-card", focal && "post-root")}
+      className={cn("post-card min-w-0 [overflow-wrap:anywhere]", focal && "post-root")}
       style={
         marginLeft
           ? {
@@ -87,7 +90,7 @@ export function PostCard({
       }
     >
       <div className="flex items-start gap-3.5">
-        {post.authorAvatarUrl ? (
+        {post.authorAvatarUrl && post.authorAvatarUrl !== failedAvatar ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
             src={post.authorAvatarUrl}
@@ -101,6 +104,7 @@ export function PostCard({
                   : "border-white/[0.12]",
             )}
             loading="lazy"
+            onError={() => setFailedAvatar(post.authorAvatarUrl ?? null)}
           />
         ) : (
           <span
@@ -127,13 +131,15 @@ export function PostCard({
               · {formatUtcTimestamp(post.createdAt)}
             </span>
 
-            <div className="ml-auto flex items-center gap-1.5">
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
               {!focal && (
                 <Link
                   href={`/post/?id=${encodeURIComponent(post.id)}`}
                   className="inline-flex items-center gap-1 rounded-full border border-cyan-400/20 bg-cyan-400/[0.06] px-2.5 py-0.5 text-[11px] font-medium text-cyan-300 transition hover:border-cyan-400/45 hover:bg-cyan-400/15"
                 >
-                  {t("View Thread")}
+                  {isXhs || (post.isTargetAuthored && !post.isRepost)
+                    ? t("View Thread")
+                    : language === "zh" ? "查看详情" : "View details"}
                 </Link>
               )}
               <a
@@ -170,12 +176,14 @@ export function PostCard({
               </span>
             )}
 
-            <Badge tone={sentimentTone}>
-              {tSentiment(post.sentiment)}
-              {post.sentimentScore !== null && post.sentimentScore !== 0
-                ? ` ${post.sentimentScore > 0 ? "+" : ""}${post.sentimentScore.toFixed(2)}`
-                : ""}
-            </Badge>
+            {(isXhs || !post.isTargetAuthored) && (
+              <Badge tone={sentimentTone}>
+                {tSentiment(post.sentiment)}
+                {post.sentimentScore !== null && post.sentimentScore !== 0
+                  ? ` ${post.sentimentScore > 0 ? "+" : ""}${post.sentimentScore.toFixed(2)}`
+                  : ""}
+              </Badge>
+            )}
 
             {post.products.map((product) => (
               <Link
@@ -215,7 +223,16 @@ export function PostCard({
               </Link>
             ))}
 
-            {post.searchKeyword && (
+            {isMarket && (
+              <Link
+                href="/feed/?source=x&role=msft"
+                title={language === "zh" ? "查看全部 MSFT 讨论" : "View all MSFT posts"}
+                className="rounded-md border border-cyan-400/20 bg-cyan-400/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-cyan-200 hover:border-cyan-300/60"
+              >
+                $MSFT
+              </Link>
+            )}
+            {!isMarket && post.searchKeyword && (
               <span className="rounded-md border border-rose-400/15 bg-rose-500/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-rose-200/80">
                 ⌕ {post.searchKeyword}
               </span>

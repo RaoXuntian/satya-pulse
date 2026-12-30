@@ -51,6 +51,8 @@ export interface UpsertPostInput {
   readonly availability?: "available" | "unavailable" | "deleted" | "unknown";
   readonly discoveredVia: string;
   readonly isMention?: boolean;
+  /** X can display a reply recipient without a parent post ID. */
+  readonly isReply?: boolean;
   readonly rootPostId?: string | null;
   readonly references?: readonly PostReferenceInput[];
   readonly analysisOverride?: PostAnalysisOverride;
@@ -103,8 +105,12 @@ export class LocalSqliteStore implements SqlExecutor {
   readonly db: DatabaseSync;
   readonly dbPath: string;
 
-  constructor(dbPath: string = ":memory:") {
+  constructor(dbPath: string = ":memory:", { readOnly = false } = {}) {
     this.dbPath = dbPath;
+    if (readOnly) {
+      this.db = new DatabaseSync(dbPath, { readOnly: true });
+      return;
+    }
     if (dbPath !== ":memory:") {
       mkdirSync(path.dirname(dbPath), { recursive: true });
     }
@@ -300,7 +306,7 @@ export class LocalSqliteStore implements SqlExecutor {
     return count;
   }
 
-  upsertPosts(posts: readonly UpsertPostInput[], nowIso = new Date().toISOString()): number {
+  upsertPosts(posts: readonly UpsertPostInput[], nowIso = new Date().toISOString(), { reconcile = true } = {}): number {
     if (posts.length === 0) return 0;
     const targetUserId = this.getTargetUserId();
 
@@ -422,7 +428,7 @@ export class LocalSqliteStore implements SqlExecutor {
       const isTargetAuthored = source === "x" && post.authorId === targetUserId;
       const mentionsHandle = source === "x" && Boolean(post.text && /@satyanadella\b/iu.test(post.text));
       const isMention = Boolean(post.isMention || mentionsHandle);
-      const isReply = Boolean(replyRef);
+      const isReply = Boolean(replyRef || post.isReply);
       const isQuote = Boolean(quoteRef);
 
       const availability = post.availability ?? "available";
@@ -453,7 +459,9 @@ export class LocalSqliteStore implements SqlExecutor {
       } else if (source === "xhs" && !isReply && !isQuote && !isRepost) {
         rootPostId = rootPostId ?? trimmedId;
         replyDepth = 0;
-      } else if (!rootPostId && quoteRef) {
+      } else if (replyRef && replyRef.id === rootPostId) {
+        replyDepth = 1;
+      } else if (!rootPostId && quoteRef && !isReply) {
         rootPostId = quoteRef.id;
         replyDepth = 1;
       }
@@ -503,7 +511,7 @@ export class LocalSqliteStore implements SqlExecutor {
       saved++;
     }
 
-    this.reconcileReplyTree();
+    if (reconcile) this.reconcileReplyTree();
     this.setMeta("last_updated_at", nowIso);
     return saved;
   }
@@ -579,7 +587,8 @@ export class LocalSqliteStore implements SqlExecutor {
 
   getProfileUpdatedAt(userId: string): string | null {
     const row = this.queryOne<{ updated_at: string }>(
-      "SELECT updated_at FROM users WHERE id = ?",
+      `SELECT updated_at FROM users WHERE id = ?
+       AND COALESCE(avatar_url, verified_type, followers_count, following_count, tweet_count) IS NOT NULL`,
       [userId],
     );
     return row?.updated_at ?? null;

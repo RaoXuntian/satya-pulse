@@ -6,6 +6,8 @@ import {
   type Sentiment,
   type ThemeKey,
 } from "../analyze/analyzer.ts";
+import { heat, summarizeReactions, THREAD_LIMIT, type ReactionSummary } from "../analyze/engagement.ts";
+import { isMarketDay, marketBounds } from "../market/series.ts";
 import {
   DEFAULT_TARGET_USER_ID,
   TARGET_USERNAME,
@@ -22,6 +24,7 @@ export type SourceFilter = "all" | "x" | "xhs";
 export type PostRoleFilter =
   | "all"
   | "authored"
+  | "msft"
   | "xhs_note"
   | "xhs_comment"
   | "feedback"
@@ -31,6 +34,7 @@ export type PostRoleFilter =
 export type PostSortOrder = "newest" | "engagement";
 
 export interface DashboardFilters {
+  readonly marketDay?: string;
   readonly source?: SourceFilter;
   readonly role?: PostRoleFilter;
   readonly sentiment?: Sentiment | "";
@@ -85,8 +89,8 @@ export interface OverviewStats {
   readonly mentionCount: number;
   readonly replyCount: number;
   readonly quoteCount: number;
-  readonly authoredLikesTotal: number;
-  readonly authoredRepostsTotal: number;
+  readonly authoredLikesTotal: number | null;
+  readonly authoredRepostsTotal: number | null;
   readonly xhsStats: {
     readonly noteCount: number;
     readonly commentCount: number;
@@ -131,6 +135,11 @@ export interface PostDetailResult {
   readonly parentChain: readonly PostItem[];
   readonly replies: readonly PostItem[];
   readonly quotes: readonly PostItem[];
+  readonly conversation: {
+    readonly sentiment: ReactionSummary;
+    readonly repostTotal: number;
+    readonly reposts: readonly PostItem[];
+  } | null;
 }
 
 export interface DatabaseSummary {
@@ -241,8 +250,12 @@ const POST_SELECT_COLUMNS = `
   p.analyzer_version
 `;
 
-const ENGAGEMENT_ORDER_SQL =
-  "(COALESCE(p.like_count, 0) + COALESCE(p.repost_count, 0) * 2 + COALESCE(p.bookmark_count, 0) + COALESCE(p.reply_count, 0)) DESC, p.id_num DESC";
+// Match heat() for X cards, while retaining the existing RedNote ordering.
+const ENGAGEMENT_ORDER_SQL = `(
+  COALESCE(p.like_count, 0) + COALESCE(p.reply_count, 0) + 2 * COALESCE(p.repost_count, 0)
+  + CASE WHEN p.source = 'x' THEN 2 * (COALESCE(p.bookmark_count, 0) + COALESCE(p.quote_count, 0))
+    ELSE COALESCE(p.bookmark_count, 0) END
+) DESC, p.id_num DESC`;
 
 const OPINION_POLARITY_MAP = new Map<string, "positive" | "negative">(
   OPINION_TAG_DEFINITIONS.map((def) => [def.key, def.polarity]),
@@ -306,6 +319,9 @@ function mapPostRow(row: RawPostRow): PostItem {
   };
 }
 
+const INCLUDED_POST = `(p.is_target_authored = 1 OR (p.is_repost = 0 AND
+  (p.discovered_via <> 'oembed:context' OR p.is_mention = 1 OR p.is_reply = 1 OR p.is_quote = 1 OR p.search_keyword = '$MSFT')))`;
+
 function buildWhereClause(
   filters: DashboardFilters,
   options: { includeRole?: boolean; includeSource?: boolean } = {},
@@ -315,7 +331,7 @@ function buildWhereClause(
 } {
   const includeRole = options.includeRole ?? true;
   const includeSource = options.includeSource ?? true;
-  const conditions: string[] = ["(p.is_repost = 0 OR p.is_target_authored = 1)"];
+  const conditions: string[] = [INCLUDED_POST];
   const params: SqlScalar[] = [];
 
   if (includeSource && filters.source && filters.source !== "all") {
@@ -327,6 +343,9 @@ function buildWhereClause(
     switch (filters.role) {
       case "authored":
         conditions.push("p.is_target_authored = 1");
+        break;
+      case "msft":
+        conditions.push("p.source = 'x' AND p.search_keyword = '$MSFT' AND p.is_repost = 0 AND p.availability = 'available'");
         break;
       case "xhs_note":
         conditions.push("p.source = 'xhs' AND p.is_reply = 0");
@@ -349,6 +368,10 @@ function buildWhereClause(
     }
   }
 
+  if (filters.marketDay && filters.role === "msft" && filters.source !== "xhs" && isMarketDay(filters.marketDay)) {
+    conditions.push("p.created_at >= ? AND p.created_at < ?");
+    params.push(...marketBounds(filters.marketDay));
+  }
   if (filters.sentiment) {
     conditions.push("p.sentiment = ?");
     params.push(filters.sentiment);
@@ -482,8 +505,8 @@ export function getOverviewStats(db: SqlExecutor, filters: DashboardFilters = {}
     mention_count: number;
     reply_count: number;
     quote_count: number;
-    authored_likes: number;
-    authored_reposts: number;
+    authored_likes: number | null;
+    authored_reposts: number | null;
     xhs_notes: number;
     xhs_comments: number;
     xhs_likes: number;
@@ -507,8 +530,8 @@ export function getOverviewStats(db: SqlExecutor, filters: DashboardFilters = {}
        SUM(CASE WHEN p.is_target_authored = 0 AND p.is_mention = 1 THEN 1 ELSE 0 END) AS mention_count,
        SUM(CASE WHEN p.is_target_authored = 0 AND p.is_reply = 1 THEN 1 ELSE 0 END) AS reply_count,
        SUM(CASE WHEN p.is_target_authored = 0 AND p.is_quote = 1 THEN 1 ELSE 0 END) AS quote_count,
-       SUM(CASE WHEN p.is_target_authored = 1 THEN COALESCE(p.like_count, 0) ELSE 0 END) AS authored_likes,
-       SUM(CASE WHEN p.is_target_authored = 1 THEN COALESCE(p.repost_count, 0) ELSE 0 END) AS authored_reposts,
+       SUM(CASE WHEN p.is_target_authored = 1 THEN p.like_count END) AS authored_likes,
+       SUM(CASE WHEN p.is_target_authored = 1 THEN p.repost_count END) AS authored_reposts,
        SUM(CASE WHEN p.source = 'xhs' AND p.is_reply = 0 THEN 1 ELSE 0 END) AS xhs_notes,
        SUM(CASE WHEN p.source = 'xhs' AND p.is_reply = 1 THEN 1 ELSE 0 END) AS xhs_comments,
        SUM(CASE WHEN p.source = 'xhs' AND p.is_reply = 0 THEN COALESCE(p.like_count, 0) ELSE 0 END) AS xhs_likes,
@@ -715,8 +738,8 @@ export function getOverviewStats(db: SqlExecutor, filters: DashboardFilters = {}
     mentionCount: Number(summary?.mention_count ?? 0),
     replyCount: Number(summary?.reply_count ?? 0),
     quoteCount: Number(summary?.quote_count ?? 0),
-    authoredLikesTotal: Number(summary?.authored_likes ?? 0),
-    authoredRepostsTotal: Number(summary?.authored_reposts ?? 0),
+    authoredLikesTotal: summary?.authored_likes ?? null,
+    authoredRepostsTotal: summary?.authored_reposts ?? null,
     xhsStats: {
       noteCount: Number(summary?.xhs_notes ?? 0),
       commentCount: Number(summary?.xhs_comments ?? 0),
@@ -807,6 +830,54 @@ export function getFeedPage(
   };
 }
 
+// Select across the whole thread before applying display limits. A quoted post can
+// belong to a different conversation, and a parent ID alone is not a retweet.
+function getXConversation(db: SqlExecutor, id: string) {
+  const rows = db.queryAll<RawPostRow & { references_json: string }>(
+    `SELECT ${POST_SELECT_COLUMNS}, p.references_json
+     FROM posts p LEFT JOIN users u ON u.id = p.author_id
+     WHERE p.source = 'x' AND p.id <> ? AND p.is_target_authored = 0 AND p.availability = 'available'
+       AND ((p.is_reply = 1 AND (p.reply_to_id = ? OR p.root_post_id = ? OR p.conversation_id = ?))
+         OR p.quoted_id = ? OR (p.is_repost = 1 AND instr(p.references_json, ?) > 0))
+     ORDER BY p.id_num DESC`,
+    [id, id, id, id, id, id],
+  );
+  const replies: PostItem[] = [];
+  const reposts: PostItem[] = [];
+  for (const row of rows) {
+    if (row.is_repost) {
+      try {
+        const refs = JSON.parse(row.references_json);
+        if (Array.isArray(refs) && refs.some((ref) => ref?.type === "retweeted" && ref.id === id)) {
+          reposts.push(mapPostRow(row));
+        }
+      } catch { /* An invalid reference cannot establish a connection. */ }
+      continue;
+    }
+    const post = mapPostRow(row);
+    // Resolve overlap before counting or ranking. A reply can also quote the
+    // original, including when it falls outside the 50 displayed replies.
+    const isReplyHere = post.isReply && (
+      post.replyToId === id || post.conversationId === id ||
+      (post.rootPostId === id && post.quotedId !== id)
+    );
+    if (isReplyHere) {
+      replies.push(post);
+    } else if (post.quotedId === id) {
+      reposts.push(post);
+    }
+  }
+  // Stable sorting retains descending Snowflake order for ties.
+  const hottest = (a: PostItem, b: PostItem) => heat(b.metrics) - heat(a.metrics);
+  const topReplies = replies.sort(hottest).slice(0, THREAD_LIMIT);
+  const topReposts = reposts.sort(hottest).slice(0, THREAD_LIMIT);
+  return {
+    replies: topReplies,
+    quotes: topReposts.filter(p => p.isQuote),
+    conversation: { sentiment: summarizeReactions(replies), repostTotal: reposts.length, reposts: topReposts },
+  };
+}
+
 export function getPostDetail(db: SqlExecutor, postId: string): PostDetailResult | null {
   const trimmed = postId.trim();
   if (!trimmed) return null;
@@ -857,15 +928,20 @@ export function getPostDetail(db: SqlExecutor, postId: string): PostDetailResult
     }
   }
 
-  const conversationAnchor = post.isTargetAuthored || (!post.isReply && post.source === "xhs")
-    ? post.id
-    : (post.conversationId ?? post.rootPostId ?? post.id);
+  if (post.source === "x") {
+    const thread = post.isTargetAuthored && !post.isRepost
+      ? getXConversation(db, post.id)
+      : { replies: [], quotes: [], conversation: null };
+    return { post, rootPost, parentChain, ...thread };
+  }
+  const conversationAnchor = post.isReply ? (post.conversationId ?? post.rootPostId ?? post.id) : post.id;
 
   const replyRows = db.queryAll<RawPostRow>(
     `SELECT ${POST_SELECT_COLUMNS}
      FROM posts p
      LEFT JOIN users u ON u.id = p.author_id
      WHERE p.id != ?
+       AND p.source = 'xhs'
        AND p.is_repost = 0
        AND p.is_reply = 1
        AND (
@@ -882,7 +958,7 @@ export function getPostDetail(db: SqlExecutor, postId: string): PostDetailResult
     `SELECT ${POST_SELECT_COLUMNS}
      FROM posts p
      LEFT JOIN users u ON u.id = p.author_id
-     WHERE p.quoted_id = ? AND p.is_repost = 0
+     WHERE p.source = 'xhs' AND p.quoted_id = ? AND p.is_repost = 0
      ORDER BY ${ENGAGEMENT_ORDER_SQL}
      LIMIT 100`,
     [post.id],
@@ -894,6 +970,7 @@ export function getPostDetail(db: SqlExecutor, postId: string): PostDetailResult
     parentChain,
     replies: replyRows.map(mapPostRow),
     quotes: quoteRows.map(mapPostRow),
+    conversation: null,
   };
 }
 
@@ -921,13 +998,13 @@ export function getDatabaseSummary(db: SqlExecutor): DatabaseSummary {
        SUM(CASE WHEN source = 'xhs' AND is_reply = 0 THEN 1 ELSE 0 END) AS xhs_notes,
        SUM(CASE WHEN source = 'xhs' AND is_reply = 1 THEN 1 ELSE 0 END) AS xhs_comments,
        SUM(CASE WHEN is_target_authored = 1 THEN 1 ELSE 0 END) AS authored_posts,
-       SUM(CASE WHEN is_target_authored = 0 AND is_repost = 0 THEN 1 ELSE 0 END) AS feedback_posts,
+       SUM(CASE WHEN is_target_authored = 0 AND ${INCLUDED_POST} THEN 1 ELSE 0 END) AS feedback_posts,
        SUM(CASE WHEN is_mention = 1 AND is_target_authored = 0 AND is_repost = 0 THEN 1 ELSE 0 END) AS mention_posts,
        SUM(CASE WHEN is_reply = 1 AND is_target_authored = 0 AND is_repost = 0 THEN 1 ELSE 0 END) AS reply_posts,
        SUM(CASE WHEN is_quote = 1 AND is_target_authored = 0 AND is_repost = 0 THEN 1 ELSE 0 END) AS quote_posts,
        MIN(created_at) AS earliest_at,
        MAX(created_at) AS latest_at
-     FROM posts`,
+     FROM posts p`,
   );
 
   const userCountRow = db.queryOne<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM users");

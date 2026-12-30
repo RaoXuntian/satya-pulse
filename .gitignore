@@ -2,6 +2,8 @@
 /.next/
 /out/
 /.test-build/
+/test-results/
+/playwright-report/
 /vm-artifacts/
 /public/wasm/
 *.sqlite

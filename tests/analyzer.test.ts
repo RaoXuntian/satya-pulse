@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  engagementWeight,
+  heat,
+  summarizeReactions,
+  type Reaction,
+} from "../src/lib/analyze/engagement.ts";
+import {
   analyzePostText,
   detectOpinionTags,
   detectProducts,
@@ -109,5 +115,69 @@ describe("analyzePostText, detectThemes, detectProducts & detectOpinionTags", ()
 
     const urlOnly = analyzePostText("https://x.com/satyanadella/status/12345");
     assert.equal(urlOnly.validity, "empty");
+  });
+});
+
+describe("MSFT context", () => {
+  it("reserves market language for cashtag discussions and handles negation", () => {
+    assert.equal(analyzePostText("Microsoft $MSFT looks undervalued").sentiment, "positive");
+    assert.equal(analyzePostText("Not bullish on $MSFT").sentiment, "negative");
+    assert.equal(analyzePostText("$MSFT is not overvalued").sentiment, "positive");
+    assert.equal(analyzePostText("$MSFT missed earnings estimates").sentiment, "negative");
+    assert.equal(analyzePostText("$MSFT 微软不及预期").sentiment, "negative");
+    assert.equal(analyzePostText("$MSFT 微软看多").sentiment, "positive");
+    assert.equal(analyzePostText("Bullish on this").sentiment, "neutral");
+  });
+
+  it("distinguishes product usage from market commentary", () => {
+    const market = analyzePostText("$MSFT engineering teams discuss the earnings outlook");
+    assert.deepEqual(market.products, ["microsoft"]);
+    assert.ok(!market.themes.includes("m365/enterprise"));
+    const email = analyzePostText("$MSFT Outlook mail crashes after login issues");
+    assert.ok(email.products.includes("outlook"));
+    assert.ok(email.opinionTags.includes("crash_bug"));
+    assert.ok(email.opinionTags.includes("sync_login"));
+    assert.ok(detectProducts("$MSFT Teams video calls").includes("teams"));
+    assert.ok(detectOpinionTags("Copilot saves me hours").includes("ai_efficiency"));
+    assert.deepEqual(analyzePostText("https://example.org/teams/azure").products, []);
+  });
+});
+
+describe("Conversation sentiment", () => {
+  it("uses explicit interactions, ignores invalid metrics and dampens large values", () => {
+    assert.equal(heat({ likeCount: 5, replyCount: 2, bookmarkCount: 2, repostCount: 3, quoteCount: 1 }), 19);
+    assert.equal(heat({ likeCount: -1, repostCount: NaN, replyCount: Infinity }), 0);
+    assert.equal(engagementWeight({}), 1);
+    assert.equal(engagementWeight({ bookmarkCount: 2 }), 1 + Math.log1p(4));
+  });
+
+  it("keeps all scored reactions in the denominator and lets a popular comment matter", () => {
+    const cold: Reaction = { sentiment: "positive", analysisValidity: "ok", metrics: {} };
+    const hot: Reaction = {
+      sentiment: "negative", analysisValidity: "ok", metrics: { likeCount: 99 },
+      themes: ["azure/cloud"],
+    };
+    const sample = summarizeReactions([
+      cold, cold, hot, { ...cold, sentiment: "neutral" },
+      { ...hot, analysisValidity: "empty" }, { ...hot, sentiment: "uncertain" },
+    ]);
+    assert.equal(sample.total, 6);
+    assert.equal(sample.scored, 4);
+    assert.equal(sample.excluded, 2);
+    assert.equal(sample.withInteractions, 1);
+    assert.equal(sample.unweightedNet, 25);
+    assert.equal(sample.lean, "negative");
+    assert.ok((sample.net ?? 0) < -40);
+    assert.deepEqual(sample.topics, ["azure/cloud"]);
+    assert.ok(Math.abs(Object.values(sample.shares).reduce((a, b) => a + b, 0) - 100) < 1e-8);
+    assert.equal(summarizeReactions(Array.from({ length: 122 }, () => cold)).scored, 122);
+  });
+
+  it("distinguishes an empty sample from a scored neutral day", () => {
+    assert.equal(summarizeReactions([]).net, null);
+    assert.equal(summarizeReactions([]).lean, "uncertain");
+    const quiet = summarizeReactions([{ sentiment: "neutral", analysisValidity: "ok", metrics: {} }]);
+    assert.equal(quiet.net, 0);
+    assert.equal(quiet.lean, "neutral");
   });
 });
