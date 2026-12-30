@@ -53,7 +53,10 @@ export function SqliteProvider({ children }: { children: ReactNode }) {
       setState({ status: "loading" });
     }
 
-    openBrowserSqliteDatabase(`/data/satya.sqlite?v=${trigger}`)
+    openBrowserSqliteDatabase({
+      xUrl: `/data/satya.sqlite?v=${trigger}`,
+      xhsUrl: `/data/xhs.sqlite?v=${trigger}`,
+    })
       .then((conn) => {
         if (cancelled) {
           conn.close();

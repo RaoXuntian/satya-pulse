@@ -1,12 +1,22 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { analyzePostText } from "../analyze/analyzer.ts";
+import {
+  ANALYZER_VERSION,
+  analyzePostText,
+  detectOpinionTags,
+  detectProducts,
+  type OpinionTagKey,
+  type ProductKey,
+  type Sentiment,
+} from "../analyze/analyzer.ts";
 import {
   DEFAULT_TARGET_USER_ID,
   SCHEMA_VERSION,
   SQLITE_SCHEMA_DDL,
+  SQLITE_V2_INDEXES_DDL,
   TARGET_USERNAME,
+  type DataSource,
   type SqlExecutor,
   type SqlScalar,
   type SyncCursorRecord,
@@ -18,18 +28,34 @@ export interface PostReferenceInput {
   readonly id: string;
 }
 
+export interface PostAnalysisOverride {
+  readonly sentiment?: Sentiment;
+  readonly score?: number | null;
+  readonly products?: readonly ProductKey[];
+  readonly opinionTags?: readonly OpinionTagKey[];
+  readonly opinionSummary?: string | null;
+  readonly analyzerVersion?: string;
+}
+
 export interface UpsertPostInput {
   readonly id: string;
+  readonly source?: DataSource;
   readonly authorId: string | null;
+  readonly title?: string | null;
   readonly text: string | null;
   readonly lang?: string | null;
   readonly createdAt: string | null;
   readonly conversationId?: string | null;
+  readonly sourceUrl?: string | null;
+  readonly searchKeyword?: string | null;
   readonly availability?: "available" | "unavailable" | "deleted" | "unknown";
   readonly discoveredVia: string;
   readonly isMention?: boolean;
+  /** X can display a reply recipient without a parent post ID. */
+  readonly isReply?: boolean;
   readonly rootPostId?: string | null;
   readonly references?: readonly PostReferenceInput[];
+  readonly analysisOverride?: PostAnalysisOverride;
   readonly metrics?: {
     readonly likeCount?: number | null;
     readonly repostCount?: number | null;
@@ -45,12 +71,46 @@ export function resolveDefaultDbPath(customPath?: string): string {
   return path.resolve(process.cwd(), configured);
 }
 
+export function resolveDefaultXhsDbPath(customPath?: string): string {
+  const configured = customPath ?? process.env.SATYA_PULSE_XHS_DB_PATH ?? "public/data/xhs.sqlite";
+  return path.resolve(process.cwd(), configured);
+}
+
+export function computePostIdNum(id: string, createdAt: string | null): bigint {
+  if (/^\d+$/.test(id)) {
+    return BigInt(id);
+  }
+  if (createdAt) {
+    const parsedMs = Date.parse(createdAt);
+    if (Number.isFinite(parsedMs) && parsedMs > 0) {
+      return BigInt(Math.floor(parsedMs));
+    }
+  }
+  const hexMatch = /^(?:xhs(?:_c)?:)?([0-9a-f]{8})/i.exec(id);
+  if (hexMatch) {
+    const sec = Number.parseInt(hexMatch[1], 16);
+    if (Number.isFinite(sec) && sec > 0) {
+      return BigInt(sec) * 1000n;
+    }
+  }
+  let hash = 2166136261n;
+  for (let i = 0; i < id.length; i++) {
+    hash ^= BigInt(id.charCodeAt(i));
+    hash = (hash * 16777619n) & 0xffffffffn;
+  }
+  return hash === 0n ? 1n : hash;
+}
+
 export class LocalSqliteStore implements SqlExecutor {
   readonly db: DatabaseSync;
   readonly dbPath: string;
 
-  constructor(dbPath: string = ":memory:") {
+  constructor(dbPath: string = ":memory:", { readOnly = false } = {}) {
     this.dbPath = dbPath;
+    if (readOnly) {
+      this.db = new DatabaseSync(dbPath, { readOnly: true });
+      return;
+    }
     if (dbPath !== ":memory:") {
       mkdirSync(path.dirname(dbPath), { recursive: true });
     }
@@ -60,9 +120,84 @@ export class LocalSqliteStore implements SqlExecutor {
     this.db.exec("PRAGMA synchronous = NORMAL;");
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec(SQLITE_SCHEMA_DDL);
+    this.migrateToV2();
     this.setMetaIfAbsent("schema_version", SCHEMA_VERSION);
     this.setMetaIfAbsent("target_username", TARGET_USERNAME);
     this.setMetaIfAbsent("target_user_id", DEFAULT_TARGET_USER_ID);
+  }
+
+  private migrateToV2(): void {
+    const userCols = new Set(
+      this.queryAll<{ name: string }>("PRAGMA table_info(users)").map((c) => c.name),
+    );
+    if (!userCols.has("source")) {
+      this.db.exec("ALTER TABLE users ADD COLUMN source TEXT NOT NULL DEFAULT 'x';");
+    }
+
+    const postCols = new Set(
+      this.queryAll<{ name: string }>("PRAGMA table_info(posts)").map((c) => c.name),
+    );
+    const additions: readonly [string, string][] = [
+      ["source", "ALTER TABLE posts ADD COLUMN source TEXT NOT NULL DEFAULT 'x';"],
+      ["title", "ALTER TABLE posts ADD COLUMN title TEXT;"],
+      ["source_url", "ALTER TABLE posts ADD COLUMN source_url TEXT;"],
+      ["search_keyword", "ALTER TABLE posts ADD COLUMN search_keyword TEXT;"],
+      ["product_tags_json", "ALTER TABLE posts ADD COLUMN product_tags_json TEXT NOT NULL DEFAULT '[]';"],
+      ["opinion_tags_json", "ALTER TABLE posts ADD COLUMN opinion_tags_json TEXT NOT NULL DEFAULT '[]';"],
+      ["opinion_summary", "ALTER TABLE posts ADD COLUMN opinion_summary TEXT;"],
+    ];
+
+    let schemaChanged = false;
+    for (const [col, ddl] of additions) {
+      if (!postCols.has(col)) {
+        this.db.exec(ddl);
+        schemaChanged = true;
+      }
+    }
+
+    // Create v2 indexes AFTER all ALTER TABLE statements have run.
+    this.db.exec(SQLITE_V2_INDEXES_DDL);
+
+    const prevVersion = this.getMeta("schema_version");
+    const needsBackfill = schemaChanged || (prevVersion !== null && prevVersion !== SCHEMA_VERSION);
+
+    if (needsBackfill) {
+      const rows = this.queryAll<{
+        id: string;
+        title: string | null;
+        text: string | null;
+        search_keyword: string | null;
+        product_tags_json: string;
+        opinion_tags_json: string;
+        analyzer_version: string;
+      }>(
+        `SELECT id, title, text, search_keyword, product_tags_json, opinion_tags_json, analyzer_version
+         FROM posts
+         WHERE (product_tags_json = '[]' OR opinion_tags_json = '[]')
+           AND analyzer_version != ?`,
+        [ANALYZER_VERSION],
+      );
+
+      if (rows.length > 0) {
+        const updateStmt = this.db.prepare(
+          `UPDATE posts
+           SET product_tags_json = ?, opinion_tags_json = ?
+           WHERE id = ?`,
+        );
+        this.transaction(() => {
+          for (const row of rows) {
+            const combined = row.title && row.text
+              ? `${row.title}\n${row.text}`
+              : (row.title ?? row.text ?? "");
+            const products = detectProducts(combined, row.search_keyword);
+            const opinionTags = detectOpinionTags(combined);
+            updateStmt.run(JSON.stringify(products), JSON.stringify(opinionTags), row.id);
+          }
+        });
+      }
+
+      this.setMeta("schema_version", SCHEMA_VERSION);
+    }
   }
 
   close(): void {
@@ -136,10 +271,11 @@ export class LocalSqliteStore implements SqlExecutor {
     if (users.length === 0) return 0;
     const stmt = this.db.prepare(`
       INSERT INTO users (
-        id, username, name, avatar_url, verified_type,
+        id, source, username, name, avatar_url, verified_type,
         followers_count, following_count, tweet_count, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
+        source = COALESCE(excluded.source, users.source),
         username = COALESCE(excluded.username, users.username),
         name = COALESCE(excluded.name, users.name),
         avatar_url = COALESCE(excluded.avatar_url, users.avatar_url),
@@ -155,6 +291,7 @@ export class LocalSqliteStore implements SqlExecutor {
       if (!user.id) continue;
       stmt.run(
         user.id,
+        user.source ?? (user.id.startsWith("xhs_u:") ? "xhs" : "x"),
         user.username,
         user.name,
         user.avatarUrl,
@@ -169,41 +306,47 @@ export class LocalSqliteStore implements SqlExecutor {
     return count;
   }
 
-  upsertPosts(posts: readonly UpsertPostInput[], nowIso = new Date().toISOString()): number {
+  upsertPosts(posts: readonly UpsertPostInput[], nowIso = new Date().toISOString(), { reconcile = true } = {}): number {
     if (posts.length === 0) return 0;
     const targetUserId = this.getTargetUserId();
 
     // Ensure stub user rows exist for any author_id referenced by posts so FK constraints never fail.
     const ensureAuthorStmt = this.db.prepare(`
-      INSERT INTO users (id, updated_at) VALUES (?, ?)
+      INSERT INTO users (id, source, updated_at) VALUES (?, ?, ?)
       ON CONFLICT(id) DO NOTHING
     `);
 
     const upsertPostStmt = this.db.prepare(`
       INSERT INTO posts (
-        id, id_num, author_id, text, lang, created_at, created_day,
-        conversation_id, availability,
+        id, id_num, source, author_id, title, text, lang, created_at, created_day,
+        conversation_id, source_url, search_keyword, availability,
         is_target_authored, is_mention, is_reply, is_quote, is_repost,
         reply_to_id, quoted_id, root_post_id, reply_depth, discovered_via,
         like_count, repost_count, reply_count, quote_count, bookmark_count, impression_count,
-        sentiment, sentiment_score, analysis_validity, themes_json, analyzer_version,
+        sentiment, sentiment_score, analysis_validity, themes_json,
+        product_tags_json, opinion_tags_json, opinion_summary, analyzer_version,
         references_json, collected_at, updated_at
       ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?,
-        ?, ?,
+        ?, ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?,
         ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?, ?,
         ?, ?, ?
       )
       ON CONFLICT(id) DO UPDATE SET
+        source = COALESCE(excluded.source, posts.source),
         author_id = COALESCE(excluded.author_id, posts.author_id),
+        title = COALESCE(excluded.title, posts.title),
         text = COALESCE(excluded.text, posts.text),
         lang = COALESCE(excluded.lang, posts.lang),
         created_at = COALESCE(excluded.created_at, posts.created_at),
         created_day = COALESCE(excluded.created_day, posts.created_day),
         conversation_id = COALESCE(excluded.conversation_id, posts.conversation_id),
+        source_url = COALESCE(excluded.source_url, posts.source_url),
+        search_keyword = COALESCE(excluded.search_keyword, posts.search_keyword),
         availability = CASE
           WHEN posts.availability = 'deleted' THEN 'deleted'
           WHEN excluded.availability = 'unknown' THEN posts.availability
@@ -224,20 +367,56 @@ export class LocalSqliteStore implements SqlExecutor {
         quote_count = COALESCE(excluded.quote_count, posts.quote_count),
         bookmark_count = COALESCE(excluded.bookmark_count, posts.bookmark_count),
         impression_count = COALESCE(excluded.impression_count, posts.impression_count),
-        sentiment = CASE WHEN excluded.text IS NOT NULL THEN excluded.sentiment ELSE posts.sentiment END,
-        sentiment_score = CASE WHEN excluded.text IS NOT NULL THEN excluded.sentiment_score ELSE posts.sentiment_score END,
-        analysis_validity = CASE WHEN excluded.text IS NOT NULL THEN excluded.analysis_validity ELSE posts.analysis_validity END,
-        themes_json = CASE WHEN excluded.text IS NOT NULL THEN excluded.themes_json ELSE posts.themes_json END,
-        analyzer_version = CASE WHEN excluded.text IS NOT NULL THEN excluded.analyzer_version ELSE posts.analyzer_version END,
+        sentiment = CASE
+          WHEN excluded.analyzer_version LIKE 'llm:%' THEN excluded.sentiment
+          WHEN posts.analyzer_version LIKE 'llm:%' AND excluded.analyzer_version NOT LIKE 'llm:%' THEN posts.sentiment
+          WHEN excluded.text IS NOT NULL OR excluded.title IS NOT NULL THEN excluded.sentiment
+          ELSE posts.sentiment
+        END,
+        sentiment_score = CASE
+          WHEN excluded.analyzer_version LIKE 'llm:%' THEN excluded.sentiment_score
+          WHEN posts.analyzer_version LIKE 'llm:%' AND excluded.analyzer_version NOT LIKE 'llm:%' THEN posts.sentiment_score
+          WHEN excluded.text IS NOT NULL OR excluded.title IS NOT NULL THEN excluded.sentiment_score
+          ELSE posts.sentiment_score
+        END,
+        analysis_validity = CASE
+          WHEN excluded.analyzer_version LIKE 'llm:%' THEN excluded.analysis_validity
+          WHEN posts.analyzer_version LIKE 'llm:%' AND excluded.analyzer_version NOT LIKE 'llm:%' THEN posts.analysis_validity
+          WHEN excluded.text IS NOT NULL OR excluded.title IS NOT NULL THEN excluded.analysis_validity
+          ELSE posts.analysis_validity
+        END,
+        themes_json = CASE WHEN excluded.text IS NOT NULL OR excluded.title IS NOT NULL THEN excluded.themes_json ELSE posts.themes_json END,
+        product_tags_json = CASE
+          WHEN excluded.analyzer_version LIKE 'llm:%' THEN excluded.product_tags_json
+          WHEN posts.analyzer_version LIKE 'llm:%' AND excluded.analyzer_version NOT LIKE 'llm:%' THEN posts.product_tags_json
+          WHEN excluded.text IS NOT NULL OR excluded.title IS NOT NULL THEN excluded.product_tags_json
+          ELSE posts.product_tags_json
+        END,
+        opinion_tags_json = CASE
+          WHEN excluded.analyzer_version LIKE 'llm:%' THEN excluded.opinion_tags_json
+          WHEN posts.analyzer_version LIKE 'llm:%' AND excluded.analyzer_version NOT LIKE 'llm:%' THEN posts.opinion_tags_json
+          WHEN excluded.text IS NOT NULL OR excluded.title IS NOT NULL THEN excluded.opinion_tags_json
+          ELSE posts.opinion_tags_json
+        END,
+        opinion_summary = COALESCE(excluded.opinion_summary, posts.opinion_summary),
+        analyzer_version = CASE
+          WHEN excluded.analyzer_version LIKE 'llm:%' THEN excluded.analyzer_version
+          WHEN posts.analyzer_version LIKE 'llm:%' AND excluded.analyzer_version NOT LIKE 'llm:%' THEN posts.analyzer_version
+          WHEN excluded.text IS NOT NULL OR excluded.title IS NOT NULL THEN excluded.analyzer_version
+          ELSE posts.analyzer_version
+        END,
         references_json = CASE WHEN excluded.references_json != '[]' THEN excluded.references_json ELSE posts.references_json END,
         updated_at = excluded.updated_at
     `);
 
     let saved = 0;
     for (const post of posts) {
-      if (!/^\d+$/.test(post.id)) continue;
+      const trimmedId = post.id?.trim();
+      if (!trimmedId) continue;
+
+      const source: DataSource = post.source ?? (trimmedId.startsWith("xhs") ? "xhs" : "x");
       if (post.authorId) {
-        ensureAuthorStmt.run(post.authorId, nowIso);
+        ensureAuthorStmt.run(post.authorId, source, nowIso);
       }
 
       const refs = post.references ?? [];
@@ -246,32 +425,60 @@ export class LocalSqliteStore implements SqlExecutor {
       const repostRef = refs.find((r) => r.type === "retweeted");
 
       const isRepost = Boolean(repostRef && !replyRef && !quoteRef);
-      const isTargetAuthored = post.authorId === targetUserId;
-      const mentionsHandle = Boolean(post.text && /@satyanadella\b/iu.test(post.text));
+      const isTargetAuthored = source === "x" && post.authorId === targetUserId;
+      const mentionsHandle = source === "x" && Boolean(post.text && /@satyanadella\b/iu.test(post.text));
       const isMention = Boolean(post.isMention || mentionsHandle);
-      const isReply = Boolean(replyRef);
+      const isReply = Boolean(replyRef || post.isReply);
       const isQuote = Boolean(quoteRef);
 
       const availability = post.availability ?? "available";
-      const analysis = analyzePostText(post.text, availability);
+      const baseAnalysis = analyzePostText(post.text, availability, {
+        title: post.title,
+        searchKeyword: post.searchKeyword,
+      });
+
+      const override = post.analysisOverride;
+      const sentiment: Sentiment = override?.sentiment ?? baseAnalysis.sentiment;
+      const sentimentScore = override?.score !== undefined ? override.score : baseAnalysis.score;
+      const products = override?.products && override.products.length > 0
+        ? Array.from(new Set([...baseAnalysis.products, ...override.products]))
+        : baseAnalysis.products;
+      const opinionTags = override?.opinionTags && override.opinionTags.length > 0
+        ? Array.from(new Set([...baseAnalysis.opinionTags, ...override.opinionTags]))
+        : baseAnalysis.opinionTags;
+      const opinionSummary = override?.opinionSummary ?? null;
+      const analyzerVersion = override?.analyzerVersion ?? baseAnalysis.analyzerVersion;
+
       const createdDay = post.createdAt ? post.createdAt.slice(0, 10) : null;
 
       let rootPostId = post.rootPostId ?? null;
-      let replyDepth: number | null = isTargetAuthored && !isReply ? 0 : null;
-      if (!rootPostId && quoteRef) {
+      let replyDepth: number | null = null;
+      if (isTargetAuthored && !isReply && !isRepost) {
+        rootPostId = rootPostId ?? trimmedId;
+        replyDepth = 0;
+      } else if (source === "xhs" && !isReply && !isQuote && !isRepost) {
+        rootPostId = rootPostId ?? trimmedId;
+        replyDepth = 0;
+      } else if (replyRef && replyRef.id === rootPostId) {
+        replyDepth = 1;
+      } else if (!rootPostId && quoteRef && !isReply) {
         rootPostId = quoteRef.id;
         replyDepth = 1;
       }
 
       upsertPostStmt.run(
-        post.id,
-        BigInt(post.id),
+        trimmedId,
+        computePostIdNum(trimmedId, post.createdAt),
+        source,
         post.authorId,
+        post.title ?? null,
         post.text,
-        post.lang ?? null,
+        post.lang ?? (source === "xhs" ? "zh" : null),
         post.createdAt,
         createdDay,
         post.conversationId ?? null,
+        post.sourceUrl ?? null,
+        post.searchKeyword ?? null,
         availability,
         isTargetAuthored ? 1 : 0,
         isMention ? 1 : 0,
@@ -289,11 +496,14 @@ export class LocalSqliteStore implements SqlExecutor {
         post.metrics?.quoteCount ?? null,
         post.metrics?.bookmarkCount ?? null,
         post.metrics?.impressionCount ?? null,
-        analysis.sentiment,
-        analysis.score,
-        analysis.validity,
-        JSON.stringify(analysis.themes),
-        analysis.analyzerVersion,
+        sentiment,
+        sentimentScore,
+        override?.sentiment ? "ok" : baseAnalysis.validity,
+        JSON.stringify(baseAnalysis.themes),
+        JSON.stringify(products),
+        JSON.stringify(opinionTags),
+        opinionSummary,
+        analyzerVersion,
         JSON.stringify(refs),
         nowIso,
         nowIso,
@@ -301,25 +511,26 @@ export class LocalSqliteStore implements SqlExecutor {
       saved++;
     }
 
-    this.reconcileReplyTree();
+    if (reconcile) this.reconcileReplyTree();
     this.setMeta("last_updated_at", nowIso);
     return saved;
   }
 
   /**
    * Propagates root_post_id and reply_depth down reply chains rooted at Satya's posts
-   * or mentioned focal posts.
+   * or Xiaohongshu root notes.
    */
   reconcileReplyTree(): void {
-    // Anchor root posts (Satya-authored roots have depth 0).
+    // Anchor root posts (Satya-authored roots & XHS root notes have depth 0).
     this.db.exec(`
       UPDATE posts
       SET root_post_id = id, reply_depth = 0
-      WHERE is_target_authored = 1 AND is_reply = 0 AND is_repost = 0
+      WHERE is_reply = 0 AND is_repost = 0
+        AND (is_target_authored = 1 OR source = 'xhs')
         AND (root_post_id IS NULL OR reply_depth IS NULL);
     `);
 
-    // Direct replies to any Satya post have depth 1.
+    // Direct replies to any root post (depth 0) have depth 1.
     this.db.exec(`
       UPDATE posts
       SET
@@ -329,10 +540,10 @@ export class LocalSqliteStore implements SqlExecutor {
         ),
         reply_depth = 1
       WHERE is_reply = 1
-        AND reply_to_id IN (SELECT id FROM posts WHERE is_target_authored = 1);
+        AND reply_to_id IN (SELECT id FROM posts WHERE is_target_authored = 1 OR (source = 'xhs' AND is_reply = 0));
     `);
 
-    // Propagate up to 5 hops down nested reply threads.
+    // Propagate up to 6 hops down nested reply threads.
     for (let depth = 2; depth <= 6; depth++) {
       const changes = this.db
         .prepare(
@@ -350,13 +561,13 @@ export class LocalSqliteStore implements SqlExecutor {
       if (changes === 0) break;
     }
 
-    // Fallback: if conversation_id matches a known Satya root post, link root_post_id even when an intermediate parent is missing.
+    // Fallback: if conversation_id matches a known root post, link root_post_id even when an intermediate parent is missing.
     this.db.exec(`
       UPDATE posts
       SET root_post_id = conversation_id
       WHERE root_post_id IS NULL
         AND conversation_id IS NOT NULL
-        AND conversation_id IN (SELECT id FROM posts WHERE is_target_authored = 1);
+        AND conversation_id IN (SELECT id FROM posts WHERE is_target_authored = 1 OR (source = 'xhs' AND is_reply = 0));
     `);
   }
 
@@ -365,7 +576,8 @@ export class LocalSqliteStore implements SqlExecutor {
       `SELECT DISTINCT p.reply_to_id AS parent_id
        FROM posts p
        LEFT JOIN posts parent ON parent.id = p.reply_to_id
-       WHERE p.reply_to_id IS NOT NULL
+       WHERE p.source = 'x'
+         AND p.reply_to_id IS NOT NULL
          AND parent.id IS NULL
        LIMIT ?`,
       [limit],
@@ -375,7 +587,8 @@ export class LocalSqliteStore implements SqlExecutor {
 
   getProfileUpdatedAt(userId: string): string | null {
     const row = this.queryOne<{ updated_at: string }>(
-      "SELECT updated_at FROM users WHERE id = ?",
+      `SELECT updated_at FROM users WHERE id = ?
+       AND COALESCE(avatar_url, verified_type, followers_count, following_count, tweet_count) IS NOT NULL`,
       [userId],
     );
     return row?.updated_at ?? null;
@@ -389,7 +602,8 @@ export class LocalSqliteStore implements SqlExecutor {
       `SELECT p.id AS post_id, p.author_id AS author_id
        FROM posts p
        LEFT JOIN users u ON u.id = p.author_id
-       WHERE p.author_id IS NOT NULL
+       WHERE p.source = 'x'
+         AND p.author_id IS NOT NULL
          AND (u.username IS NULL OR u.username = '')
        GROUP BY p.author_id
        HAVING MAX(COALESCE(p.like_count, 0) + COALESCE(p.repost_count, 0) * 2) >= 0
@@ -425,7 +639,8 @@ export class LocalSqliteStore implements SqlExecutor {
     }>(
       `SELECT id, conversation_id, created_at, like_count, repost_count, reply_count, quote_count
        FROM posts
-       WHERE is_target_authored = 1
+       WHERE source = 'x'
+         AND is_target_authored = 1
          AND is_repost = 0
          AND created_at IS NOT NULL
          AND created_at >= ?
@@ -441,6 +656,14 @@ export class LocalSqliteStore implements SqlExecutor {
       replyCount: Number(row.reply_count ?? 0),
       quoteCount: Number(row.quote_count ?? 0),
     }));
+  }
+
+  getExistingPostReplyCount(postId: string): number {
+    const row = this.queryOne<{ cnt: number }>(
+      "SELECT COUNT(*) AS cnt FROM posts WHERE root_post_id = ? AND is_reply = 1",
+      [postId],
+    );
+    return Number(row?.cnt ?? 0);
   }
 
   getCursor(streamKey: string): SyncCursorRecord | null {
@@ -475,7 +698,9 @@ export class LocalSqliteStore implements SqlExecutor {
     readonly nowIso?: string;
   }): void {
     const existing = this.getCursor(input.streamKey);
-    const mergedSinceId = maxSnowflake(existing?.sinceId ?? null, input.sinceId ?? null);
+    const mergedSinceId = input.streamKey.startsWith("xhs:")
+      ? (input.sinceId ?? existing?.sinceId ?? null)
+      : maxSnowflake(existing?.sinceId ?? null, input.sinceId ?? null);
     const nowIso = input.nowIso ?? new Date().toISOString();
 
     this.db

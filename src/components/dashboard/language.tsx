@@ -3,13 +3,23 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Languages } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { LANGUAGE_STORAGE_KEY, sentimentLabel, themeLabel, translate, type Language } from "./messages";
+import {
+  LANGUAGE_STORAGE_KEY,
+  opinionTagLabel,
+  productLabel,
+  sentimentLabel,
+  themeLabel,
+  translate,
+  type Language,
+} from "./messages";
 
 interface LanguageContextValue {
   readonly language: Language;
   readonly setLanguage: (next: Language) => void;
   readonly t: (key: string) => string;
   readonly tTheme: (theme: string) => string;
+  readonly tProduct: (product: string) => string;
+  readonly tOpinionTag: (tag: string) => string;
   readonly tSentiment: (sentiment: string) => string;
 }
 
@@ -44,11 +54,13 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
 
   const t = useCallback((key: string) => translate(language, key), [language]);
   const tTheme = useCallback((theme: string) => themeLabel(language, theme), [language]);
+  const tProduct = useCallback((product: string) => productLabel(language, product), [language]);
+  const tOpinionTag = useCallback((tag: string) => opinionTagLabel(language, tag), [language]);
   const tSentiment = useCallback((sentiment: string) => sentimentLabel(language, sentiment), [language]);
 
   const value = useMemo(
-    () => ({ language, setLanguage, t, tTheme, tSentiment }),
-    [language, setLanguage, t, tTheme, tSentiment],
+    () => ({ language, setLanguage, t, tTheme, tProduct, tOpinionTag, tSentiment }),
+    [language, setLanguage, t, tTheme, tProduct, tOpinionTag, tSentiment],
   );
 
   return <LanguageContext.Provider value={value}>{children}</LanguageContext.Provider>;

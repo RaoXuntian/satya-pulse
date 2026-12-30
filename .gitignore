@@ -2,10 +2,15 @@
 /.next/
 /out/
 /.test-build/
+/test-results/
+/playwright-report/
 /vm-artifacts/
 /public/wasm/
 *.sqlite
 !public/data/satya.sqlite
+!public/data/xhs.sqlite
+/.tools/
+cookies.json
 *.sqlite-wal
 *.sqlite-shm
 *.sqlite-journal
