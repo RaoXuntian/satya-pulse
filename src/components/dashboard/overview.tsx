@@ -28,6 +28,7 @@ import { DatePicker, QuickDateRanges } from "./date-picker";
 import { useLanguage } from "./language";
 import { formatCompactNumber } from "./messages";
 import { PostCard } from "./post-card";
+import { MarketTrend } from "./market-trend";
 import { SourceSwitcher, useSource } from "./source-context";
 import { useSqlite } from "./sqlite-context";
 
@@ -89,13 +90,13 @@ export function OverviewPage() {
               ? "REDNOTE · MICROSOFT ECOSYSTEM OPINION"
               : "SATYA NADELLA · X & MICROSOFT OBSERVATORY"}
           </p>
-          <h1>
+          <h1 className="text-balance">
             {isXhsMode
               ? (language === "zh"
                   ? "小红书微软产品舆论倾向总览"
                   : "RedNote Microsoft Opinion Overview")
               : (language === "zh"
-                  ? "Satya Nadella 推文与社区舆情总览"
+                  ? <>Satya Nadella{" "}<span className="inline-block">推文与社区舆情总览</span></>
                   : "Satya Nadella Conversation Overview")}
           </h1>
           <p className="mt-2.5 max-w-2xl text-sm leading-6 text-slate-400">
@@ -104,12 +105,18 @@ export function OverviewPage() {
                   ? "围绕 Microsoft、Copilot、Teams、Outlook、Windows、Office 与 Surface 等关键词聚合笔记与评论区反馈，拆解真实好评与痛点。"
                   : "Tracking public opinion across RedNote notes and comments about Microsoft, Copilot, Teams, Outlook, Windows, Office, and Surface.")
               : (language === "zh"
-                  ? "统一聚合 @satyanadella 在 X 的对话与小红书微软产品线讨论，对比不同渠道的舆论温度与高频观点。"
-                  : "Unified intelligence stream across @satyanadella's conversations on X and Microsoft product discussions on RedNote.")}
+                  ? (source === "x"
+                    ? "查看 Satya 原帖的评论倾向，并对照 $MSFT 每日股价和 X 上的市场情绪。"
+                    : "查看 Satya 原帖的评论倾向、$MSFT 每日走势和小红书上的微软产品反馈。")
+                  : (source === "x"
+                    ? "Explore reactions to Satya’s posts and compare daily MSFT price moves with sentiment on X."
+                    : "Explore replies to Satya, MSFT price trends and Microsoft product feedback on RedNote."))}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          <SourceSwitcher counts={stats.sourceCounts} />
+          <div className="hidden lg:block">
+            <SourceSwitcher counts={stats.sourceCounts} />
+          </div>
           <Button asChild size="sm" className="h-9 rounded-full px-4">
             <Link href={isXhsMode ? "/feed/?source=xhs" : "/feed/"}>
               {t("Explore full feed")}
@@ -198,7 +205,7 @@ export function OverviewPage() {
       ) : (
         <>
           {/* Bento KPI Metric Cards */}
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="overview-kpis grid grid-cols-2 gap-2 sm:gap-4 lg:grid-cols-4">
             {isXhsMode ? (
               <>
                 <KpiCard
@@ -249,11 +256,11 @@ export function OverviewPage() {
                 />
                 <KpiCard
                   title={t("Community Feedback")}
-                  value={formatCompactNumber(stats.feedbackCount, language)}
+                  value={stats.feedbackCount.toLocaleString("en-US")}
                   subtitle={
                     source === "all" && stats.sourceCounts.xhs > 0
-                      ? `X ${stats.replyCount} / ${stats.quoteCount} · ${t("RedNote")} ${xhsStats.noteCount + xhsStats.commentCount}`
-                      : `${stats.replyCount} ${t("Replies")} · ${stats.quoteCount} ${t("Quotes")} · ${stats.mentionCount} ${t("Mentions")}`
+                      ? `X ${(stats.sourceCounts.x - stats.authoredCount).toLocaleString("en-US")} · ${t("RedNote")} ${stats.sourceCounts.xhs.toLocaleString("en-US")}`
+                      : `${stats.replyCount.toLocaleString("en-US")} ${t("Replies")} · ${stats.quoteCount.toLocaleString("en-US")} ${t("Quotes")} · ${stats.mentionCount.toLocaleString("en-US")} ${t("Mentions")}`
                   }
                   icon={<MessageSquare className="size-4" />}
                   href="/feed/?role=feedback"
@@ -268,9 +275,11 @@ export function OverviewPage() {
                   orbClass="border-emerald-400/35 bg-emerald-400/15 text-emerald-300 shadow-[0_0_20px_-6px_rgba(52,211,153,0.55)]"
                 />
                 <KpiCard
-                  title={t("Total Posts")}
-                  value={formatCompactNumber(stats.totalPosts, language)}
-                  subtitle={`X ${stats.sourceCounts.x} · ${t("RedNote")} ${stats.sourceCounts.xhs}`}
+                  title={language === "zh" ? "内容流总数" : "Posts in feed"}
+                  value={stats.totalPosts.toLocaleString("en-US")}
+                  subtitle={source === "x"
+                    ? (language === "zh" ? "不含社区纯转帖及仅作上下文的内容" : "Excludes community reposts and context-only posts")
+                    : `X ${stats.sourceCounts.x.toLocaleString("en-US")} · ${t("RedNote")} ${stats.sourceCounts.xhs.toLocaleString("en-US")}`}
                   icon={<Database className="size-4" />}
                   href="/database/"
                   orbClass="border-violet-400/35 bg-violet-400/15 text-violet-300 shadow-[0_0_20px_-6px_rgba(167,139,250,0.5)]"
@@ -278,6 +287,8 @@ export function OverviewPage() {
               </>
             )}
           </div>
+
+          {!isXhsMode && <MarketTrend db={state.db} from={from} through={through} />}
 
           {/* Microsoft Product Sentiment Breakdown & Opinion Signals */}
           {(productBreakdown.length > 0 || opinionTagCounts.length > 0) && (
@@ -890,7 +901,7 @@ function KpiCard({
           {value}
         </p>
         <div className="mt-3.5 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-3">
-          <p className="truncate font-mono text-[11px] text-slate-400">{subtitle}</p>
+          <p className="min-w-0 font-mono text-[11px] leading-relaxed text-slate-400">{subtitle}</p>
           <Link
             href={href}
             aria-label={title}

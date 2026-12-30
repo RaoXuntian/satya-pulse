@@ -1,4 +1,4 @@
-export const ANALYZER_VERSION = "heuristic-lexicon-3";
+export const ANALYZER_VERSION = "heuristic-lexicon-4";
 
 export const THEME_DEFINITIONS = [
   {
@@ -168,21 +168,21 @@ export const OPINION_TAG_DEFINITIONS = [
     polarity: "positive",
     labelEn: "AI Efficiency",
     labelZh: "AI 提效",
-    pattern: /自动纪要|一键生成|写代码快|提效|省时|生产力拉满|真香|神器|效率拉满|解放双手/iu,
+    pattern: /自动纪要|一键生成|写代码快|提效|省时|生产力拉满|真香|神器|效率拉满|解放双手|\b(?:saves? (?:me |us )?(?:hours|time)|boosts? productivity|time[ -]saver|faster coding)\b/iu,
   },
   {
     key: "smooth_ux",
     polarity: "positive",
     labelEn: "Smooth & Sleek",
     labelZh: "流畅与颜值",
-    pattern: /丝滑|流畅|颜值|质感|清爽|ui好看|好用|舒适|美观/iu,
+    pattern: /丝滑|流畅|颜值|质感|清爽|ui好看|好用|舒适|美观|\b(?:intuitive interface|easy to use|smooth experience|clean interface)\b/iu,
   },
   {
     key: "ecosystem_sync",
     polarity: "positive",
     labelEn: "Ecosystem Sync",
     labelZh: "生态协同",
-    pattern: /多端协同|无缝|全家桶|办公刚需|联动|无缝衔接|生态完整/iu,
+    pattern: /多端协同|无缝|全家桶|办公刚需|联动|无缝衔接|生态完整|\b(?:seamless (?:sync|integration)|works across devices)\b/iu,
   },
   {
     key: "workplace_wlb",
@@ -196,42 +196,42 @@ export const OPINION_TAG_DEFINITIONS = [
     polarity: "negative",
     labelEn: "Lag & Bloat",
     labelZh: "卡顿高占用",
-    pattern: /卡顿|巨卡|太卡|卡成\s*ppt|占内存|内存占用|发热|续航崩|转圈圈?|好慢|太慢|臃肿|吃内存/iu,
+    pattern: /卡顿|巨卡|太卡|卡成\s*ppt|占内存|内存占用|发热|续航崩|转圈圈?|好慢|太慢|臃肿|吃内存|\b(?:laggy|bloatware|memory hog|high cpu usage|too slow)\b/iu,
   },
   {
     key: "crash_bug",
     polarity: "negative",
     labelEn: "Crashes & Bugs",
     labelZh: "闪退与Bug",
-    pattern: /闪退|崩溃|蓝屏|死机|报错|\bbugs?\b|抽风|故障|宕机|崩了|挂了|瘫痪|罢工/iu,
+    pattern: /闪退|崩溃|蓝屏|死机|报错|\bbugs?\b|抽风|故障|宕机|崩了|挂了|瘫痪|罢工|\b(?:outages?|crashes|crashing|blue screen|downtime)\b/iu,
   },
   {
     key: "search_ux",
     polarity: "negative",
     labelEn: "Poor UX & Search",
     labelZh: "交互与搜索难用",
-    pattern: /反人类|搜不到|搜索太烂|搜索难用|找不到|难用|逻辑混乱|逆天设计|交互太差/iu,
+    pattern: /反人类|搜不到|搜索太烂|搜索难用|找不到|难用|逻辑混乱|逆天设计|交互太差|\b(?:poor ux|clunky interface|hard to use|broken search)\b/iu,
   },
   {
     key: "sync_login",
     polarity: "negative",
     labelEn: "Sync & Login Issues",
     labelZh: "同步与登录掉线",
-    pattern: /同步失败|掉线|连不上|登录不上|登陆不上|吞文件|收不到通知|延迟高|高延迟|登不上/iu,
+    pattern: /同步失败|掉线|连不上|登录不上|登陆不上|吞文件|收不到通知|延迟高|高延迟|登不上|\b(?:sync failed|sync issues|login issues|cannot log in|can't sign in)\b/iu,
   },
   {
     key: "ai_useless",
     polarity: "negative",
     labelEn: "Weak AI Quality",
     labelZh: "AI 鸡肋/幻觉",
-    pattern: /鸡肋|智商税|幻觉|答非所问|胡说八道|智障|不如\s*chatgpt|不如\s*claude/iu,
+    pattern: /鸡肋|智商税|幻觉|答非所问|胡说八道|智障|不如\s*chatgpt|不如\s*claude|\b(?:hallucinations?|hallucinates|useless ai|ai slop)\b/iu,
   },
   {
     key: "pricing_sub",
     polarity: "negative",
     labelEn: "Expensive Pricing",
     labelZh: "订阅昂贵",
-    pattern: /太贵|涨价|割韭菜|续费贵?|性价比低|吃相难看|收费贵/iu,
+    pattern: /太贵|涨价|割韭菜|续费贵?|性价比低|吃相难看|收费贵|\b(?:price hike|subscription (?:is )?too expensive|subscription price increase)\b/iu,
   },
 ] as const;
 
@@ -341,8 +341,39 @@ const INTENSIFIERS = new Map<string, number>([
 
 const CONTRAST_WORDS = new Set(["but", "however", "yet", "although", "though", "still"]);
 
+// Market language has different meanings in product reviews. Only enable
+// these terms in an explicit MSFT discussion, with normal negation handling.
+const MARKET_POSITIVE = new Set([
+  "bullish", "undervalued", "outperform", "outperforming", "outperformed",
+  "upgraded", "overweight", "upside", "beat-estimates", "buy-rating",
+]);
+const MARKET_NEGATIVE = new Set([
+  "bearish", "overvalued", "underperform", "underperforming", "underperformed",
+  "downgraded", "underweight", "downside", "missed-estimates", "sell-rating",
+]);
+
+function isMarketDiscussion(text: string) {
+  return /\$MSFT\b/iu.test(text);
+}
+
+// A company's earnings outlook and its engineering teams are not apps.
+function productContext(text: string) {
+  if (!isMarketDiscussion(text)) return text;
+  return text
+    .replace(/\b(?:outlook|teams)\b/giu, (word, offset: number) => {
+      const before = text.slice(Math.max(0, offset - 24), offset);
+      const after = text.slice(offset + word.length, offset + word.length + 24);
+      if (/\b(?:microsoft|ms)\s*$/iu.test(before) && !/\b(?:earnings|growth|guidance)\b/iu.test(after)) return word;
+      const app = word.toLowerCase() === "outlook"
+        ? /\b(?:email|mail|calendar|inbox|client|app|sync|hotmail)\b|邮件|邮箱/iu
+        : /\b(?:meeting|meetings|calls?|chat|app|video|slack|zoom)\b|会议|通话/iu;
+      return app.test(before + " " + after) ? word : " ";
+    })
+    .replace(/\b(?:head office|office space|office buildings?|return to (?:the )?office|on the surface|below the surface|word of mouth)\b/giu, " ");
+}
+
 export function detectThemes(rawText: string): readonly ThemeKey[] {
-  const lower = rawText.toLowerCase();
+  const lower = productContext(rawText).toLowerCase();
   const wordTokens = new Set(
     (lower.match(/[a-z0-9+#.-]+/gu) ?? []).flatMap((token) => {
       const trimmed = token.replace(/^[.#+-]+|[.#+-]+$/gu, "");
@@ -367,9 +398,10 @@ export function detectProducts(
 ): readonly ProductKey[] {
   const combined = searchKeyword ? `${rawText}\n${searchKeyword}` : rawText;
   if (!combined.trim()) return [];
+  const context = productContext(combined);
   const matched: ProductKey[] = [];
   for (const def of PRODUCT_DEFINITIONS) {
-    if (def.pattern.test(combined)) {
+    if (def.pattern.test(context)) {
       matched.push(def.key);
     }
   }
@@ -461,16 +493,17 @@ export function analyzePostText(
     };
   }
 
-  const themes = detectThemes(combinedRaw);
-  const products = detectProducts(combinedRaw, options?.searchKeyword);
-  const opinionTags = detectOpinionTags(combinedRaw);
-
   // Strip URLs and @mentions before scoring lexical sentiment so URL slugs/handles do not pollute polarity.
   const cleaned = combinedRaw
     .replace(/https?:\/\/\S+/giu, " ")
     .replace(/@[a-zA-Z0-9_]{1,15}/gu, " ")
     .replace(/\u2019/gu, "'")
     .trim();
+
+  const themes = detectThemes(cleaned);
+  const products = detectProducts(cleaned, options?.searchKeyword);
+  const opinionTags = detectOpinionTags(cleaned);
+  const market = isMarketDiscussion(cleaned) || options?.searchKeyword?.toUpperCase() === "$MSFT";
 
   if (!cleaned) {
     return {
@@ -507,8 +540,17 @@ export function analyzePostText(
   const negEmoticons = cleaned.match(ZH_NEGATIVE_EMOTICONS);
   if (negEmoticons) negTotal += negEmoticons.length * 0.9;
 
-  // Remove XHS bracket emoticons so their inner words aren't double-counted.
-  const textWithoutEmoticons = cleaned
+  // Keep market phrases within the existing negation and contrast logic.
+  const marketText = market ? cleaned
+    .replace(/(?:不|没|未)(?:看多|低估|超预期)/gu, " bearish ")
+    .replace(/(?:不|没|未)(?:看空|高估)/gu, " bullish ")
+    .replace(/\bbeats? (?:earnings |revenue )?(?:estimates|expectations)\b/giu, "beat-estimates")
+    .replace(/\bmiss(?:ed|es)? (?:earnings |revenue )?(?:estimates|expectations)\b/giu, "missed-estimates")
+    .replace(/\b(buy|sell) rating\b/giu, "$1-rating")
+    .replace(/看多|低估|超预期/gu, " bullish ")
+    .replace(/看空|高估|不及预期/gu, " bearish ")
+    : cleaned;
+  const textWithoutEmoticons = marketText
     .replace(ZH_POSITIVE_EMOTICONS, " ")
     .replace(ZH_NEGATIVE_EMOTICONS, " ");
 
@@ -542,8 +584,8 @@ export function analyzePostText(
       continue;
     }
 
-    const posWeight = POSITIVE_WEIGHTS.get(token) ?? 0;
-    const negWeight = NEGATIVE_WEIGHTS.get(token) ?? 0;
+    const posWeight = POSITIVE_WEIGHTS.get(token) ?? (market && MARKET_POSITIVE.has(token) ? 1.4 : 0);
+    const negWeight = NEGATIVE_WEIGHTS.get(token) ?? (market && MARKET_NEGATIVE.has(token) ? 1.4 : 0);
 
     if (posWeight > 0 || negWeight > 0) {
       let signed = (posWeight - negWeight) * intensifier * contrastMultiplier;

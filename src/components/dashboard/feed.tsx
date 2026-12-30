@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Search, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,6 +21,7 @@ import {
   type PostSortOrder,
   type SourceFilter,
 } from "@/lib/sqlite/queries";
+import { isMarketDay } from "@/lib/market/series";
 import { DatePicker, QuickDateRanges } from "./date-picker";
 import { useLanguage } from "./language";
 import { PostCard } from "./post-card";
@@ -30,6 +31,7 @@ import { useSqlite } from "./sqlite-context";
 const VALID_ROLES: readonly PostRoleFilter[] = [
   "all",
   "authored",
+  "msft",
   "xhs_note",
   "xhs_comment",
   "feedback",
@@ -44,6 +46,12 @@ const VALID_SENTIMENTS: readonly Sentiment[] = [
   "uncertain",
 ];
 const VALID_SOURCES: readonly SourceFilter[] = ["all", "x", "xhs"];
+
+function roleForSource(role: PostRoleFilter, source: SourceFilter): PostRoleFilter {
+  if (source === "xhs" && ["authored", "msft", "mention", "reply", "quote"].includes(role)) return "all";
+  if (source === "x" && (role === "xhs_note" || role === "xhs_comment")) return "all";
+  return role;
+}
 
 export function FeedPage() {
   const { t, tTheme, tProduct, tOpinionTag, language } = useLanguage();
@@ -65,7 +73,12 @@ export function FeedPage() {
     ? "engagement"
     : "newest") as PostSortOrder;
 
-  const [role, setRole] = useState<PostRoleFilter>(initialRole);
+  const [selectedRole, setRole] = useState<PostRoleFilter>(initialRole);
+  const role = roleForSource(selectedRole, source);
+  const dayParam = searchParams.get("marketDay") ?? "";
+  const initialDay = initialRole === "msft" && isMarketDay(dayParam) ? dayParam : "";
+  const [selectedDay, setMarketDay] = useState(initialDay);
+  const marketDay = role === "msft" ? selectedDay : "";
   const [sentiment, setSentiment] = useState<Sentiment | "">(initialSentiment);
   const [theme, setTheme] = useState<ThemeKey | "">(initialTheme);
   const [product, setProduct] = useState<ProductKey | "">(initialProduct);
@@ -76,34 +89,74 @@ export function FeedPage() {
   const [search, setSearch] = useState(searchParams.get("q") ?? "");
   const [page, setPage] = useState(Math.max(1, Number(searchParams.get("page") ?? "1") || 1));
 
-  // Sync state if user clicks a deep-link badge (e.g. #theme, product, or opinion tag)
+  const previousSource = useRef(source);
+  const lastQuery = useRef<string | null>(null);
+  const query = searchParams.toString();
+  const changeRole = useCallback((nextRole: PostRoleFilter, start = from, end = through) => {
+    const params = new URLSearchParams({ source });
+    if (nextRole !== "all") params.set("role", nextRole);
+    if (sentiment) params.set("sentiment", sentiment);
+    if (theme) params.set("theme", theme);
+    if (product) params.set("product", product);
+    if (opinionTag) params.set("opinion", opinionTag);
+    if (sort !== "newest") params.set("sort", sort);
+    if (start) params.set("from", start);
+    if (end) params.set("through", end);
+    if (search.trim()) params.set("q", search);
+    setRole(nextRole);
+    setMarketDay("");
+    setPage(1);
+    router.replace(`/feed/?${params.toString()}`, { scroll: false });
+  }, [from, through, source, sentiment, theme, product, opinionTag, sort, search, router]);
+
+  function changeDates(start: string, end: string) {
+    // A UTC range replaces a New York day instead of silently intersecting it.
+    if (marketDay) changeRole(role, start, end);
+    setFrom(start);
+    setThrough(end);
+    setPage(1);
+  }
+
+  // Distinguish a new deep link from changing the source on the current page.
   useEffect(() => {
+    if (lastQuery.current === query) {
+      if (previousSource.current !== source) {
+        previousSource.current = source;
+        changeRole(role === "msft" ? "all" : role);
+      }
+      return;
+    }
+    lastQuery.current = query;
     const urlSource = searchParams.get("source") as SourceFilter | null;
-    const urlRole = searchParams.get("role") as PostRoleFilter | null;
-    const urlSentiment = searchParams.get("sentiment") as Sentiment | null;
-    const urlTheme = searchParams.get("theme") as ThemeKey | null;
-    const urlProduct = searchParams.get("product") as ProductKey | null;
-    const urlOpinion = searchParams.get("opinion") as OpinionTagKey | null;
-    const urlSort = searchParams.get("sort") as PostSortOrder | null;
-    if (urlSource && VALID_SOURCES.includes(urlSource)) setSource(urlSource);
-    if (urlRole && VALID_ROLES.includes(urlRole)) setRole(urlRole);
-    if (urlSentiment && VALID_SENTIMENTS.includes(urlSentiment)) setSentiment(urlSentiment);
-    if (urlTheme !== null) setTheme(urlTheme);
-    if (urlProduct !== null) setProduct(urlProduct);
-    if (urlOpinion !== null) setOpinionTag(urlOpinion);
-    if (urlSort === "engagement" || urlSort === "newest") setSort(urlSort);
-  }, [searchParams, setSource]);
+    const nextSource = urlSource && VALID_SOURCES.includes(urlSource) ? urlSource : source;
+    const nextRole = roleForSource(initialRole, nextSource);
+    previousSource.current = nextSource;
+    if (nextSource !== source) setSource(nextSource);
+    setRole(nextRole);
+    const nextDay = nextRole === "msft" ? initialDay : "";
+    setMarketDay(nextDay);
+    setPage(Math.max(1, Number(searchParams.get("page")) || 1));
+    setSentiment(initialSentiment);
+    setTheme(initialTheme);
+    setProduct(initialProduct);
+    setOpinionTag(initialOpinionTag);
+    setSort(initialSort);
+    setFrom(nextDay ? "" : searchParams.get("from") ?? "");
+    setThrough(nextDay ? "" : searchParams.get("through") ?? "");
+    setSearch(searchParams.get("q") ?? "");
+  }, [searchParams, setSource, source, query, role, initialRole, initialDay, changeRole,
+    initialSentiment, initialTheme, initialProduct, initialOpinionTag, initialSort]);
 
   const result = useMemo(() => {
     if (state.status !== "ready") return null;
     return getFeedPage(
       state.db,
-      { source, role, sentiment, theme, product, opinionTag, sort, from, through, search },
+      { source, role, sentiment, theme, product, opinionTag, sort, from, through, search, marketDay },
       page,
       20,
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, source, role, sentiment, theme, product, opinionTag, sort, from, through, search, page]);
+  }, [state, source, role, sentiment, theme, product, opinionTag, sort, from, through, search, page, marketDay]);
 
   if (state.status !== "ready" || !result) return null;
 
@@ -120,6 +173,7 @@ export function FeedPage() {
 
   function resetAll() {
     setRole("all");
+    setMarketDay("");
     setSentiment("");
     setTheme("");
     setProduct("");
@@ -154,6 +208,11 @@ export function FeedPage() {
       </div>
 
       <div className="filter-bar">
+        {marketDay && role === "msft" && (
+          <Button variant="outline" size="sm" onClick={() => changeRole("msft")}>
+            {marketDay} {language === "zh" ? "美东日" : "ET"} <X className="size-3" />
+          </Button>
+        )}
         <label className="filter-field">
           <span>{t("Product")}</span>
           <select
@@ -178,19 +237,29 @@ export function FeedPage() {
           <select
             className="input w-full"
             value={role}
-            onChange={(e) => {
-              setRole(e.target.value as PostRoleFilter);
-              setPage(1);
-            }}
+            onChange={(e) => changeRole(e.target.value as PostRoleFilter)}
           >
             <option value="all">{t("All Posts")}</option>
-            <option value="authored">{t("Satya's Posts")}</option>
-            <option value="xhs_note">{t("RedNote Notes")}</option>
-            <option value="xhs_comment">{t("RedNote Comments")}</option>
+            {source !== "xhs" && (
+              <>
+                <option value="authored">{t("Satya's Posts")}</option>
+                <option value="msft">{language === "zh" ? "$MSFT 市场讨论" : "$MSFT discussion"}</option>
+              </>
+            )}
+            {source !== "x" && (
+              <>
+                <option value="xhs_note">{t("RedNote Notes")}</option>
+                <option value="xhs_comment">{t("RedNote Comments")}</option>
+              </>
+            )}
             <option value="feedback">{t("All Feedback")}</option>
-            <option value="mention">{t("Mentions")}</option>
-            <option value="reply">{t("Replies")}</option>
-            <option value="quote">{t("Quotes")}</option>
+            {source !== "xhs" && (
+              <>
+                <option value="mention">{t("Mentions")}</option>
+                <option value="reply">{t("Replies")}</option>
+                <option value="quote">{t("Quotes")}</option>
+              </>
+            )}
           </select>
         </label>
 
@@ -269,31 +338,21 @@ export function FeedPage() {
         <QuickDateRanges
           from={from}
           through={through}
-          onSelectRange={(nextFrom, nextThrough) => {
-            setFrom(nextFrom);
-            setThrough(nextThrough);
-            setPage(1);
-          }}
+          onSelectRange={changeDates}
         />
 
         <DatePicker
           label={t("From (UTC)")}
           value={from}
           max={through || undefined}
-          onChange={(val) => {
-            setFrom(val);
-            setPage(1);
-          }}
+          onChange={(val) => changeDates(val, through)}
         />
 
         <DatePicker
           label={t("Through (UTC)")}
           value={through}
           min={from || undefined}
-          onChange={(val) => {
-            setThrough(val);
-            setPage(1);
-          }}
+          onChange={(val) => changeDates(from, val)}
         />
 
         <label className="filter-field min-w-[260px] max-w-full flex-1 basis-[260px]">
