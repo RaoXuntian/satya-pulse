@@ -15,6 +15,7 @@ import {
   openBrowserSqliteDatabase,
   SqliteNotFoundError,
 } from "@/lib/sqlite/browser-db";
+import { siteAssetPath } from "@/lib/site-path";
 import { getTargetProfile } from "@/lib/sqlite/queries";
 import type { SqlExecutor, UserProfile } from "@/lib/sqlite/schema";
 
@@ -54,8 +55,8 @@ export function SqliteProvider({ children }: { children: ReactNode }) {
     }
 
     openBrowserSqliteDatabase({
-      xUrl: `/data/satya.sqlite?v=${trigger}`,
-      xhsUrl: `/data/xhs.sqlite?v=${trigger}`,
+      xUrl: `${siteAssetPath("/data/satya.sqlite")}?v=${trigger}`,
+      xhsUrl: `${siteAssetPath("/data/xhs.sqlite")}?v=${trigger}`,
     })
       .then((conn) => {
         if (cancelled) {

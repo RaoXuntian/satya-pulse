@@ -15,6 +15,7 @@ import {
   type MarketRow,
   type MarketSnapshot,
 } from "@/lib/market/series";
+import { siteAssetPath } from "@/lib/site-path";
 import type { SqlExecutor } from "@/lib/sqlite/schema";
 import { useLanguage } from "./language";
 import { signed } from "./conversation-summary";
@@ -286,7 +287,7 @@ export function MarketTrend({
   const [changes, setChanges] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    fetch("/data/msft.json", { signal: controller.signal, cache: "no-cache" })
+    fetch(siteAssetPath("/data/msft.json"), { signal: controller.signal, cache: "no-cache" })
       .then(async (res) => {
         if (!res.ok) throw Error();
         const s = (await res.json()) as MarketSnapshot;
